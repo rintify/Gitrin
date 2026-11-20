@@ -1,0 +1,1017 @@
+<script lang="ts">
+  import { onDestroy, tick, untrack } from 'svelte'
+  import * as api from '../api'
+  import type { Action, Branch, BranchDeletionPreview, GraphLabel, Selection, Snapshot } from '../api'
+  import { graphColor, type GraphBounds, type GraphRequest, type GraphResponse, type GraphView } from './graph'
+  import GraphWorker from './graph.worker?worker'
+  import { drawGraphEdges } from './drawGraphEdges'
+  import { initialCamera, midpoint, zoomCamera, type Camera, type Point } from './graphViewport'
+  import { askConfirm, askText } from '../ui/dialog'
+  import type { CopyText } from '../clipboard'
+  import { createPullRequestGraph } from '../github/pullRequestGraph.svelte'
+  import { pullState, type PullGraphData, type PullRequest } from '../github/pullRequests'
+  import PullRequestPanel from '../github/PullRequestPanel.svelte'
+  import CommitInspector from '../commits/CommitInspector.svelte'
+  import Icon from '../ui/Icon.svelte'
+  import Avatar from '../ui/Avatar.svelte'
+  import { createCommitAvatars } from '../commits/commitAvatars.svelte'
+  import LoadingSpinner from '../ui/LoadingSpinner.svelte'
+  import Dropdown from '../ui/Dropdown.svelte'
+  import Manage from '../worktrees/Manage.svelte'
+  import Modal from '../ui/Modal.svelte'
+  import { createViewCrossfade, fadeView, flyView, reducedMotion, slideView } from '../ui/motion'
+  import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
+  import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
+
+  let { visible, snapshot, githubLogin, githubGuidance, busy, run, report, locate, onready, openWorktree, showChanges, copyText }: {
+    visible: boolean; snapshot: Snapshot; githubLogin: string | null; githubGuidance: string; busy: boolean; run: (action: Action) => Promise<boolean>
+    openWorktree: (path: string, newWindow: boolean) => Promise<boolean>
+    showChanges: (selectConflict: boolean) => void
+    copyText: CopyText
+    report: (error: unknown) => void; locate: { oid: string; stamp: number } | null; onready?: (root: string) => void
+  } = $props()
+
+  let manage = $state<'branches' | 'trees' | null>(null)
+  let camera = $state.raw<Camera>(initialCamera)
+  let width = $state(0)
+  let height = $state(0)
+  let viewport = $state<HTMLDivElement>()
+  let graphRegion = $state<HTMLDivElement>()
+  const crossfade = createViewCrossfade()
+  let canvas = $state<HTMLCanvasElement>()
+  let dimmedCanvas = $state<HTMLCanvasElement>()
+  let deletionCanvas = $state<HTMLCanvasElement>()
+  let graph = $state.raw<GraphView>({ nodes: [], strokes: [] })
+  let size = $state.raw<Point>({ x: 0, y: 0 })
+  let layoutReady = $state(false)
+  let empty = $state(false)
+  let loading = $state(false)
+  let labels = $state.raw(new Map<string, GraphLabel | null>())
+  let loadingLabels = $state(false)
+  let locating = $state(false)
+  let inspector = $state(false)
+  let comparing = $state(false)
+  let mergeSource = $state<Selection | null>(null)
+  let choice = $state.raw<Selection[]>([])
+  const contextMenu = createContextMenu<Selection>()
+  const menu = $derived(contextMenu.current)
+  let deletion = $state.raw<{ id: number; branch: Branch; plan?: BranchDeletionPreview; ready?: boolean } | null>(null)
+  let deletionCancel = $state<HTMLButtonElement>()
+  let deletionId = 0
+  let cameraFrame = 0
+  let parent = $state(0)
+  let dragging = $state(false)
+  let pointers = new Map<number, Point>()
+  let press: Point | null = null
+  let moved = false
+  let gestureScale = 0
+  let worker: Worker | undefined
+  let viewId = 0
+  let appliedView = 0
+  let bounds: (GraphBounds & { preview: number }) | undefined
+  let seekId = 0
+  let pendingSeek: { id: number; oid: string; select: boolean } | undefined
+  let handled = 0
+  let fingerprint = ''
+  let measured = false
+  const avatars = createCommitAvatars()
+  const overview = $derived(camera.scale < .52)
+  const conflicts = $derived(snapshot.changes.filter(file => file.conflict).length)
+  const merging = $derived(snapshot.operation === 'merge')
+  const worktreeTitle = $derived(conflicts
+    ? (merging ? 'Merge · ' : '') + conflicts + ' ファイル競合'
+    : merging ? 'Merge · 続行待ち' : 'Changes (' + snapshot.changes.length + ')')
+  const showWorktree = $derived(snapshot.changes.length > 0 || merging)
+  const deletingOids = $derived(new Set(deletion?.ready ? deletion.plan?.removed.filter(oid => !retainedByPull.has(oid)) : []))
+  const single = $derived(choice.at(-1))
+  const comparison = $derived(choice.length === 2 ? [choice[0], choice[1]] as [Selection, Selection] : null)
+  const branches = $derived(new Map(snapshot.branches.map(branch => [branch.reference, branch])))
+  const tips = $derived.by(() => {
+    const grouped = new Map<string, Branch[]>()
+    for (const branch of snapshot.branches) {
+      const leaves = grouped.get(branch.oid) ?? []
+      leaves.push(branch)
+      grouped.set(branch.oid, leaves)
+    }
+    return grouped
+  })
+
+  const pulls = createPullRequestGraph()
+  let sentPulls = $state.raw<PullGraphData>()
+  const retainedByPull = $derived(new Set(sentPulls?.commits.map(commit => commit.oid)))
+  let pullPanel = $state.raw<{ number: number } | { oid: string; details: boolean } | null>(null)
+  let pullContext = ''
+  const selectedNumber = $derived(pullPanel && 'number' in pullPanel ? pullPanel.number : undefined)
+  const selectedPull = $derived(pulls.requests.find(pull => pull.summary.number === selectedNumber))
+  const panelOid = $derived(pullPanel && 'oid' in pullPanel ? pullPanel.oid : undefined)
+  const highlighted = $derived(new Set(selectedPull ? [
+    ...selectedPull.commits.map(commit => commit.oid), selectedPull.anchor, selectedPull.target,
+  ] : []))
+  const pullsAt = $derived.by(() => {
+    const map = new Map<string, PullRequest[]>()
+    for (const pull of pulls.requests) {
+      for (const oid of new Set([pull.anchor, pull.target])) {
+        if (oid) map.set(oid, [...(map.get(oid) ?? []), pull])
+      }
+    }
+    return map
+  })
+
+  $effect(() => {
+    const context = JSON.stringify([snapshot.root, snapshot.remotes, githubLogin])
+    if (context !== pullContext) {
+      pullContext = context
+      requestedContext = ''
+      pulls.clear(snapshot.root)
+      pullPanel = null
+    }
+    if (visible && layoutReady && snapshot.remotes.length && githubLogin) {
+      untrack(() => {
+        if (!pulls.supported && !pulls.loading && !pulls.error && pullContext !== requestedContext) {
+          requestedContext = pullContext
+          void pulls.load(snapshot.root)
+        }
+      })
+    }
+  })
+  let requestedContext = ''
+
+  $effect(() => {
+    const data = pulls.data
+    if (!layoutReady || !visible || deletion || sentPulls === data) return
+    if (sentPulls || data.commits.length || data.relations.length) send({ kind: 'pulls', data })
+    sentPulls = data
+  })
+
+  $effect(() => {
+    if (!visible || pulls.reading !== null) return
+    const onScreen = new Set(graph.nodes.flatMap(node => {
+      const point = screenPoint(node)
+      return node.oid && point.x >= -220 * camera.scale && point.x <= width && point.y >= 0 && point.y <= height ? [node.oid] : []
+    }))
+    const candidate = [selectedPull, ...pulls.requests.filter(pull =>
+      onScreen.has(pull.anchor) || !!(pull.target && onScreen.has(pull.target))
+      || pull.commits.some(commit => onScreen.has(commit.oid)))]
+      .find(pull => pull && !pulls.hasConversation(pull) && !pulls.errors.has(pull.summary.number))
+    if (candidate) untrack(() => { void pulls.read(candidate) })
+  })
+
+  function openPull(number: number) {
+    if (deletion || mergeSource) return
+    inspector = false
+    comparing = false
+    pullPanel = { number }
+  }
+
+  onDestroy(() => {
+    const instance = worker
+    worker = undefined
+    instance?.terminate()
+    pulls.clear()
+    cancelAnimationFrame(cameraFrame)
+  })
+
+  $effect(() => {
+    if (!visible) return
+    const current = snapshot
+    const incoming = current.mergeHeads
+    const updated = JSON.stringify([current.root, current.head, current.defaultBranchTips,
+      current.branches.map(branch => [branch.reference, branch.oid]), incoming, showWorktree])
+    if (updated !== fingerprint) {
+      const initial = !fingerprint
+      fingerprint = updated
+      untrack(() => reset(current, initial, showWorktree))
+    }
+  })
+  $effect(() => {
+    if (!visible) untrack(() => { closeDeletion(); contextMenu.close() })
+  })
+  $effect(() => {
+    if (!visible || !locate || locate.stamp === handled) return
+    handled = locate.stamp
+    const oid = locate.oid
+    untrack(() => seek(oid, true))
+  })
+  $effect(() => {
+    if (!visible || !layoutReady || (empty && !loading) || !width || !height) return
+    const { x, y, scale } = camera
+    const preview = deletion?.ready ? deletion.id : 0
+    const current = { left: -x / scale, top: -y / scale, right: (width - x) / scale, bottom: (height - y) / scale }
+    if (bounds?.preview === preview && current.left >= bounds.left && current.top >= bounds.top
+      && current.right <= bounds.right && current.bottom <= bounds.bottom) return
+    const horizontal = width * .5 / scale
+    const vertical = height * .6 / scale
+    bounds = { left: current.left - horizontal, right: current.right + horizontal,
+      top: current.top - vertical, bottom: current.bottom + vertical, preview }
+    send({ kind: 'view', id: ++viewId, bounds })
+  })
+  $effect(() => {
+    if (!visible || !layoutReady || loadingLabels) return
+    const oids = graph.nodes.flatMap(({ oid, githubOnly }) => oid && !githubOnly && !labels.has(oid) ? [oid] : []).slice(0, 180)
+    if (oids.length) untrack(() => { void loadLabels(oids) })
+  })
+  $effect(() => {
+    if (!visible || !layoutReady) return
+    const login = snapshot.remotes.length ? githubLogin : null
+    const commits = login ? graph.nodes.flatMap(node => {
+      if (node.oid === null) return []
+      if (overview && node.oid !== snapshot.head && !choice.some(item => item.kind === 'commit' && item.oid === node.oid)) return []
+      const point = screenPoint(node)
+      if (point.x < -36 * camera.scale || point.x > width || point.y < 0 || point.y > height) return []
+      return labels.get(node.oid) ?? []
+    }) : []
+    avatars.load(login, commits)
+  })
+
+  function send(message: GraphRequest) { worker?.postMessage(message) }
+
+  function reset(current: Snapshot, initial: boolean, showWorktree: boolean) {
+    closeDeletion()
+    worker?.terminate()
+    sentPulls = undefined
+    bounds = undefined
+    layoutReady = false
+    loading = true
+    loadingLabels = false
+    mergeSource = null
+    choice = choice.filter(selection => selection.kind === 'commit' || branches.has(selection.reference))
+    if (initial) camera = initialCamera
+    let layoutView = 0
+    const instance = new GraphWorker()
+    worker = instance
+    instance.onmessage = ({ data }: MessageEvent<GraphResponse>) => {
+      if (worker !== instance) return
+      if (data.kind === 'ready') {
+        bounds = undefined
+        size = data.size
+        layoutReady = true
+        if (data.empty) {
+          crossfade(graphRegion, viewport, () => {
+            empty = true
+            graph = { nodes: [], strokes: [] }
+            loading = false
+          })
+          markReady()
+        } else {
+          const { x, y, scale } = camera
+          bounds = { left: (-x - width * .5) / scale, top: (-y - height * .6) / scale,
+            right: (width * 1.5 - x) / scale, bottom: (height * 1.6 - y) / scale,
+            preview: deletion?.ready ? deletion.id : 0 }
+          layoutView = ++viewId
+          send({ kind: 'view', id: layoutView, bounds })
+        }
+        if (pendingSeek) send({ kind: 'locate', id: pendingSeek.id, oid: pendingSeek.oid })
+        if (deletion?.plan) sendDeletion(deletion.id, deletion.plan)
+      } else if (data.kind === 'view') {
+        if (data.id <= appliedView || (layoutView && data.id < layoutView)) return
+        appliedView = data.id
+        if (layoutView) {
+          layoutView = 0
+          crossfade(graphRegion, viewport, () => {
+            empty = false
+            loading = false
+            graph = data.view
+          })
+        } else graph = data.view
+        if (!data.view.nodes.length || data.view.nodes.some(node => node.oid === null ? !current.head : node.githubOnly || labels.has(node.oid))) markReady()
+      } else if (data.kind === 'deletion') {
+        if (deletion?.id !== data.id) return
+        if (!data.bounds) {
+          closeDeletion()
+          report('グラフにブランチの先端が見つかりません\n対象を確認し直してください')
+          return
+        }
+        deletion = { ...deletion, ready: true }
+        focusDeletion(data.bounds)
+      } else if (data.id === pendingSeek?.id) {
+        const pending = pendingSeek
+        cancelSeek()
+        if (!visible || !data.point) return
+        focusNode(data.point)
+        if (pending.select) {
+          mergeSource = null
+          void choose({ kind: 'commit', oid: pending.oid })
+        }
+      }
+    }
+    const failed = (error: unknown) => {
+      if (worker !== instance) return
+      loading = false
+      cancelSeek()
+      closeDeletion()
+      report(error)
+      markReady()
+    }
+    instance.onerror = () => failed('コミットグラフを読み込めませんでした')
+    const changesParents = showWorktree
+      ? [...new Set(current.head ? [current.head, ...current.mergeHeads] : current.mergeHeads)]
+      : undefined
+    const local = current.branches.filter(branch => !branch.remote).map(branch => branch.oid)
+    const remote = current.branches.filter(branch => branch.remote).map(branch => branch.oid)
+    const tips = Array.from(new Set([
+      ...(current.head ? [current.head] : []),
+      ...local, ...remote,
+      ...current.mergeHeads,
+    ]))
+    void api.graphTopology(tips).then(data => {
+      if (worker !== instance) return
+      // Tauri's binary IPC delivers an ArrayBuffer on macOS and WebView2.
+      const bytes = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer
+      const message: GraphRequest = {
+        kind: 'layout', data: bytes, local, remote, head: current.head, defaultBranchTips: current.defaultBranchTips, changesParents,
+      }
+      instance.postMessage(message, [bytes])
+    }).catch(failed)
+  }
+
+  function markReady() {
+    if (measured) return
+    const instance = worker
+    const root = snapshot.root
+    void tick().then(() => {
+      if (measured || instance !== worker) return
+      measured = true
+      onready?.(root)
+    })
+  }
+
+  async function loadLabels(oids: string[]) {
+    const instance = worker
+    loadingLabels = true
+    try {
+      const result = await api.graphLabels(oids)
+      if (instance !== worker) return
+      const next = new Map(labels)
+      for (const oid of oids) next.set(oid, null)
+      for (const label of result) next.set(label.oid, label)
+      const shown = new Set(graph.nodes.map(node => node.oid))
+      for (const oid of next.keys()) {
+        if (next.size <= 2048) break
+        if (!shown.has(oid)) next.delete(oid)
+      }
+      labels = next
+      markReady()
+    } catch (error) {
+      if (instance === worker) {
+        labels = new Map([...labels, ...oids.map(oid => [oid, null] as const)])
+        report(error)
+        markReady()
+      }
+    } finally {
+      if (instance === worker) loadingLabels = false
+    }
+  }
+
+  function moveCamera(target: Camera, duration: number) {
+    cancelAnimationFrame(cameraFrame)
+    if (!duration || reducedMotion()) {
+      camera = target
+      return
+    }
+    const start = camera
+    const began = performance.now()
+    function animate(now: number) {
+      const progress = Math.min(1, (now - began) / duration)
+      const ease = 1 - (1 - progress) ** 3
+      camera = { x: start.x + (target.x - start.x) * ease, y: start.y + (target.y - start.y) * ease,
+        scale: start.scale + (target.scale - start.scale) * ease }
+      if (progress < 1) cameraFrame = requestAnimationFrame(animate)
+    }
+    cameraFrame = requestAnimationFrame(animate)
+  }
+
+  function focusNode(point: Point) {
+    moveCamera({ scale: camera.scale, x: Math.min(150, width * .18) - point.x * camera.scale,
+      y: Math.max(115, height * .4) - point.y * camera.scale }, 280)
+  }
+
+  function seek(oid: string, select = false) {
+    cancelAnimationFrame(cameraFrame)
+    pendingSeek = { id: ++seekId, oid, select }
+    locating = true
+    if (layoutReady) send({ kind: 'locate', id: seekId, oid })
+  }
+
+  function cancelSeek() {
+    pendingSeek = undefined
+    locating = false
+  }
+  function selectionOid(selection: Selection) {
+    return selection.kind === 'commit' ? selection.oid : branches.get(selection.reference)?.oid ?? null
+  }
+  function label(selection: Selection) {
+    return selection.kind === 'commit' ? api.shortOid(selection.oid) : api.shortRef(selection.reference)
+  }
+  function same(a: Selection, b: Selection) {
+    return a.kind === 'commit' ? b.kind === 'commit' && a.oid === b.oid : b.kind === 'branch' && a.reference === b.reference
+  }
+  function selectionIndex(selection: Selection) { return choice.findIndex(item => same(item, selection)) }
+
+  async function choose(selection: Selection, multiple = false) {
+    if (deletion) return
+    if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) {
+      if (!mergeSource) {
+        inspector = false
+        comparing = false
+        pullPanel = { oid: selection.oid, details: true }
+      }
+      return
+    }
+    pullPanel = null
+    if (mergeSource) {
+      if (selection.kind !== 'branch' || branches.get(selection.reference)?.remote !== false || same(selection, mergeSource) || busy) return
+      const source = mergeSource
+      const target = selection.reference
+      if (await askConfirm(label(source) + ' を ' + label(selection) + ' にマージしますか？')) {
+        mergeSource = null
+        await run({ kind: 'merge', source, target })
+      }
+      return
+    }
+    parent = 0
+    if (multiple || comparing) {
+      choice = selectionIndex(selection) !== -1 ? choice.filter(item => !same(item, selection)) : [...choice.slice(-1), selection]
+      if (choice.length === 2) comparing = false
+    } else choice = [selection]
+    inspector = choice.length > 0
+  }
+
+  function compareFrom(selection: Selection) {
+    mergeSource = null
+    choice = [selection]
+    comparing = true
+    // The entire canvas remains reachable while choosing the second endpoint.
+    inspector = false
+  }
+
+  async function move(selection: Selection) {
+    const tracking = selection.kind === 'branch' && branches.get(selection.reference)?.remote === true
+      && !snapshot.branches.some(branch => branch.upstream === selection.reference)
+    if (tracking && !await askConfirm('このリモートブランチのローカル追跡ブランチを作成しますか？')) return
+    if (selection.kind === 'commit' && !await askConfirm('このコミットを detached HEAD で開きますか？')) return
+    await run({ kind: 'move', selection, create_tracking: tracking })
+  }
+
+  async function pick(kind: 'revert' | 'cherry_pick', selection: Selection) {
+    const oid = selectionOid(selection)
+    if (!oid) return
+    let parents = graph.nodes.find(node => node.oid === oid)?.parents
+    if (parents === undefined) {
+      try { parents = (await api.commit(oid)).parents.length }
+      catch (error) { report(error); return }
+    }
+    let mainline = null
+    if (parents > 1) {
+      const chosen = await askText('基準の親 (1〜' + parents + ')', '1')
+      if (chosen === null) return
+      const index = Number(chosen)
+      if (!Number.isInteger(index) || index < 1 || index > parents) { report('比較する親の番号を指定してください'); return }
+      mainline = index - 1
+    }
+    if (kind === 'cherry_pick' && !await askConfirm(label(selection) + ' を現在のブランチに取り込みますか？')) return
+    await run({ kind, oid, parent: mainline })
+  }
+
+  async function startDeletion(branch: Branch) {
+    if (busy || deletion) return
+    manage = null
+    inspector = false
+    comparing = false
+    mergeSource = null
+    cancelSeek()
+    const id = ++deletionId
+    deletion = { id, branch }
+    void tick().then(() => { if (deletion?.id === id) deletionCancel?.focus({ preventScroll: true }) })
+    try {
+      const plan = await api.branchDeletionPreview(branch.reference)
+      if (deletion?.id !== id) return
+      if (plan.tip !== branch.oid) throw new Error('ブランチの先端が変わりました\n対象を確認し直してください')
+      deletion = { id, branch, plan }
+      if (layoutReady) sendDeletion(id, plan)
+    } catch (error) {
+      if (deletion?.id !== id) return
+      closeDeletion()
+      report(error)
+    }
+  }
+
+  function sendDeletion(id: number, plan: BranchDeletionPreview) {
+    send({ kind: 'deletion', id, oid: plan.tip, removed: plan.removed.filter(oid => !retainedByPull.has(oid)) })
+  }
+
+  function closeDeletion(restore = false) {
+    if (!deletion) return
+    deletion = null
+    cancelAnimationFrame(cameraFrame)
+    if (layoutReady) send({ kind: 'clear_deletion' })
+    if (restore) viewport?.focus({ preventScroll: true })
+  }
+
+  async function executeDeletion() {
+    const current = deletion
+    if (busy || !current?.ready || !current.plan) return
+    await run({ kind: 'delete_branch', branch: current.branch.reference, preview: current.plan.version })
+    if (deletion?.id === current.id) closeDeletion(true)
+    else if (visible && !deletion) viewport?.focus({ preventScroll: true })
+  }
+
+  function focusDeletion(area: GraphBounds & { tip: Point }) {
+    const panelWidth = Math.min(290, width * .39)
+    const availableWidth = Math.max(1, width - panelWidth - 60)
+    const availableHeight = Math.max(1, height - 130)
+    const spanX = area.right - area.left + 180
+    const spanY = area.bottom - area.top + 60
+    const scale = Math.max(.22, Math.min(Math.max(.8, camera.scale), availableWidth / spanX, availableHeight / spanY))
+    const target = {
+      scale,
+      x: 28 + (spanX * scale > availableWidth
+        ? availableWidth * .45 - area.tip.x * scale
+        : (availableWidth - spanX * scale) / 2 - (area.left - 14) * scale),
+      y: 45 + (spanY * scale > availableHeight
+        ? availableHeight * .4 - area.tip.y * scale
+        : (availableHeight - (area.bottom - area.top) * scale) / 2 - area.top * scale),
+    }
+    moveCamera(target, 360)
+  }
+
+  function menuItems(selection: Selection): MenuItem[] {
+    const items: MenuItem[] = [
+      { label: '詳細を表示', icon: 'commit', action: () => choose(selection) },
+      { label: 'ここから比較', icon: 'compare', action: () => compareFrom(selection) },
+      { label: 'ここへ移動', icon: 'move', divider: true, disabled: busy, action: () => move(selection) },
+      { label: 'マージ', icon: 'merge', disabled: busy, action: () => { mergeSource = selection; comparing = false; inspector = false } },
+      { label: 'ここからブランチを作成', icon: 'branch', disabled: busy, action: async () => {
+        const name = await askText('新しいブランチ名')
+        if (name) await run({ kind: 'create_branch', name, start: selection })
+      } },
+      { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', divider: true, disabled: busy, action: () => pick('cherry_pick', selection) },
+      { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', disabled: busy, action: () => pick('revert', selection) },
+      { label: 'GitHub で開く', icon: 'external', action: () => api.external('commit', selectionOid(selection) ?? undefined).catch(report) },
+    ]
+    const branch = selection.kind === 'branch' ? branches.get(selection.reference) : undefined
+    if (branch && !branch.remote) {
+      items.push({
+        label: 'ローカルブランチを削除', icon: 'trash', tone: 'remove', divider: true,
+        disabled: busy || snapshot.worktrees.some(tree => tree.branch === branch.reference),
+        action: () => startDeletion(branch),
+      })
+    }
+    return items
+  }
+
+  function showMenu(event: MouseEvent, selection: Selection) {
+    if (!mergeSource && !deletion) contextMenu.open(event, selection, Boolean(event.clientX || event.clientY))
+  }
+  function keyboardMenu(event: KeyboardEvent, selection: Selection) {
+    if (!mergeSource && !deletion && isContextMenuKey(event)) contextMenu.open(event, selection)
+  }
+
+  function relative(event: { clientX: number; clientY: number }): Point {
+    const rect = viewport?.getBoundingClientRect()
+    return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) }
+  }
+
+  function position(next: Camera, duration = 0) {
+    moveCamera({
+      x: Math.max(Math.min(-width * .4, width * .45 - size.x * next.scale), Math.min(width * .6, next.x)),
+      y: Math.max(Math.min(-height * .55, height * .4 - size.y * next.scale), Math.min(height * .6, next.y)),
+      scale: next.scale,
+    }, duration)
+  }
+
+  function screenPoint(point: Point): Point {
+    return { x: Math.round(point.x * camera.scale + camera.x), y: Math.round(point.y * camera.scale + camera.y) }
+  }
+
+  function zoomCenter(): Point {
+    for (const oid of [single && selectionOid(single), snapshot.head]) {
+      const node = graph.nodes.find(item => item.oid === oid)
+      if (!node) continue
+      const point = screenPoint(node)
+      if (point.x >= 0 && point.x < width && point.y >= 0 && point.y < height) return point
+    }
+    return { x: width / 2, y: height / 2 }
+  }
+
+  function changeZoom(factor: number, point = zoomCenter()) {
+    position(zoomCamera(camera, point, point, factor), 160)
+  }
+
+  function pointerDown(event: PointerEvent) {
+    if (event.target instanceof Element && event.target.closest('[data-pr-control]')) return
+    if (event.button !== 0 && event.button !== 1) return
+    const point = relative(event)
+    if (!pointers.size) { moved = false; press = point }
+    pointers.set(event.pointerId, point)
+    if (pointers.size > 1) { moved = true; dragging = true }
+    if (event.button === 1) {
+      event.preventDefault()
+      viewport?.setPointerCapture(event.pointerId)
+    }
+  }
+
+  function pointerMove(event: PointerEvent) {
+    const old = pointers.get(event.pointerId)
+    if (!old) return
+    const point = relative(event)
+    const other = [...pointers].find(([id]) => id !== event.pointerId)?.[1]
+    if (!moved && press && Math.hypot(point.x - press.x, point.y - press.y) >= 4) moved = true
+    if (moved) {
+      if (!viewport?.hasPointerCapture(event.pointerId)) viewport?.setPointerCapture(event.pointerId)
+      dragging = true
+      if (other) {
+        const before = Math.hypot(old.x - other.x, old.y - other.y)
+        const after = Math.hypot(point.x - other.x, point.y - other.y)
+        if (before > 0) position(zoomCamera(camera, midpoint(old, other), midpoint(point, other), after / before))
+      } else position({ ...camera, x: camera.x + point.x - old.x, y: camera.y + point.y - old.y })
+    }
+    pointers.set(event.pointerId, point)
+  }
+
+  function pointerEnd(event: PointerEvent) {
+    pointers.delete(event.pointerId)
+    if (!pointers.size) { dragging = false; press = null }
+  }
+
+  function keyboardPan(event: KeyboardEvent) {
+    if (event.target !== viewport) return
+    const delta: Record<string, Point> = {
+      ArrowUp: { x: 0, y: 70 }, ArrowDown: { x: 0, y: -70 }, ArrowLeft: { x: 70, y: 0 }, ArrowRight: { x: -70, y: 0 },
+    }
+    if (delta[event.key]) {
+      event.preventDefault()
+      position({ ...camera, x: camera.x + delta[event.key].x, y: camera.y + delta[event.key].y }, 160)
+    } else if (event.key === '+' || event.key === '-' || event.key === '=') {
+      event.preventDefault()
+      changeZoom(event.key === '-' ? 1 / 1.2 : 1.2)
+    }
+  }
+
+  $effect(() => {
+    const target = viewport
+    if (!target) return
+    function wheel(event: WheelEvent) {
+      event.preventDefault()
+      contextMenu.close()
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1
+      if (event.ctrlKey || event.metaKey) {
+        if (!gestureScale && pointers.size < 2) position(zoomCamera(camera, relative(event), relative(event), Math.exp(-event.deltaY * unit * .008)))
+      } else {
+        position({ ...camera, x: camera.x - event.deltaX * unit, y: camera.y - event.deltaY * unit })
+      }
+    }
+    function gesture(event: Event) {
+      event.preventDefault()
+      const input = event as Event & { scale: number; clientX: number; clientY: number }
+      if (event.type === 'gesturestart') { gestureScale = 1; return }
+      if (event.type === 'gestureend') { gestureScale = 0; return }
+      if (gestureScale && input.scale > 0 && pointers.size < 2) {
+        const point = Number.isFinite(input.clientX) ? relative(input) : undefined
+        const center = point ?? zoomCenter()
+        position(zoomCamera(camera, center, center, input.scale / gestureScale))
+        gestureScale = input.scale
+      }
+    }
+    target.addEventListener('wheel', wheel, { passive: false })
+    const names = ['gesturestart', 'gesturechange', 'gestureend']
+    for (const name of names) target.addEventListener(name, gesture, { passive: false })
+    return () => {
+      target.removeEventListener('wheel', wheel)
+      for (const name of names) target.removeEventListener(name, gesture)
+    }
+  })
+
+  $effect(() => {
+    if (visible && canvas && dimmedCanvas && width && height) {
+      drawGraphEdges(canvas, dimmedCanvas, deletionCanvas, graph.strokes, width, height, camera)
+    }
+  })
+</script>
+
+<svelte:window onkeydown={event => {
+  if (event.key === 'Escape' && visible && deletion && !busy) {
+    event.preventDefault()
+    closeDeletion(true)
+  }
+}} />
+
+<div class="graph">
+  <div class="graph-canvas-region motion-region" bind:this={graphRegion}>
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div class="graph-viewport" role="region" aria-label="コミットグラフ、矢印キーまたはドラッグでパン、+/− またはピンチで拡大縮小" tabindex="0"
+    bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height}
+    class:dragging class:deletion-preview={deletingOids.size > 0}
+    onpointerdown={pointerDown} onpointermove={pointerMove} onpointerup={pointerEnd} onlostpointercapture={event => { if (event.target === viewport) pointerEnd(event) }} onpointercancel={pointerEnd}
+    onpointerleave={event => { if (!viewport?.hasPointerCapture(event.pointerId)) pointerEnd(event) }}
+    onkeydown={keyboardPan} oncontextmenu={event => event.preventDefault()}
+    onclickcapture={event => { if (moved && event.detail) { event.stopPropagation(); moved = false } }}>
+    <canvas class="dimmed-edges" bind:this={dimmedCanvas} aria-hidden="true"></canvas>
+    <canvas class="commit-edges" bind:this={canvas} aria-hidden="true"></canvas>
+    {#if deletion?.ready}
+      <canvas class="deletion-edges" transition:fadeView bind:this={deletionCanvas} aria-hidden="true"></canvas>
+    {/if}
+    <div class="world" class:overview style:--unit={camera.scale + 'px'}>
+      {#each graph.nodes as commit (commit.oid)}
+        {@const point = screenPoint(commit)}
+        <div class="vertex" class:incoming-right={commit.incomingRight} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(commit.color, commit.remoteOnly)}>
+          {#if commit.oid === null}
+            {#if showWorktree}
+              <button class="node worktree-node" class:conflicted={conflicts > 0} disabled={!!mergeSource}
+                title={worktreeTitle + ' · Changes を開く'} onclick={() => showChanges(conflicts > 0)}>
+                <span class="node-dot" aria-hidden="true">
+                  {#if conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
+                </span>
+                <span class="node-label">{worktreeTitle}</span>
+              </button>
+            {/if}
+          {:else}
+            {@const selection = { kind: 'commit' as const, oid: commit.oid }}
+            {@const selected = selectionIndex(selection)}
+            {@const remoteCommit = pulls.labels.get(commit.oid)}
+            {@const label = labels.get(commit.oid) ?? (remoteCommit && {
+              oid: remoteCommit.oid, title: remoteCommit.messageHeadline, author: remoteCommit.author?.name ?? '',
+            })}
+            {@const count = pulls.envelopes.get(commit.oid)?.reduce((sum, entry) => sum + entry.messages.length, 0) ?? 0}
+            {@const description = (label?.title || api.shortOid(commit.oid)) + ' · ' + api.shortOid(commit.oid)}
+            <div class="commit-row">
+              <button class="node" class:heads={commit.oid === snapshot.head} class:selected={selected !== -1} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
+                class:remote-only={commit.remoteOnly}
+                class:merge-node={commit.parents > 1}
+                class:removing={deletingOids.has(commit.oid)}
+                title={description} aria-label={description + (commit.oid === snapshot.head ? ' · HEAD' : '')}
+                aria-haspopup={commit.githubOnly ? undefined : 'menu'} aria-pressed={selected !== -1} disabled={!!mergeSource}
+                onclick={event => choose(selection, event.metaKey || event.ctrlKey || event.shiftKey)}
+                oncontextmenu={event => !commit.githubOnly && showMenu(event, selection)} onkeydown={event => !commit.githubOnly && keyboardMenu(event, selection)}>
+                {#if commit.oid === snapshot.head}
+                  <span class="head-arrow" class:above={point.x < 77 || commit.incomingLeft} aria-hidden="true">HEAD</span>
+                {/if}
+                <span class="node-dot" aria-hidden="true"></span>
+                <span class="node-label">
+                  {#if label}<Avatar name={label.author} url={remoteCommit?.author?.user?.avatarUrl ?? avatars.url(label)} size={18 * camera.scale} />{/if}
+                  <span class="truncate">{label ? label.title || 'メッセージなし' : api.shortOid(commit.oid)}</span>
+                </span>
+                {#if selected !== -1 && (comparison || comparing)}<sup>{selected + 1}</sup>{/if}
+              </button>
+              {#if count > 0}
+                <button class="pr-mail quiet" data-pr-control title={count + ' 件の PR メッセージ'}
+                  aria-label={description + ' · ' + count + ' 件の PR メッセージ'} disabled={!!mergeSource || !!deletion}
+                  onclick={() => { inspector = false; comparing = false; pullPanel = { oid: selection.oid, details: false } }}>
+                  <Icon name="mail" size={Math.max(10, 13 * camera.scale)} />{count}
+                </button>
+              {/if}
+            </div>
+              {#if tips.has(commit.oid) || pullsAt.has(commit.oid)}
+                <div class="leaves">
+                  {#each tips.get(commit.oid) ?? [] as branch (branch.reference)}
+                    {@const leaf = { kind: 'branch' as const, reference: branch.reference }}
+                    {@const picked = selectionIndex(leaf)}
+                    <button class="leaf" class:remote={branch.remote} class:current={snapshot.branch === branch.reference}
+                      class:selected={picked !== -1} class:target={!!mergeSource && !branch.remote && !same(leaf, mergeSource)}
+                      class:removing={deletion?.ready && branch.reference === deletion.branch.reference}
+                      disabled={!!mergeSource && (branch.remote || same(leaf, mergeSource))}
+                      title={branch.reference} aria-label={branch.name + ' · ブランチ'} aria-haspopup="menu" aria-pressed={picked !== -1}
+                      onclick={event => choose(leaf, event.metaKey || event.ctrlKey || event.shiftKey)}
+                      oncontextmenu={event => showMenu(event, leaf)} onkeydown={event => keyboardMenu(event, leaf)}>
+                      <Icon name="branch" size={12 * camera.scale} /><span class="truncate">{branch.name}</span>
+                      {#if picked !== -1 && (comparison || comparing)}<b>{picked + 1}</b>{/if}
+                    </button>
+                  {/each}
+                  {#each pullsAt.get(commit.oid) ?? [] as pull (pull.summary.number)}
+                    {@const status = pullState(pull.summary)}
+                    {@const atHead = commit.oid === pull.anchor}
+                    <button class="leaf pr-badge" data-pr-control class:active={selectedPull?.summary.number === pull.summary.number}
+                      style:--pr-color={status.color} disabled={!!deletion || !!mergeSource}
+                      title={status.label + ' · #' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName}
+                      aria-label={status.label + ' · PR #' + pull.summary.number + ' ' + pull.summary.title}
+                      onclick={() => openPull(pull.summary.number)}>
+                      <Icon name={status.icon} size={Math.max(10, 12 * camera.scale)} />
+                      <span class="truncate">{atHead ? '#' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName : 'PR #' + pull.summary.number}</span>
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+          {/if}
+        </div>
+      {/each}
+    </div>
+  </div>
+
+  <div class="graph-tools">
+    {#if mergeSource}
+      <div class="graph-mode" transition:flyView={{ y: -6 }} role="status"><Icon name="merge" /><div><strong>マージ先を選択</strong><span>{label(mergeSource)} → ローカルブランチ</span></div><button class="icon quiet" aria-label="マージ先の選択を中止" onclick={() => mergeSource = null}><Icon name="close" /></button></div>
+    {:else if comparing}
+      <div class="graph-mode" transition:flyView={{ y: -6 }} role="status"><Icon name="compare" /><div><strong>変更後のノードを選択</strong><span>{choice[0] ? label(choice[0]) : '変更前のノードを選択'}</span></div><button class="icon quiet" aria-label="比較を中止" onclick={() => comparing = false}><Icon name="close" /></button></div>
+    {:else}
+      <LoadingSpinner pending={locating}>
+        <div class="graph-mode" transition:flyView={{ y: -6 }}><span class="spinner" role="status" aria-label="コミットを検索中"></span><button class="icon quiet" aria-label="検索を中止" onclick={cancelSeek}><Icon name="close" /></button></div>
+      </LoadingSpinner>
+    {/if}
+  </div>
+
+  {#if empty}
+    <div class="graph-empty empty" transition:fadeView><Icon name="graph" size={30} /><h2>コミットがありません</h2></div>
+  {/if}
+  </div>
+  <LoadingSpinner pending={loading && !locating} label="グラフを読み込み中" />
+
+  <div class="graph-bottom">
+    {#if !deletion}
+      <div class="graph-management" transition:slideView><Dropdown icon="branch" label="管理" title="ブランチとワークツリー" items={[
+        { label: 'ブランチ管理', icon: 'branch', action: () => manage = 'branches' },
+        { label: 'ワークツリー管理', icon: 'worktree', action: () => manage = 'trees' },
+      ]} /></div>
+    {/if}
+    <div class="graph-controls" aria-label="グラフの表示操作">
+      <button class="quiet graph-zoom" title="縮小 · グラフにフォーカスして -" aria-label="縮小" onclick={() => changeZoom(1 / 1.2)}>
+        <Icon name="minus" /><kbd class="shortcut" aria-hidden="true">−</kbd>
+      </button>
+      <button class="zoom-value quiet" title="100% に戻す" onclick={() => changeZoom(1 / camera.scale)}>{Math.round(camera.scale * 100)}%</button>
+      <button class="quiet graph-zoom" title="拡大 · グラフにフォーカスして + または =" aria-label="拡大" onclick={() => changeZoom(1.2)}>
+        <Icon name="plus" /><kbd class="shortcut" aria-hidden="true">+</kbd>
+      </button>
+      <span class="divider"></span>
+      <button class="quiet" disabled={!snapshot.head || locating || !!deletion} title="現在の HEAD を表示" onclick={() => { if (snapshot.head) void seek(snapshot.head) }}><Icon name="target" />HEAD</button>
+    </div>
+    {#if pulls.loading || pulls.error || pulls.supported || (snapshot.remotes.length && !githubLogin)}
+      <div class="pr-status graph-hint" transition:slideView>
+        {#if pulls.loading}<span role="status">PR を取得中…</span>
+        {:else if pulls.error}<span role="status" title={pulls.error}>PR の取得に失敗</span>
+          <button class="quiet" onclick={() => pulls.load(snapshot.root)}>再試行</button>
+        {:else if pulls.supported}<button class="quiet" onclick={() => pulls.load(snapshot.root)}><Icon name="fetch" size={12} />PR を更新</button>
+        {:else}<span>{githubGuidance || 'GitHub アカウントを確認中'}</span>{/if}
+      </div>
+    {/if}
+    <div class="graph-hint">ドラッグでパン · ピンチで拡大縮小 · 右クリックで操作</div>
+  </div>
+
+  {#if deletion}
+    <aside class="deletion-panel" transition:flyView={{ x: 12 }} aria-label="ブランチ削除の確認">
+      <h2><Icon name="trash" />ブランチを削除</h2>
+      <strong class="deletion-branch">{deletion.branch.name}</strong>
+      <p aria-live="polite">
+        {#if !deletion.ready}
+          プレビューを読み込み中…
+        {:else if deletingOids.size}
+          強調したノードと線がグラフから消えます（{deletingOids.size} コミット）
+        {:else}
+          ブランチ名が消え、ノードと線は残ります
+        {/if}
+      </p>
+      {#if deletion.ready && deletion.plan?.force}<p class="tone-remove" transition:slideView>未マージのブランチです</p>{/if}
+      <div class="button-row deletion-actions">
+        <button class="quiet" bind:this={deletionCancel} disabled={busy} onclick={() => closeDeletion(true)}>キャンセル</button>
+        <button class="primary tone-remove" disabled={!deletion.ready || busy} onclick={executeDeletion}>
+          {deletion.plan?.force ? '強制削除' : '削除を実行'}
+        </button>
+      </div>
+    </aside>
+  {/if}
+
+  {#if pullPanel && !deletion && !mergeSource}
+    <div class="graph-inspector" transition:flyView={{ x: 12 }}>
+      <PullRequestPanel pull={selectedPull} oid={panelOid}
+        commit={pullPanel && 'oid' in pullPanel && pullPanel.details ? pulls.labels.get(pullPanel.oid) : undefined}
+        entries={selectedPull ? pulls.entries.filter(entry => entry.number === selectedPull?.summary.number)
+          : panelOid ? pulls.envelopes.get(panelOid) ?? [] : []}
+        loading={!!selectedPull && !pulls.hasConversation(selectedPull) && !pulls.errors.has(selectedPull.summary.number)}
+        error={selectedPull ? pulls.errors.get(selectedPull.summary.number) : undefined}
+        retry={() => selectedPull && pulls.retry(selectedPull.summary.number)}
+        close={() => { pullPanel = null; viewport?.focus({ preventScroll: true }) }}
+        showPull={openPull} {seek} {report} />
+    </div>
+  {/if}
+  {#if inspector && single && !pullPanel}
+    <div class="graph-inspector" transition:flyView={{ x: 12 }}>
+      <CommitInspector {visible} oid={selectionOid(single)} {comparison}
+        comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {label} {copyText}
+        close={() => inspector = false} swap={() => choice = [...choice].reverse()} clear={() => choice = choice.slice(-1)}>
+        {#snippet actions()}
+          {#if single}
+            <button class="quiet" onclick={() => single && compareFrom(single)}><Icon name="compare" />ここから比較</button>
+            <button class="quiet" disabled={busy} onclick={() => single && move(single)}><Icon name="move" />移動</button>
+          {/if}
+        {/snippet}
+      </CommitInspector>
+    </div>
+  {/if}
+  {#if menu}
+    {#key menu}<MenuPanel items={menuItems(menu.item)} title={label(menu.item)} point={menu.point} anchor={menu.anchor} close={contextMenu.close} />{/key}
+  {/if}
+</div>
+
+{#if manage && visible}
+  <Modal title={manage === 'trees' ? 'ワークツリー' : 'ローカルブランチ'}
+    icon={manage === 'trees' ? 'worktree' : 'branch'} wide onclose={() => manage = null}>
+    <Manage {snapshot} mode={manage} {run} {report} {busy} {openWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
+  </Modal>
+{/if}
+
+<style>
+  .graph { --deletion-color: #fff; height: 100%; position: relative; isolation: isolate; overflow: hidden; background: #000; }
+  .graph-canvas-region { position: absolute; inset: 0; }
+  .graph-viewport { position: absolute; inset: 0; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; cursor: grab; }
+  .graph-zoom { gap: 4px; padding-inline: 6px; }
+  .graph-viewport.dragging, .graph-viewport.dragging :global(button) { cursor: grabbing; }
+  canvas, .world { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  /* Composite all dimmed strokes together so their overlaps stay equally transparent. */
+  .dimmed-edges { opacity: .3; }
+  .dimmed-edges, .commit-edges { transition: opacity var(--view-duration) ease-out; }
+  .deletion-preview .commit-edges { opacity: .5; }
+  .deletion-preview .dimmed-edges { opacity: .17; }
+  .vertex { position: absolute; width: 0; height: 0; }
+  .commit-row {
+    position: absolute; display: flex; align-items: center; width: max-content;
+    left: calc(-11 * var(--unit)); top: calc(-14 * var(--unit)); gap: calc(4 * var(--unit));
+  }
+  .commit-row .node { position: relative; left: auto; top: auto; }
+  .pr-mail { pointer-events: auto; color: #d9c4ff; gap: 3px; min-height: 0; padding: 1px 3px;
+    background: #181222; font: max(9px, calc(10 * var(--unit))) var(--mono); }
+  .incoming-right .pr-mail { transform: translateY(calc(-19 * var(--unit))); }
+  .overview .pr-mail { display: none; }
+  .node.pr-highlight .node-dot { outline: 2px solid #cfacff; outline-offset: 3px; }
+  .node.pr-highlight .node-label { color: #dfcbff; }
+  .pr-badge { flex: 0 1 auto; min-width: 0; color: var(--pr-color); background: #1e1827; }
+  .pr-badge.active { outline: 1px solid var(--pr-color); }
+  .pr-status { pointer-events: auto; max-width: 280px; }
+  .pr-status button { font-size: inherit; }
+  .node, .leaf { pointer-events: auto; white-space: nowrap; }
+  .node {
+    position: absolute; left: calc(-11 * var(--unit)); top: calc(-14 * var(--unit)); display: flex; align-items: center;
+    gap: calc(10 * var(--unit)); padding: 0 0 0 calc(4 * var(--unit)); height: calc(28 * var(--unit)); min-height: 0;
+    background: transparent; border-radius: 2px;
+  }
+  .node:hover:not(:disabled), .node:active:not(:disabled) { background: transparent; }
+  .node-dot { width: calc(14 * var(--unit)); height: calc(14 * var(--unit)); border: max(1px, calc(2 * var(--unit))) solid var(--track);
+    border-radius: 50%; background: #000; flex: 0 0 auto; }
+  .worktree-node .node-dot {
+    display: flex; align-items: center; justify-content: center; border: 0;
+    color: var(--track); font-size: max(10px, calc(16 * var(--unit))); line-height: 1;
+  }
+  .worktree-node.conflicted .node-dot, .worktree-node.conflicted .node-label { color: #ffb766; }
+  .published .node-dot { background: var(--track); }
+  .merge-node .node-dot { border-radius: 2px; transform: rotate(45deg); }
+  .head-arrow { position: absolute; right: calc(100% + 12px); top: 50%; transform: translateY(-50%);
+    padding: 3px 7px; border-radius: 3px 0 0 3px; background: #c5263b; color: #fff;
+    font: 750 max(11px, calc(12 * var(--unit))) / 1.15 var(--mono); letter-spacing: .04em; }
+  .head-arrow::after { content: ''; position: absolute; left: 100%; top: 0; height: 100%; width: 10px;
+    background: inherit; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+  .merge-node .head-arrow { right: calc(100% + 10px + max(4px, calc(5 * var(--unit)))); }
+  .head-arrow.above, .merge-node .head-arrow.above { right: auto; left: calc(11 * var(--unit)); top: auto;
+    bottom: calc(50% + max(18px, calc(17 * var(--unit)))); transform: translateX(-50%); border-radius: 3px; }
+  .head-arrow.above::after { left: 50%; top: 100%; width: 14px; height: 8px; transform: translateX(-50%);
+    clip-path: polygon(0 0, 100% 0, 50% 100%); }
+  .node-label { display: flex; align-items: center; gap: calc(6 * var(--unit)); text-align: left; width: max-content;
+    max-width: calc(203 * var(--unit)); font-size: calc(12 * var(--unit)); font-weight: 400; }
+  .incoming-right .node-label { transform: translateY(calc(-19 * var(--unit))); }
+  .remote-only .node-label { color: var(--track); }
+  .remote-only .node-label :global(.avatar) { filter: grayscale(1); }
+  .node:hover:not(:disabled) .node-label { color: #fff; text-decoration: underline; }
+  .node.selected .node-label { color: var(--accent-hover); }
+  .node.selected .node-dot { outline: 1px solid var(--accent-hover); outline-offset: 3px; }
+  .node sup, .leaf b { font: calc(11 * var(--unit)) var(--mono); background: #fff; color: #000; min-width: calc(18 * var(--unit)); height: calc(18 * var(--unit)); border-radius: 2px; display: grid; place-items: center; }
+  .leaves { position: absolute; left: calc(13 * var(--unit)); top: calc(14 * var(--unit)); display: flex;
+    gap: calc(5 * var(--unit)); width: max-content; max-width: calc(221 * var(--unit)); }
+  .leaf { position: relative; gap: calc(4 * var(--unit)); min-height: calc(18 * var(--unit)); padding: 0 calc(3 * var(--unit));
+    border-radius: 2px; background: transparent; color: #ccc; font: calc(10 * var(--unit)) var(--mono); }
+  .leaf.remote { color: #a2a2a2; }
+  .leaf.current { color: #fff; text-decoration: underline; }
+  .leaf.target { box-shadow: 0 0 0 1px var(--accent); }
+  .leaf.selected { color: var(--accent-hover); }
+  .leaf.selected b { background: #111; color: #fff; }
+  .overview .node-label, .overview .leaves { display: none; }
+  .overview .heads .node-label, .overview .selected .node-label, .overview .worktree-node .node-label { display: flex; }
+  .overview .leaves:has(.target), .overview .leaves:has(.selected) { display: flex; }
+  .overview .leaves:has(.removing) { display: flex; }
+  .overview .node-dot { width: calc(19 * var(--unit)); height: calc(19 * var(--unit)); margin-left: calc(-2.5 * var(--unit)); }
+  .deletion-edges, .node.removing .node-dot, .leaf.removing { animation: deletion-pulse 1.1s ease-in-out infinite; }
+  .node.removing .node-label, .leaf.removing { color: var(--deletion-color); }
+  .node.removing .node-dot {
+    border-color: var(--deletion-color); outline: 1px solid var(--deletion-color); outline-offset: 2px;
+  }
+  .leaf.removing { box-shadow: 0 0 0 1px var(--deletion-color); }
+  @keyframes deletion-pulse { 50% { opacity: .22; } }
+  @media (prefers-reduced-motion: reduce) {
+    .deletion-edges, .node.removing .node-dot, .leaf.removing { animation: none; }
+  }
+  .graph-tools { position: absolute; top: 15px; left: 16px; right: 16px; display: grid; justify-items: center; pointer-events: none; }
+  .graph-mode { grid-area: 1 / 1; pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 8px 9px 8px 14px; background: #eee; color: #080808; border-radius: 2px; box-shadow: 0 8px 22px #000b; }
+  .graph-mode span { display: block; font-size: 10px; margin-top: 3px; }
+  .graph-mode button { color: #111; }
+  .graph-mode button:hover { background: #ccc; }
+  .graph-bottom { position: absolute; bottom: 13px; left: 13px; display: grid; justify-items: start; gap: 8px; pointer-events: none; }
+  .graph-management { pointer-events: auto; }
+  .graph-controls { display: flex; align-items: center; gap: 2px; padding: 4px; pointer-events: auto; background: #151515; box-shadow: 0 0 0 1px #383838, 0 8px 24px #000; border-radius: 2px; }
+  .graph-controls .divider { margin: 0 3px; height: 17px; }
+  .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }
+  .graph-hint { padding: 4px 7px; border-radius: 2px; background: #080808e8; color: #ababab; font-size: 11px; }
+  .graph-empty { position: absolute; inset: 0; pointer-events: none; }
+  .graph-inspector { display: flex; flex-direction: column; position: absolute; top: 13px; bottom: 13px; right: 13px; width: min(390px, 41%); background: #080808; border: 1px solid #363636; border-radius: 2px; box-shadow: 0 8px 32px #000d; }
+  .deletion-panel {
+    position: absolute; top: 15px; right: 14px; width: min(290px, 39%); padding: 14px;
+    background: #151515; border: 1px solid #49363b; border-radius: 3px; box-shadow: 0 8px 26px #000c;
+  }
+  .deletion-panel h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; }
+  .deletion-branch { display: block; overflow-wrap: anywhere; font: 13px var(--mono); }
+  .deletion-panel p { margin: 10px 0; font-size: 12px; line-height: 1.5; }
+  .deletion-actions { justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
+</style>

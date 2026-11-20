@@ -1,0 +1,475 @@
+use std::{
+    ffi::{OsStr, OsString},
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{ChildStdout, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+mod progress;
+pub use progress::ProgressReporter;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+pub(crate) enum PushResult {
+    Sent,
+    NeedsPull(String),
+}
+
+pub static NETWORK_AUTH: std::sync::OnceLock<fn() -> Vec<String>> = std::sync::OnceLock::new();
+const STDERR_LIMIT: usize = 256 * 1024;
+
+struct Execution<'a> {
+    input: Option<&'a [u8]>,
+    env: &'a [(&'a str, String)],
+    read_only: bool,
+    accepted: &'a [i32],
+    cancel: Option<&'a AtomicBool>,
+    progress: Option<ProgressReporter<'a>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Git {
+    cwd: PathBuf,
+    index: Option<PathBuf>,
+}
+
+impl Git {
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        Self { cwd: cwd.into(), index: None }
+    }
+
+    pub(crate) fn with_index(&self, path: &Path) -> Self {
+        Self { cwd: self.cwd.clone(), index: Some(path.into()) }
+    }
+
+    pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.run(args, None, true, &[0])
+    }
+
+    pub fn text(&self, args: &[&str]) -> Result<String> {
+        Ok(decode(&self.read(args)?)
+            .trim_end_matches(['\n', '\r'])
+            .into())
+    }
+
+    pub fn write(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.run(args, None, false, &[0])
+    }
+
+    pub(crate) fn write_cancellable(&self, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Git 操作をキャンセルしました".into());
+        }
+        self.output(args, Execution {
+            input: None, env: &[], read_only: false, accepted: &[0],
+            cancel: Some(cancel), progress: None,
+        })
+    }
+
+    pub fn input(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+        self.run(args, Some(input), false, &[0])
+    }
+
+    pub(crate) fn input_with_env(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        env: &[(&str, String)],
+    ) -> Result<Vec<u8>> {
+        self.output(
+            args,
+            Execution { input: Some(input), env, read_only: false, accepted: &[0], cancel: None, progress: None },
+        )
+    }
+
+    pub fn diff(&self, args: &[&str], untracked: bool) -> Result<Vec<u8>> {
+        self.run(
+            args,
+            None,
+            true,
+            if untracked { &[0, 1] } else { &[0] },
+        )
+    }
+
+    pub(crate) fn graph_topology(&self, tips: &[String]) -> Result<Vec<u8>> {
+        let input = tips.join("\n");
+        self.collect(
+            &["rev-list", "--topo-order", "--parents", "--ignore-missing", "--stdin", "--"],
+            Execution {
+                input: Some(input.as_bytes()),
+                env: &[],
+                read_only: true,
+                accepted: &[0],
+                cancel: None,
+                progress: None,
+            },
+            |mut stdout| {
+                let mut output = Vec::new();
+                stdout.read_to_end(&mut output)?;
+                Ok((output, false, false))
+            },
+            command_failure,
+        )
+    }
+
+    pub fn network(&self, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
+        self.network_with_progress(args, &[], cancel, None)
+    }
+
+    pub(crate) fn network_with_progress(
+        &self,
+        subcommand: &[&str],
+        args: &[&str],
+        cancel: &AtomicBool,
+        progress: Option<ProgressReporter<'_>>,
+    ) -> Result<Vec<u8>> {
+        self.network_output(subcommand, args, cancel, progress, command_failure)
+    }
+
+    pub(crate) fn push(
+        &self,
+        args: &[&str],
+        refspec: &str,
+        cancel: &AtomicBool,
+        progress: Option<ProgressReporter<'_>>,
+    ) -> Result<PushResult> {
+        let mut result = PushResult::Sent;
+        self.network_output(
+            &["-c", "push.followTags=false", "push", "--porcelain"], args, cancel, progress,
+            |output, status, stderr| {
+                let needs_pull = status.code() == Some(1) && decode(&output).lines().any(|line| {
+                    let mut fields = line.split('\t');
+                    fields.next() == Some("!") && fields.next() == Some(refspec)
+                        && matches!(fields.next(), Some("[rejected] (fetch first)" | "[rejected] (non-fast-forward)"))
+                });
+                if needs_pull {
+                    result = PushResult::NeedsPull(failure_message(status, stderr, &output));
+                    Ok(Vec::new())
+                } else {
+                    command_failure(output, status, stderr)
+                }
+            },
+        )?;
+        Ok(result)
+    }
+
+    fn network_output(
+        &self,
+        subcommand: &[&str],
+        args: &[&str],
+        cancel: &AtomicBool,
+        progress: Option<ProgressReporter<'_>>,
+        on_failure: impl FnOnce(Vec<u8>, ExitStatus, &[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Git 操作をキャンセルしました".into());
+        }
+        let options = NETWORK_AUTH.get().map(|options| options()).unwrap_or_default();
+        let mut command: Vec<&str> = options.iter().map(String::as_str).collect();
+        command.extend_from_slice(subcommand);
+        if progress.is_some() {
+            command.push("--progress");
+        }
+        command.extend_from_slice(args);
+        self.output_with_failure(
+            &command,
+            Execution {
+                input: None,
+                env: &[],
+                read_only: false,
+                accepted: &[0],
+                cancel: Some(cancel),
+                progress,
+            },
+            on_failure,
+        )
+    }
+
+    fn run(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        read_only: bool,
+        accepted: &[i32],
+    ) -> Result<Vec<u8>> {
+        self.output(
+            args,
+            Execution {
+                input,
+                env: &[],
+                read_only,
+                accepted,
+                cancel: None,
+                progress: None,
+            },
+        )
+    }
+
+    fn output(&self, args: &[&str], execution: Execution<'_>) -> Result<Vec<u8>> {
+        self.output_with_failure(args, execution, command_failure)
+    }
+
+    fn output_with_failure(
+        &self,
+        args: &[&str],
+        execution: Execution<'_>,
+        on_failure: impl FnOnce(Vec<u8>, ExitStatus, &[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        self.collect(
+            args,
+            execution,
+            |stdout| {
+                let (bytes, truncated) = read_bounded(stdout, 32 * 1024 * 1024)?;
+                Ok((bytes, truncated, false))
+            },
+            on_failure,
+        )
+    }
+
+    pub fn scan_records(
+        &self,
+        args: &[&str],
+        mut visit: impl FnMut(&[u8]) -> bool + Send,
+    ) -> Result<()> {
+        self.collect(
+            args,
+            Execution {
+                input: None,
+                env: &[],
+                read_only: true,
+                accepted: &[0],
+                cancel: None,
+                progress: None,
+            },
+            move |stdout| {
+                let mut reader = BufReader::new(stdout);
+                let mut record = Vec::new();
+                loop {
+                    record.clear();
+                    for _ in 0..6 {
+                        if reader
+                            .by_ref()
+                            .take(8 * 1024 * 1024)
+                            .read_until(0, &mut record)?
+                            == 0
+                        {
+                            return Ok(((), false, false));
+                        }
+                        if record.last() != Some(&0) {
+                            // Drain oversized input so Git can exit and report a controlled error.
+                            std::io::copy(&mut reader, &mut std::io::sink())?;
+                            return Ok(((), true, false));
+                        }
+                    }
+                    if !visit(&record) {
+                        return Ok(((), false, true));
+                    }
+                }
+            },
+            |(), status, stderr| Err(failure_message(status, stderr, &[])),
+        )
+    }
+
+    fn collect<T: Send>(
+        &self,
+        args: &[&str],
+        execution: Execution<'_>,
+        read: impl FnOnce(ChildStdout) -> std::io::Result<(T, bool, bool)> + Send,
+        on_failure: impl FnOnce(T, ExitStatus, &[u8]) -> Result<T>,
+    ) -> Result<T> {
+        let Execution {
+            input,
+            env,
+            read_only,
+            accepted,
+            cancel,
+            progress,
+        } = execution;
+        let mut command = Command::new(executable());
+        command
+            .current_dir(&self.cwd)
+            .args([
+                "--no-pager",
+                "--literal-pathspecs",
+                "-c",
+                "color.ui=false",
+                "-c",
+                "core.quotePath=false",
+            ])
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true")
+            .env("GIT_SEQUENCE_EDITOR", "true")
+            .env("GIT_OPTIONAL_LOCKS", if read_only { "0" } else { "1" })
+            .env("LC_ALL", "C")
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for key in [
+            "GIT_DIR",
+            "GIT_COMMON_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_NAMESPACE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_PREFIX",
+        ] {
+            command.env_remove(key);
+        }
+        if let Some(index) = &self.index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        command.envs(env.iter().map(|(key, value)| (key, value)));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn().map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => "Git が見つかりません\nmacOS は xcode-select --install、Windows は Git for Windows をインストールしてください".into(),
+            _ => format!("Git を起動できませんでした\n{error}"),
+        })?;
+
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let mut stdin = child.stdin.take();
+        thread::scope(|scope| {
+            let output = scope.spawn(move || read(stdout));
+            let errors = scope.spawn(move || match progress {
+                Some(report) => progress::read_stderr(stderr, report),
+                None => read_bounded(stderr, STDERR_LIMIT as u64).map(|(bytes, _)| bytes),
+            });
+            let writer = scope.spawn(move || {
+                if let (Some(pipe), Some(input)) = (stdin.as_mut(), input) {
+                    let _ = pipe.write_all(input);
+                }
+            });
+            let started = Instant::now();
+            let timeout = Duration::from_secs(if cancel.is_some() { 900 } else { 120 });
+            let mut stopped = None;
+            let status = loop {
+                if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+                    break status;
+                }
+                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                    || started.elapsed() > timeout
+                {
+                    stopped = Some(if started.elapsed() > timeout {
+                        "Git 操作がタイムアウトしました"
+                    } else {
+                        "Git 操作をキャンセルしました"
+                    });
+                    stop_child(&mut child);
+                    break child.wait().map_err(|error| error.to_string())?;
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            let (stdout, truncated, stopped_early) =
+                output.join().unwrap().map_err(|error| error.to_string())?;
+            let stderr = errors.join().unwrap().map_err(|error| error.to_string())?;
+            writer.join().unwrap();
+            if let Some(message) = stopped {
+                return Err(message.into());
+            }
+            if !stopped_early && !status.code().is_some_and(|code| accepted.contains(&code)) {
+                return on_failure(stdout, status, &stderr);
+            }
+            if truncated {
+                return Err("Git の出力が大きすぎます\n対象を絞ってください".into());
+            }
+            Ok(stdout)
+        })
+    }
+}
+
+fn command_failure(output: Vec<u8>, status: ExitStatus, stderr: &[u8]) -> Result<Vec<u8>> {
+    Err(failure_message(status, stderr, &output))
+}
+
+fn failure_message(status: ExitStatus, stderr: &[u8], stdout: &[u8]) -> String {
+    let details = decode(stderr);
+    let details = details.trim();
+    if details.is_empty() {
+        format!("Git 操作に失敗しました（{status}）\n{}", decode(stdout).trim())
+    } else {
+        format!("Git 操作に失敗しました\n{details}")
+    }
+}
+
+fn read_bounded(mut reader: impl Read, limit: u64) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    reader.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > limit as usize;
+    if truncated {
+        std::io::copy(&mut reader, &mut std::io::sink())?;
+        bytes.truncate(limit as usize);
+    }
+    Ok((bytes, truncated))
+}
+
+fn stop_child(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill.exe")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .creation_flags(0x08000000)
+            .output();
+    }
+    let _ = child.kill();
+}
+
+fn executable() -> OsString {
+    let name = if cfg!(windows) { "git.exe" } else { "git" };
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    if cfg!(target_os = "macos") {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    }
+    if cfg!(windows) {
+        for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(base) = std::env::var_os(key) {
+                dirs.push(PathBuf::from(base).join("Git").join("cmd"));
+            }
+        }
+        if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(base).join("Programs").join("Git").join("cmd"));
+        }
+    }
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+        .map(PathBuf::into_os_string)
+        .unwrap_or_else(|| OsStr::new(name).into())
+}
+
+pub fn decode(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+pub fn pathname(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| "UTF-8 で表せないフォルダ名です".into())
+}

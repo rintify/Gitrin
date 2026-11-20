@@ -1,0 +1,327 @@
+<script lang="ts">
+  import { onMount, tick, untrack, type Snippet } from 'svelte'
+  import DiffWorker from './diff.worker?worker'
+  import type { ConflictControl, ConflictInput, DiffInput, DiffRequest, DiffResponse, DiffRow, DiffSection, DiffSlice, DiffSummary } from './diffModel'
+  import type { DiffLine } from './diff'
+  import { fileStatus, hunkHeading, submoduleReference } from './diffDisplay'
+  import type { LineSelection, StageState } from '../changes/linePlan'
+  import Icon from '../ui/Icon.svelte'
+  import LoadingSpinner from '../ui/LoadingSpinner.svelte'
+  import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
+
+  let { patch = '', sections, planned = [], busy = false, fileKey = '', onstage, loadContext, conflict, renderControl }: {
+    patch?: string; sections?: DiffSection[]; planned?: LineSelection; busy?: boolean
+    fileKey?: string
+    onstage?: (section: DiffSection, indexes: number[], state: StageState) => void
+    loadContext?: () => Promise<string | null>
+    conflict?: ConflictInput
+    renderControl?: Snippet<[ConflictControl, boolean]>
+  } = $props()
+
+  const rowHeight = 26
+  let worker = $state<Worker>()
+  let viewport = $state<HTMLDivElement>()
+  let content = $state<HTMLDivElement>()
+  let scroller = $state<HTMLDivElement>()
+  let scroll = $state(0)
+  let height = $state(0)
+  let width = $state(0)
+  let readyId = $state(0)
+  let generation = 0
+  let rendering = $state(true)
+  let fullFile = $state<string | null>(null)
+  const expanded = $derived(fullFile === fileKey)
+  let contextError = $state('')
+  let unavailable = $state(false)
+  let summary = $state.raw<DiffSummary>({ total: 0, selectable: false, expandable: false, counts: { add: 0, remove: 0 } })
+  let slice = $state.raw<DiffSlice>({ first: 0, rows: [] })
+  const top = $derived(Math.floor(scroll / rowHeight))
+  const visible = $derived(Math.ceil(height / rowHeight))
+  const pending = $derived(busy || rendering)
+  const hasCounts = $derived(!conflict && !!sections && (summary.counts.add > 0 || summary.counts.remove > 0))
+  const canExpand = $derived(summary.expandable && (!!conflict || (!!loadContext && !unavailable)))
+  let lastView = ''
+  let requestedKey: string | undefined
+  let readyKey: string | undefined
+  const crossfade = createViewCrossfade()
+
+  function send(request: DiffRequest) { worker?.postMessage(request) }
+
+  function sameRow(a: DiffRow, b: DiffRow) {
+    if (a.key !== b.key) return false
+    if ('line' in a && 'line' in b) {
+      return a.line.text === b.line.text && a.line.kind === b.line.kind && a.line.old === b.line.old && a.line.next === b.line.next &&
+        a.adopted === b.adopted
+    }
+    if ('message' in a && 'message' in b) return a.message === b.message && a.tone === b.tone
+    if ('control' in a && 'control' in b) {
+      return a.control.markers[0] === b.control.markers[0] && a.control.markers[1] === b.control.markers[1] &&
+        a.control.choice === b.control.choice && a.control.choosing === b.control.choosing
+    }
+    return false
+  }
+
+  onMount(() => {
+    const instance = new DiffWorker()
+    instance.onmessage = ({ data }: MessageEvent<DiffResponse>) => {
+      if (data.kind === 'ready') {
+        if (data.id !== generation) return
+        const changedFile = readyKey !== requestedKey
+        const followAnchor = changedFile || Math.floor(scroll / rowHeight) === data.previousTop
+        const offset = scroll % rowHeight
+        const oldLeft = scroller?.scrollLeft ?? 0
+        const changed = changedFile || slice.first !== data.slice.first || slice.rows.length !== data.slice.rows.length ||
+          slice.rows.some((row, index) => !sameRow(row, data.slice.rows[index]))
+        const target = changedFile ? 0 : data.top * rowHeight + offset
+        const present = () => {
+          readyKey = requestedKey
+          readyId = data.id
+          summary = data.summary
+          slice = data.slice
+          rendering = false
+          if (followAnchor) scroll = target
+          void tick().then(() => {
+            if (readyId !== data.id || !scroller) return
+            if (followAnchor) scroller.scrollTop = target
+            scroller.scrollLeft = changedFile ? 0 : oldLeft
+            scroll = scroller.scrollTop
+          })
+        }
+        if (changed && followAnchor) crossfade(viewport, content, present)
+        else present()
+      } else if (data.id === readyId) {
+        if (data.kind === 'view') slice = data.slice
+        else if (!pending) stage(data.action.state, data.action.indexes)
+      }
+    }
+    instance.onerror = () => {
+      readyId = 0
+      rendering = false
+      contextError = '差分を読み込めませんでした'
+    }
+    worker = instance
+    return () => instance.terminate()
+  })
+
+  $effect(() => {
+    if (!worker) return
+    const key = fileKey
+    if (requestedKey !== key) {
+      requestedKey = key
+      fullFile = null
+      unavailable = false
+      contextError = ''
+    }
+    const source = conflict
+    const input: DiffInput = source ? { conflict: source, expanded }
+      : { patch, sections, planned: planned === 'all' ? 'all' : [...planned], context: null }
+    const loader = expanded && !source ? loadContext : undefined
+    const id = ++generation
+    let active = true
+    rendering = true
+
+    function prepare(context: string | null) {
+      const next: DiffInput = 'conflict' in input ? input : { ...input, context }
+      const sameFile = key === readyKey
+      send({ kind: 'prepare', id, input: next, previous: sameFile ? readyId : 0, top: sameFile ? top : 0, visible })
+    }
+
+    if (!loader) untrack(() => prepare(null))
+    else void untrack(loader).then(context => {
+      if (!active) return
+      if (context === null) {
+        unavailable = true
+        contextError = 'このファイルの全行はテキストとして表示できません'
+        fullFile = null
+      } else prepare(context)
+    }).catch(error => {
+      if (active) {
+        contextError = String(error)
+        fullFile = null
+      }
+    })
+    return () => { active = false }
+  })
+
+  $effect(() => {
+    const id = readyId
+    const start = top
+    const end = start + visible
+    if (!id || (slice.first <= Math.max(0, start - 6)
+      && slice.first + slice.rows.length >= Math.min(summary.total, end + 8))) return
+    const key = [id, start, visible].join('/')
+    if (key === lastView) return
+    lastView = key
+    send({ kind: 'view', id, top: start, visible })
+  })
+
+  export function expansion() {
+    return canExpand ? { expanded, rendering, toggle } : undefined
+  }
+
+  function toggle() {
+    if (rendering || !canExpand) return
+    contextError = ''
+    fullFile = expanded ? null : fileKey
+  }
+
+  const actionLabel = { staged: 'Unstage', planned: 'ステージ予定から外す', unstaged: 'Stage' }
+
+  function stage(state: StageState, indexes: number[]) {
+    if (pending) return
+    const section = sections?.find(section => section.staged === (state === 'staged'))
+    if (section) onstage?.(section, indexes, state)
+  }
+</script>
+
+{#if hasCounts || contextError}
+  <div class="diff-summary" transition:slideView>
+    {#if hasCounts}
+      <span class="line-counts" aria-label={summary.counts.add + ' 行追加、' + summary.counts.remove + ' 行削除'}>+{summary.counts.add} <span>−{summary.counts.remove}</span></span>
+    {/if}
+    {#if contextError}<span class="diff-error" role="alert">{contextError}</span>{/if}
+  </div>
+{/if}
+<div class="diff-viewport motion-region" bind:this={viewport}>
+<LoadingSpinner pending={rendering} label="差分を表示中" />
+<div class="diff-content" bind:this={content}>
+{#if summary.total}
+  <div class="patch-scroll" bind:this={scroller} bind:clientHeight={height} bind:clientWidth={width}
+    onscroll={event => scroll = event.currentTarget.scrollTop}>
+    <div class="patch-lines" class:selectable={summary.selectable} style:padding-top={slice.first * rowHeight + 'px'}
+      style:padding-bottom={Math.max(0, summary.total - slice.first - slice.rows.length) * rowHeight + 'px'}>
+      {#each slice.rows as row (row.key)}
+        {#if 'control' in row}
+          <div class="patch-line hunk diff-control" style:max-width={width ? width + 'px' : undefined}>
+            {@render renderControl?.(row.control, pending)}
+          </div>
+        {:else if 'message' in row}
+          <div class="patch-line diff-message copyable" class:muted={!row.tone} class:remove={row.tone === 'remove'}>{row.message}</div>
+        {:else}
+          {@const { line, state, hunk, adopted } = row}
+          {@const status = line.kind === 'meta' ? fileStatus(line.text) : undefined}
+          <div class="patch-line {line.kind}" class:adopted class:file-status={status} class:tone-add={status?.tone === 'add'}
+            class:tone-remove={status?.tone === 'remove'} style:max-width={status && width ? width + 'px' : undefined}
+            title={status || line.kind === 'hunk' || line.submodule ? line.text : undefined}>
+            {#if status}
+              <Icon name={status.icon} size={14} />
+              <span class="file-status-label">{status.label}</span>
+              {#if status.path}
+                <span class="truncate copyable">{status.path.name}</span>
+                {#if status.path.directory}<span class="status-directory truncate muted copyable">{status.path.directory}</span>{/if}
+              {:else if status.detail}
+                <span class="truncate muted copyable">{status.detail}</span>
+              {/if}
+            {:else if line.kind === 'hunk'}
+              {@const heading = hunkHeading(line.text)}
+              <span class="copyable">{heading.label}</span>
+              {#if heading.section}<code class="copyable">{heading.section}</code>{/if}
+            {:else}
+              {#if summary.selectable}
+                {#if hunk}
+                  {@const action = 'この塊を ' + actionLabel[hunk.state]}
+                  <button type="button" class="hunk-gutter" class:planned={!!hunk.checked && !hunk.hasStaged} role="checkbox" aria-checked={hunk.checked}
+                    aria-disabled={pending || undefined} aria-label={action} title={action}
+                    onclick={() => { if (!pending) send({ kind: 'hunk', id: readyId, key: row.key }) }}>
+                    {#if hunk.checked}<span transition:fadeView><Icon name={hunk.checked === 'mixed' ? 'minus' : 'check'} size={17} /></span>{/if}
+                  </button>
+                {:else}
+                  <span class="hunk-gutter"></span>
+                {/if}
+              {/if}
+              {#if state !== undefined}
+                {@const action = row.staged === undefined ? 'ファイル単位で操作' : actionLabel[state]}
+                <button type="button" class="line-gutter" disabled={row.staged === undefined} class:planned={state === 'planned'} role="checkbox" aria-checked={state !== 'unstaged'} aria-disabled={pending || undefined}
+                  aria-label={(line.kind === 'add' ? '追加行 ' : '削除行 ') + (line.next ?? line.old ?? '（インデックスのみ）') + ' を ' + action}
+                  title={action} onclick={() => stage(state, [line.index])}>
+                  <span class="line-check">{#if state !== 'unstaged'}<span transition:fadeView><Icon name="check" size={17} /></span>{/if}</span>
+                  {@render numbers(line)}
+                </button>
+              {:else}
+                <span class="line-gutter">
+                  {#if summary.selectable}<span class="line-check"></span>{/if}
+                  {@render numbers(line)}
+                </span>
+              {/if}
+              <span class="line-sign" aria-hidden="true">{line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ''}</span>
+              {#if line.kind === 'no-newline'}
+                <span class="newline-marker"><Icon name="noNewline" size={16} />ファイル末尾に改行なし</span>
+              {:else}
+                <code class="copyable">{line.submodule ? submoduleReference(line.text) : line.text.slice(1)}</code>
+              {/if}
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    </div>
+  </div>
+{:else if readyId || !rendering}
+  <div class="empty compact">表示できるテキスト差分はありません</div>
+{/if}
+</div>
+</div>
+
+{#snippet numbers(line: DiffLine)}
+  <span class="number">{line.old ?? ''}</span><span class="number">{line.next ?? ''}</span>
+{/snippet}
+
+<style>
+  .diff-viewport, .diff-content { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+  .patch-scroll { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; background: #000; }
+  .patch-lines { --number-width: 39px; --pick-width: 25px; min-width: 100%; width: max-content; }
+  .patch-line { display: flex; align-items: center; height: 26px; white-space: pre; font: 12px var(--mono); color: var(--text); }
+  .patch-line code { padding: 0 16px 0 3px; }
+  .context { color: #bdbdbd; }
+  .adopted { background: var(--diff-add-selected); color: var(--text); }
+  .adopted .line-sign { box-shadow: inset 2px 0 var(--color-add); }
+  .add { background: var(--diff-add); }
+  .remove { background: var(--diff-remove); }
+  .add .line-sign { color: var(--color-add); }
+  .remove .line-sign { color: var(--color-remove); }
+  .hunk { background: var(--surface); border-block: 1px solid var(--line); color: var(--muted); padding-left: 10px; gap: 9px; font: 12px var(--sans); }
+  .diff-control { position: sticky; left: 0; padding-right: 10px; }
+  .file-status { position: sticky; left: 0; gap: 7px; padding: 0 10px; background: var(--surface); font: 12px var(--sans); }
+  .file-status.tone-add { background: var(--diff-add); color: var(--color-add); }
+  .file-status.tone-remove { background: var(--diff-remove); color: var(--color-remove); }
+  .file-status:not(.tone-add, .tone-remove) .file-status-label,
+  .file-status:not(.tone-add, .tone-remove) > :global(svg) { color: var(--color-change); }
+  .file-status > :global(svg), .file-status-label { flex: none; }
+  .file-status-label { font-weight: 650; }
+  .status-directory { flex: 1; }
+  .newline-marker { display: inline-flex; align-items: center; gap: 6px; padding: 0 16px 0 3px; color: var(--accent); font: 12px var(--sans); }
+  .number {
+    height: 100%; display: flex; align-items: center; justify-content: flex-end;
+    padding-right: 7px; border-right: 1px solid #ffffff18; font-size: 11px;
+  }
+  .line-sign { width: 20px; flex: 0 0 20px; text-align: center; }
+  .line-gutter {
+    display: grid; flex: none; align-items: center; height: 100%; min-height: 0;
+    padding: 0; border-radius: 0; gap: 0; font: inherit;
+    grid-template-columns: repeat(2, var(--number-width));
+    width: calc(2 * var(--number-width)); background: #191d22; color: #adb6c0;
+  }
+  .selectable .line-gutter {
+    grid-template-columns: var(--pick-width) repeat(2, var(--number-width));
+    width: calc(var(--pick-width) + 2 * var(--number-width));
+  }
+  .hunk-gutter {
+    display: grid; place-items: center; flex: 0 0 var(--pick-width); height: 100%; min-height: 0;
+    padding: 0; border-radius: 0; background: #252a30; color: #fff;
+    border-right: 1px solid #ffffff18;
+  }
+  button.hunk-gutter:hover:not([aria-disabled="true"]) { background: #2d4158; }
+  button.hunk-gutter:not(.planned)[aria-checked="true"], button.hunk-gutter:not(.planned)[aria-checked="mixed"] { background: #005bbf; }
+  button.hunk-gutter:not(.planned)[aria-checked="true"]:hover:not([aria-disabled="true"]),
+  button.hunk-gutter:not(.planned)[aria-checked="mixed"]:hover:not([aria-disabled="true"]) { background: #096ccb; }
+  .planned .line-check, button.hunk-gutter.planned { color: #909090; }
+  .line-check { display: grid; place-items: center; }
+  .line-check :global(svg), .hunk-gutter :global(svg) { stroke-width: 3; }
+  button.line-gutter:hover:not([aria-disabled="true"]) { background: #2d4158; color: #fff; }
+  button.line-gutter:not(.planned)[aria-checked="true"] { background: #064682; color: #fff; }
+  button.line-gutter:not(.planned)[aria-checked="true"]:hover:not([aria-disabled="true"]) { background: #105694; }
+  .diff-message { padding: 0 10px; }
+  .diff-summary { min-height: 32px; padding: 2px 8px 2px 14px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  .diff-error { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+  .line-counts { color: var(--color-add); font: 11px var(--mono); white-space: nowrap; }
+  .line-counts span { margin-left: 6px; color: var(--color-remove); }
+</style>

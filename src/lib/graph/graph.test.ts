@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { graphColor, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphStroke, type TopologyNode } from './graph.ts'
+import { graphOrigin, rowPitch, zoomCamera } from './graphViewport.ts'
+import { parseDiff } from '../diff/diff.ts'
+
+const commit = (oid: string, ...parents: string[]): TopologyNode => ({ oid, parents })
+const all = { left: 0, top: 0, right: 2000, bottom: 2000 }
+
+test('deletion highlights only the unshared part of a fork', () => {
+  const rows = [commit('main', 'root'), commit('near', 'root'), commit('right', 'root'), commit('root')]
+  const tips = ['main', 'near', 'right']
+  const graph = layoutGraph(rows, tips, [], 'main', null, new Set(['right']))
+  const near = graph.locate('near')!
+  const far = graph.locate('right')!
+  const { strokes } = graph.view(all)
+  const fork = strokes.filter(stroke => !stroke.controls && stroke.y1 === stroke.y2)
+  assert.equal(fork.length, 2)
+  assert.deepEqual(fork.map(stroke => !!stroke.removing), [false, true])
+  assert.equal(fork[0].x2, fork[1].x1)
+  assert.ok(fork[0].x2 < near.x)
+  assert.ok(strokes.some(stroke => stroke.removing && stroke.x1 === far.x && stroke.y1 === far.y))
+})
+
+test('deletion highlights the merge arrow and stops the rails at the surviving parents', () => {
+  const rows = [commit('merge', 'main', 'side'), commit('main', 'root'), commit('side', 'root'), commit('root')]
+  const tips = ['merge', 'main', 'side']
+  const graph = layoutGraph(rows, tips, [], 'main', null, new Set(['merge']))
+  const { strokes } = graph.view(all)
+  assert.ok(strokes.some(stroke => stroke.arrow && stroke.removing))
+  for (const oid of ['main', 'side']) {
+    const parent = graph.locate(oid)!
+    const rail = strokes.filter(stroke => stroke.x1 === parent.x && stroke.x2 === parent.x)
+    assert.ok(rail.some(stroke => stroke.removing && stroke.y2 === parent.y))
+    assert.ok(rail.some(stroke => !stroke.removing && stroke.y1 === parent.y))
+  }
+  assert.equal(graph.deletionBounds('merge')?.right, graph.locate('side')?.x)
+})
+
+function strokeGeometry(strokes: GraphStroke[]) {
+  const geometry: GraphStroke[] = []
+  for (const { dashed: _, ...stroke } of strokes) {
+    const previous = geometry.at(-1)
+    if (previous && stroke.color === previous.color && !stroke.controls && !previous.controls
+      && stroke.arrow === undefined && previous.arrow === undefined
+      && stroke.x1 === previous.x2 && stroke.y1 === previous.y2
+      && (stroke.x1 === stroke.x2 ? previous.x1 === previous.x2 : stroke.y1 === stroke.y2 && previous.y1 === previous.y2)) {
+      previous.x2 = stroke.x2
+      previous.y2 = stroke.y2
+    } else {
+      geometry.push(stroke)
+    }
+  }
+  return geometry
+}
+
+test('the worktree uses the same vertices and edges as a new merge commit', () => {
+  const rows = parseTopology('head root\nside root\nroot\n')
+  const before = layoutWorkspaceGraph(rows, ['head', 'side'], [], 'head', null, ['head', 'side'])
+  const after = layoutGraph([commit('merge', 'head', 'side'), ...rows], ['merge', 'side'], [], 'merge')
+  const expected = after.view(all)
+  const preview = before.view(all)
+  assert.deepEqual(preview.nodes, expected.nodes.map(node => node.oid === 'merge' ? { ...node, oid: null } : node))
+  assert.deepEqual(strokeGeometry(preview.strokes), strokeGeometry(expected.strokes))
+  assert.ok(expected.strokes.some(stroke => stroke.arrow))
+  assert.ok(preview.strokes.some(stroke => stroke.arrow && stroke.dashed))
+  assert.ok(expected.strokes.every(stroke => !stroke.dashed))
+  assert.equal(before.locate(''), undefined)
+})
+
+test('the worktree forks from a detached HEAD below the current branch tip', () => {
+  const graph = layoutWorkspaceGraph(parseTopology('tip head\nhead root\nroot\n'), ['tip'], [], 'head', null, ['head'])
+  const worktree = graph.view(all).nodes.find(node => node.oid === null)!
+  const head = graph.locate('head')!
+  assert.notEqual(worktree.x, head.x)
+  assert.ok(worktree.y < head.y)
+  assert.ok(graph.view(all).strokes.some(stroke => stroke.color === worktree.color && stroke.fromColor === head.color && stroke.dashed))
+})
+
+test('Changes does not sit on an existing merge connector', () => {
+  const rows = parseTopology('topic merge\nmerge side head\nside older\nolder root\nhead root\nroot\n')
+  const graph = layoutWorkspaceGraph(rows, ['head', 'topic'], ['topic'], 'head', null, ['head'])
+  const { nodes, strokes } = graph.view(all)
+  const worktree = nodes.find(node => node.oid === null)!
+  const head = graph.locate('head')!
+  const merge = graph.locate('merge')!
+  assert.notEqual(worktree.x, head.x)
+  const arrival = strokes.find(stroke => stroke.controls && stroke.y2 === merge.y)!
+  assert.equal(arrival.x1, head.x)
+  assert.ok(strokes.some(stroke => stroke.arrow && !stroke.dashed && stroke.y2 === merge.y && stroke.x1 === arrival.x2))
+  assert.ok(strokes.some(stroke => stroke.dashed && stroke.x2 === worktree.x))
+})
+
+test('old merges below the worktree do not force it off the HEAD rail', () => {
+  const rows = parseTopology('topic merge\nhead older\nmerge side older\nside root\nolder root\nroot\n')
+  const graph = layoutWorkspaceGraph(rows, ['head', 'topic'], [], 'head', null, ['head'])
+  const worktree = graph.view(all).nodes.find(node => node.oid === null)!
+  const head = graph.locate('head')!
+  assert.equal(worktree.x, head.x)
+  assert.equal(worktree.color, head.color)
+})
+
+test('only the edge from HEAD to Changes is dashed on a continuous rail', () => {
+  const graph = layoutWorkspaceGraph(parseTopology('head root\nroot\n'), ['head'], [], 'head', null, ['head'])
+  const { nodes, strokes } = graph.view(all)
+  const worktree = nodes.find(node => node.oid === null)!
+  const head = graph.locate('head')!
+  assert.deepEqual(strokes.map(stroke => [stroke.y1, stroke.y2, !!stroke.dashed]), [
+    [worktree.y, head.y, true],
+    [head.y, graph.locate('root')!.y, false],
+  ])
+})
+
+test('only history reachable exclusively from remote refs is gray', () => {
+  const rows = parseTopology('remote ahead\nahead shared\nlocal shared\nshared root\nroot\n')
+  const layout = (localTips: string[]) => layoutGraph(rows, localTips, ['remote'], 'local')
+  const graph = layout(['local'])
+  const remote = graph.locate('remote')!
+  const shared = graph.locate('shared')!
+  const gray = graphColor(remote.color, true)
+  assert.ok(remote.remoteOnly && graph.locate('ahead')!.remoteOnly)
+  assert.ok(shared.remote && !shared.remoteOnly)
+  const rail = graph.view(all).strokes.filter(stroke => stroke.x1 === remote.x && stroke.x2 === remote.x)
+  const grayRail = rail.find(stroke => stroke.y1 === remote.y && graphColor(stroke.color) === gray)!
+  assert.ok(grayRail.y2 > graph.locate('ahead')!.y && grayRail.y2 <= shared.y)
+  assert.ok(rail.some(stroke => stroke.y1 === grayRail.y2 && stroke.y2 === graph.locate('root')!.y
+    && graphColor(stroke.color) !== gray))
+  assert.ok(layout(['local', 'remote']).view(all).nodes.every(node => !node.remoteOnly))
+})
+
+test('a remote merge is gray, while a pending merge keeps its remote source gray and Changes colored', () => {
+  const rows = parseTopology('remote base side\nhead base\nside base\nbase root\nroot\n')
+  const graph = layoutWorkspaceGraph(rows, ['head', 'side'], ['remote'], 'head', null, ['head', 'remote'])
+  const { nodes, strokes } = graph.view(all)
+  const remote = graph.locate('remote')!
+  const worktree = nodes.find(node => node.oid === null)!
+  const gray = graphColor(remote.color, true)
+  assert.ok(remote.remoteOnly)
+  assert.ok(!graph.locate('side')!.remoteOnly)
+  assert.ok(strokes.some(stroke => stroke.arrow && stroke.y2 === remote.y && graphColor(stroke.color) === gray))
+  assert.ok(strokes.some(stroke => stroke.arrow && stroke.y2 === worktree.y && stroke.dashed
+    && graphColor(stroke.color) !== gray))
+})
+
+test('the worktree is the first vertex when the repository has no commits', () => {
+  const { nodes, strokes } = layoutWorkspaceGraph([], [], [], null, null, []).view(all)
+  assert.equal(nodes.length, 1)
+  assert.equal(nodes[0].oid, null)
+  assert.equal(nodes[0].parents, 0)
+  assert.equal(strokes.length, 0)
+})
+
+test('sibling branches peel upward from their shared edge and blend into their own colors', () => {
+  const rows = [commit('head', 'main'), commit('main', 'root'),
+    commit('side3', 'root'), commit('side2', 'root'), commit('side1', 'root'), commit('root')]
+  const graph = layoutGraph(rows, ['head', 'side1', 'side2', 'side3'], ['side2'], 'head')
+  const head = graph.locate('head')!
+  const main = graph.locate('main')!
+  const root = graph.locate('root')!
+  const side1 = graph.locate('side1')!
+  const side2 = graph.locate('side2')!
+  const side3 = graph.locate('side3')!
+  assert.equal(head.x, main.x)
+  assert.equal(main.x, root.x)
+  assert.equal(main.y, side1.y)
+  assert.equal(main.y, side2.y)
+  assert.ok(head.y < side1.y)
+  assert.deepEqual([head.remote, main.remote, root.remote, side1.remote, side2.remote], [false, false, true, false, true])
+  const { strokes } = graph.view(all)
+  const splits = [side1, side2, side3].map(node => strokes.find(stroke => stroke.color === node.color && stroke.fromColor !== undefined)!)
+  const bars = strokes.filter(stroke => stroke.y1 === stroke.y2)
+  assert.equal(bars.length, 1)
+  const [bar] = bars
+  assert.equal(bar.color, root.color)
+  for (const [index, split] of splits.entries()) {
+    assert.equal(split.fromColor, root.color)
+    assert.equal(split.y1, bar.y1)
+    assert.equal(split.controls![0].y, bar.y1)
+    assert.equal(split.x2, [side1, side2, side3][index].x)
+    assert.ok(split.x1 >= bar.x1 && split.x1 <= bar.x2)
+  }
+  for (const { y1, y2, controls } of strokes.filter(stroke => stroke.controls)) {
+    const [a, b] = controls!
+    assert.ok(y1 >= a.y && a.y >= b.y && b.y >= y2 && y1 > y2)
+  }
+  assert.equal(new Set([head, side1, side2].map(node => graphColor(node.color))).size, 3)
+})
+
+test('a fork stays visibly distinct when the track palette cycles back to its parent hue', () => {
+  const sides = Array.from({ length: 34 }, (_, index) => commit(`side-${String(index + 1).padStart(2, '0')}`, 'root'))
+  const graph = layoutGraph([commit('main', 'root'), ...sides, commit('root')], ['main', ...sides.map(side => side.oid)],
+    [], 'main', { local: 'main', remote: null })
+  const root = graph.locate('root')!
+  const side = graph.locate('side-34')!
+  const hue = (color: number) => Number(graphColor(color).split(' ')[0].slice(4))
+  const difference = Math.abs(hue(root.color) - hue(side.color))
+  assert.ok(Math.min(difference, 360 - difference) >= 45)
+  const strokes = graph.view({ ...all, right: graph.size.x }).strokes
+  assert.ok(strokes.some(stroke => stroke.fromColor === root.color && stroke.color === side.color && stroke.x2 === side.x))
+})
+
+test('secondary parents join a horizontal arrow on the right side of the merge node', () => {
+  const rows = parseTopology('head main side1 side2\nside2 root\nside1 root\nmain root\nroot\n')
+  const graph = layoutGraph(rows, ['side1', 'side2', 'main'], ['main', 'side1'], 'head')
+  const target = graph.locate('head')!
+  const { strokes } = graph.view(all)
+  const arrows = strokes.filter(stroke => stroke.arrow)
+  assert.equal(arrows.length, 1)
+  assert.equal(arrows[0].y1, target.y)
+  assert.equal(arrows[0].y2, target.y)
+  assert.equal(arrows[0].x2, target.x + 10)
+  assert.ok(arrows[0].x1 > arrows[0].x2)
+  const bars = strokes.filter(stroke => !stroke.arrow && stroke.y1 === stroke.y2).sort((a, b) => a.y1 - b.y1)
+  for (const [index, bar] of bars.slice(1).entries()) {
+    assert.ok(bar.y1 - bars[index].y1 >= 42)
+  }
+  assert.equal(arrows[0].dimmed, false)
+  assert.ok(strokes.every(stroke => stroke.controls || stroke.x1 === stroke.x2 || stroke.y1 === stroke.y2))
+  assert.equal(graph.locate('side2')!.remote, false)
+  assert.equal(target.remote, false)
+  assert.ok(graph.locate('root')!.remote)
+})
+
+test('successive merges from main keep both first-parent histories straight', () => {
+  const rows = parseTopology('tip m2\nm2 m1\nm1 base\nside-end second\nsecond first m1\nfirst side base\nside root\nbase root\nroot\n')
+  const graph = layoutGraph(rows, ['tip', 'side-end'], [], 'tip', { local: 'tip', remote: null })
+  const node = (oid: string) => graph.locate(oid)!
+  for (const oid of ['tip', 'm2', 'm1', 'base', 'root']) assert.equal(node(oid).x, graphOrigin.x)
+  for (const oid of ['side-end', 'second', 'first']) assert.equal(node(oid).x, node('side').x)
+  for (const [source, merge, next] of [['base', 'first', 'm1'], ['m1', 'second', 'm2']]) {
+    assert.ok(node(next).y < node(merge).y && node(merge).y < node(source).y)
+  }
+})
+
+test('later work on a merged side branch forks at the merged parent in both graph views', () => {
+  const rows = parseTopology('main da\nhead da\nda aa\naa merge\nmerge af pr91\nL D\nD pr91\npr91 root\naf root\nroot\n')
+  const layout = (removed?: Set<string>) =>
+    layoutGraph(rows, ['head', 'L'], ['main'], 'head', { local: null, remote: 'main' }, removed)
+  const normal = layout()
+  const preview = layout(new Set(['L', 'D']))
+  assert.deepEqual(preview.view(all).nodes, normal.view(all).nodes)
+  for (const graph of [normal, preview]) {
+    const source = graph.locate('pr91')!
+    const next = graph.locate('D')!
+    const merge = graph.locate('merge')!
+    assert.notEqual(next.x, source.x)
+    assert.equal(graph.locate('L')!.x, next.x)
+    const { strokes } = graph.view(all)
+    const fork = strokes.find(stroke => stroke.controls && stroke.x1 === source.x
+      && stroke.y1 < source.y && stroke.y1 > next.y)!
+    assert.ok(fork)
+    assert.equal(!!fork.removing, graph === preview)
+    const arrival = strokes.find(stroke => stroke.controls && stroke.x1 === source.x && stroke.y2 === merge.y)!
+    assert.ok(arrival && !arrival.removing)
+    assert.ok(strokes.some(stroke => stroke.arrow && !stroke.removing && stroke.y2 === merge.y
+      && stroke.x1 === arrival.x2))
+  }
+})
+
+test('a merge from an older ancestor uses just the two commit columns', () => {
+  const rows = parseTopology('head main older\nmain older\nolder root\nroot\n')
+  const graph = layoutGraph(rows, ['head'], [], 'head')
+  const source = graph.locate('older')!
+  const target = graph.locate('head')!
+  const { strokes } = graph.view(all)
+  const main = graph.locate('main')!
+  assert.equal(main.x, target.x)
+  assert.notEqual(main.x, source.x)
+  const split = strokes.find(stroke => stroke.controls && stroke.x1 === source.x
+    && stroke.y1 > main.y && stroke.y1 < source.y)!
+  assert.ok(split)
+  const bend = strokes.find(stroke => stroke.controls && stroke.y2 === target.y)!
+  assert.equal(bend.x1, source.x)
+  assert.ok(strokes.every(stroke => [stroke.x1, stroke.x2].every(x =>
+    x >= Math.min(source.x, main.x) && x <= Math.max(source.x, main.x))))
+  assert.ok(strokes.some(stroke => stroke.arrow && stroke.x1 === bend.x2 && stroke.y1 === target.y
+    && Math.abs(stroke.x2 - target.x) === 10))
+  const slice = graph.view({ ...all, top: split.y1 - 2, bottom: split.y1 - 1 })
+  assert.ok(slice.strokes.includes(split))
+})
+
+test('merges from the same internal parent reach their targets without crossing unrelated nodes', () => {
+  const rows = parseTopology('a m source\nb n source\nm base\nn base\nsidetip mid\nmid source\nsource base\nbase\n')
+  const graph = layoutGraph(rows, ['sidetip', 'a', 'b'], [], 'sidetip')
+  const { strokes, nodes } = graph.view(all)
+  const arrows = strokes.filter(stroke => stroke.arrow)
+  assert.equal(arrows.length, 2)
+  const targets = ['a', 'b'].map(oid => graph.locate(oid)!)
+  assert.ok(Math.abs(targets[0].y - targets[1].y) >= 60)
+  for (const target of targets) {
+    const arrow = arrows.find(stroke => stroke.y2 === target.y)!
+    const bend = strokes.find(stroke => stroke.controls && stroke.x2 === arrow.x1 && stroke.y2 === arrow.y1)!
+    assert.equal(Math.abs(arrow.x2 - target.x), 10)
+    assert.ok(nodes.every(node => node.y !== target.y || node === target
+      || node.x < Math.min(bend.x1, target.x) || node.x > Math.max(bend.x1, target.x)))
+    const source = graph.locate('source')!
+    assert.equal(bend.x1, source.x)
+    assert.ok(nodes.every(node => node.x !== source.x || node.y < target.y || node.y >= source.y))
+  }
+})
+
+test('moving HEAD back keeps newer commits on the same graph line', () => {
+  const rows = parseTopology('side middle\nnewest middle\nmiddle root\nroot\n')
+  const before = layoutGraph(rows, ['newest'], [], 'newest')
+  const after = layoutGraph(rows, ['newest'], [], 'middle')
+  assert.equal(after.locate('newest')!.x, after.locate('middle')!.x)
+  assert.deepEqual(after.locate('newest'), before.locate('newest'))
+  assert.ok(after.locate('newest')!.y < after.locate('middle')!.y)
+  assert.ok(after.view(all).nodes.some(node => node.oid === 'side'))
+})
+
+test('the same history keeps its geometry when HEAD, branch tips and rev-list order change', () => {
+  const rows = parseTopology('dev fire\nfire fix\nfix merge\nmerge side base\nmain base\nside root\nbase root\nroot\n')
+  const reordered = parseTopology('main base\ndev fire\nfire fix\nfix merge\nmerge side base\nbase root\nside root\nroot\n')
+  const defaultTips = { local: null, remote: 'main' }
+  const before = layoutGraph(rows, ['fix'], ['main', 'dev'], 'dev', defaultTips)
+  const after = layoutGraph(reordered, ['base', 'fix'], ['main', 'dev'], 'fire', defaultTips)
+  const positions = (graph: ReturnType<typeof layoutGraph>) =>
+    graph.view(all).nodes.map(({ oid, x, y, color }) => ({ oid, x, y, color }))
+  assert.deepEqual(positions(after), positions(before))
+  assert.equal(after.locate('main')!.x, graphOrigin.x)
+  assert.equal(after.locate('dev')!.x, after.locate('fire')!.x)
+  assert.ok(after.locate('fire')!.x > graphOrigin.x)
+  assert.ok(after.locate('dev')!.remoteOnly)
+})
+
+test('local and remote default tips stay together on the left when the local default is ahead', () => {
+  const rows = parseTopology('feature local\nlocal remote\nremote root\nroot\n')
+  const graph = layoutGraph(rows, ['feature', 'local'], ['remote'], 'feature', { local: 'local', remote: 'remote' })
+  for (const oid of ['local', 'remote', 'root']) assert.equal(graph.locate(oid)?.x, graphOrigin.x)
+  assert.ok(graph.locate('feature')!.x > graphOrigin.x)
+})
+
+test('the remote default stays on the left when the local default diverges', () => {
+  const rows = parseTopology('feature local\nlocal root\nremote root\nroot\n')
+  const graph = layoutGraph(rows, ['feature', 'local'], ['remote'], 'feature', { local: 'local', remote: 'remote' })
+  assert.equal(graph.locate('remote')?.x, graphOrigin.x)
+  assert.ok(graph.locate('local')!.x > graphOrigin.x)
+})
+
+test('diff line selection uses original indexes and preserves old/new line numbers', () => {
+  const rows = parseDiff('--- a/file\n+++ b/file\n@@ -3 +3,2 @@\n-old\n+new\n+extra\n')
+  assert.deepEqual(rows.slice(3).map(row => [row.index, row.old, row.next]), [[3, 3, null], [4, null, 3], [5, null, 4]])
+})
+
+test('zoom keeps the touched graph location under the pinch midpoint', () => {
+  const from = { x: 50, y: 40 }
+  const to = { x: 80, y: 60 }
+  const camera = { x: 10, y: -20, scale: 1 }
+  const next = zoomCamera(camera, from, to, 2)
+  assert.deepEqual(next, { x: 0, y: -60, scale: 2 })
+  assert.equal(zoomCamera(next, from, to, 10).scale, 2.4)
+  assert.equal(zoomCamera(next, from, to, .01).scale, .22)
+})
+
+test('a deep graph viewport returns only nearby nodes and keeps its continuous track', () => {
+  const rows = Array.from({ length: 100_000 }, (_, index) =>
+    index === 99_999 ? commit(String(index)) : commit(String(index), String(index + 1)))
+  const graph = layoutGraph(rows, ['0'], ['50000'], '0')
+  const center = graph.locate('50000')!
+  const { nodes, strokes } = graph.view({ left: 0, right: 500, top: center.y - 250, bottom: center.y + 250 })
+  assert.ok(nodes.some(node => node.oid === center.oid && node.remote))
+  assert.ok(nodes.length <= Math.ceil(500 / rowPitch) + 1)
+  assert.equal(strokes.length, 1)
+  assert.equal(strokes[0].x1, center.x)
+  assert.equal(strokes[0].y2, graph.locate('99999')!.y)
+})

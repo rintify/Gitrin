@@ -1,0 +1,889 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import { invoke } from '@tauri-apps/api/core'
+  import { listen } from '@tauri-apps/api/event'
+  import * as api from './lib/api'
+  import type { Action, Draft, GithubAccount, Search, Snapshot } from './lib/api'
+  import Avatar from './lib/ui/Avatar.svelte'
+  import Changes from './lib/changes/Changes.svelte'
+  import { changeInDirectory, sameChangePath } from './lib/changes/changeScope'
+  import { editedResolutionPaths, isEmptyPick } from './lib/changes/conflictState'
+  import Timeline from './lib/history/Timeline.svelte'
+  import Graph from './lib/graph/Graph.svelte'
+  import WorktreeMenu from './lib/worktrees/WorktreeMenu.svelte'
+  import SelectMenu from './lib/ui/SelectMenu.svelte'
+  import SyncButton from './lib/ui/SyncButton.svelte'
+  import Icon from './lib/ui/Icon.svelte'
+  import Modal from './lib/ui/Modal.svelte'
+  import Manage from './lib/worktrees/Manage.svelte'
+  import Dialogs from './lib/ui/Dialogs.svelte'
+  import CommitDialog from './lib/commits/CommitDialog.svelte'
+  import GithubDialog from './lib/github/GithubDialog.svelte'
+  import LoadingSpinner from './lib/ui/LoadingSpinner.svelte'
+  import { askConfirm, askText, commitDialog } from './lib/ui/dialog'
+  import { replaceClipboardText, type CopyText } from './lib/clipboard'
+  import { fadeView, slideView } from './lib/ui/motion'
+  import { remoteTipKey } from './lib/repositoryRefs'
+  import { commandShortcut, executeShortcut } from './lib/ui/shortcuts'
+
+  const pages = ['Changes', 'History', 'Graph'] as const
+  type Page = typeof pages[number]
+  type WorkspaceMode = 'open' | 'init' | 'clone'
+  let snapshot = $state.raw<Snapshot | null>(null)
+  let recent = $state.raw<string[]>([])
+  let page = $state<Page>('Changes')
+  let shownPage = $state<Page>('Changes')
+  const loadedPages = new Set<Page>(['Changes'])
+  let resetWorkspace = false
+  let historySearch = $state.raw<Search>({ kind: 'text', query: '' })
+  let searchRequested = false
+  let searchTask = Promise.resolve()
+  let github = $state.raw<GithubAccount | null>(null)
+  let githubOpen = $state(false)
+  let githubChecking = $state(false)
+  let githubError = $state('')
+  let publishOpen = $state(false)
+  let publishName = $state('')
+  let publishPrivate = $state(true)
+  let publishError = $state('')
+  let draft = $state<Draft>({ title: '', body: '' })
+  let revision = $state(0)
+  let busy = $state(false)
+  let staging = $state(false)
+  let activeSync = $state<{ kind: 'fetch' | 'pull' | 'push'; progress: number | null } | null>(null)
+  let interruptedPush = $state.raw<{ root: string; pending: api.PushAfterPull } | null>(null)
+  let logs = $state.raw<{ id: number; text: string; error: boolean; time: string }[]>([])
+  let logId = 0
+  let logOpen = $state(false)
+  let failureUnread = $state(false)
+  let actionLabel = $state('')
+  let initial = $state(true)
+  let locate = $state<{ oid: string; stamp: number } | null>(null)
+  let changesPanel = $state<Changes>()
+  let guidance = $state<{ reason: string; paths: string[]; target: string | null } | null>(null)
+  let conflictRequest = $state(0)
+  let historyStartRequest = $state(0)
+  let mode = $state<WorkspaceMode>('open')
+  let stashOpen = $state(false)
+  let path = $state('')
+  let url = $state('')
+  let remote = $state('')
+  let workspaceOpen = $state(false)
+  let picking = $state(false)
+  let request = 0
+  let stamp = 0
+  let refreshTimer: ReturnType<typeof setTimeout>
+  let toast = $state('')
+  let toastTimer: ReturnType<typeof setTimeout>
+  const benchmark = new URLSearchParams(location.search).get('benchmark')
+  let graphMeasured = false
+  let ready = false
+  let unpushedCount = $state(0)
+  let otherUnpushedCount = $state(0)
+  const unpushedHead = $derived(snapshot?.head)
+  const unpushedRoot = $derived(snapshot?.root)
+  const remoteTips = $derived(snapshot ? remoteTipKey(snapshot.branches) : '')
+  const otherLocalTips = $derived(snapshot?.branches
+    .filter(branch => !branch.remote && branch.oid !== unpushedHead)
+    .map(branch => branch.oid).join('\n') ?? '')
+  const local = $derived(snapshot?.branches.find(branch => branch.reference === snapshot?.branch))
+  const selectedRemote = $derived(snapshot?.remotes.includes(remote) ? remote : snapshot?.remotes[0] ?? '')
+  const remoteName = $derived(local?.upstreamRemote ?? selectedRemote)
+  const remoteRef = $derived(local?.upstreamRef ?? snapshot?.branch ?? '')
+  const remoteLabel = $derived(remoteName && remoteRef ? remoteName + '/' + api.shortRef(remoteRef) : '')
+  const availableSync = $derived.by((): 'pull' | 'push' | null => {
+    if (!snapshot?.branch || !snapshot.head || !remoteLabel || !snapshot.remotes.includes(remoteName)
+      || snapshot.operation || snapshot.changes.some(file => file.conflict)) return null
+    if (snapshot.behind) return local?.upstream ? 'pull' : null
+    return snapshot.ahead === null || snapshot.ahead > 0 ? 'push' : null
+  })
+  const githubPublish = $derived(!!snapshot && !snapshot.remotes.length)
+  const canPublishGithub = $derived(githubPublish && !!snapshot?.branch && !!snapshot.head && !snapshot.operation
+    && !snapshot.changes.some(file => file.conflict) && !busy && !staging)
+  const historySync = $derived(activeSync && activeSync.kind !== 'fetch'
+    ? activeSync.kind : !busy && !staging ? availableSync : null)
+  const repoRoot = $derived(snapshot?.worktrees[0]?.path ?? snapshot?.root ?? '')
+  const repoName = $derived(api.basename(repoRoot))
+  const publishNameValid = $derived(/^[a-z\d_.-]{1,100}$/i.test(publishName.trim()) && !['.', '..'].includes(publishName.trim()))
+  const branchName = $derived(api.shortRef(snapshot?.branch ?? null) ||
+    (snapshot?.head ? api.shortOid(snapshot.head) + ' · detached' : '新しい履歴'))
+  const mac = navigator.platform.startsWith('Mac')
+  const canSkipOperation = $derived(['rebase', 'cherry-pick', 'revert', 'am'].includes(snapshot?.operation ?? ''))
+
+  const editedResolutions = $derived(editedResolutionPaths(snapshot))
+  const skipEmpty = $derived(isEmptyPick(snapshot))
+  const pendingPush = $derived(pushForPull(snapshot))
+  const continueLabel = $derived(pendingPush ? pendingPush.integration.kind === 'rebase' ? 'リベースを続けて Push' : 'マージを完了して Push'
+    : skipEmpty ? '変更なしでスキップ' : snapshot?.operation === 'merge' ? 'マージを完了'
+    : snapshot?.operation === 'stash' ? 'Stash 適用を完了' : snapshot?.operation + ' を続行')
+
+  function pushForPull(current: Snapshot | null) {
+    if (!interruptedPush || current?.root !== interruptedPush.root) return null
+    const { pending } = interruptedPush
+    const { integration, target } = pending
+    if (integration.kind === 'rebase') {
+      return current.operation === 'rebase' && current.rebase?.onto === integration.onto
+        && current.rebase.target.head === target.head && current.rebase.target.branch === target.branch ? pending : null
+    }
+    return current.operation === 'merge' && current.head === target.head && current.branch === target.branch
+      && current.mergeHeads.length === integration.heads.length
+      && current.mergeHeads.every((oid, index) => oid === integration.heads[index]) ? pending : null
+  }
+
+  function continueOperation() {
+    return skipEmpty ? finishOperation('skip', true) : run({ kind: 'continue' })
+  }
+
+  function selectPage(next: Page) {
+    page = next
+    if (loadedPages.has(next)) shownPage = next
+  }
+
+  function pageReady(ready: Page, root: string) {
+    if (root !== snapshot?.root) return
+    loadedPages.add(ready)
+    if (page === ready) shownPage = ready
+  }
+
+  function showChanges(selectConflict: boolean) {
+    if (selectConflict) conflictRequest++
+    selectPage('Changes')
+  }
+
+  $effect(() => {
+    const head = unpushedHead
+    const root = unpushedRoot
+    remoteTips
+    if (!head || !root) { unpushedCount = 0; return }
+    let active = true
+    void api.unpushedCount(head).then(count => { if (active) unpushedCount = count })
+      .catch(error => { if (active) console.error(error) })
+    return () => { active = false }
+  })
+
+  $effect(() => {
+    const root = unpushedRoot
+    const head = unpushedHead ?? null
+    remoteTips
+    if (!root || !otherLocalTips) { otherUnpushedCount = 0; return }
+    let active = true
+    void api.otherUnpushedCount(head).then(count => { if (active) otherUnpushedCount = count })
+      .catch(error => { if (active) console.error(error) })
+    return () => { active = false }
+  })
+
+  onMount(() => {
+    let destroyed = false
+    const callbacks: (() => void)[] = []
+    const subscribe = <T,>(name: string, callback: (payload: T) => void) => {
+      listen<T>(name, event => callback(event.payload)).then(stop => {
+        if (destroyed) stop()
+        else callbacks.push(stop)
+      }).catch(report)
+    }
+    subscribe('repo-opened', () => {
+      resetWorkspace = true
+      void refresh()
+    })
+    subscribe<string>('app-menu', item => {
+      switch (item) {
+        case 'edit-copy': {
+          const target = document.activeElement?.closest<HTMLElement>('[data-copy-label]')
+          if (target?.dataset.copyLabel &&
+              !document.querySelector('dialog[open]') && window.getSelection()?.isCollapsed !== false) {
+            copyText(target.dataset.copyValue ?? '', target.dataset.copyLabel)
+          } else {
+            void invoke('copy_clipboard', { text: null }).catch(report)
+          }
+          break
+        }
+        case 'workspace-open': if (!busy) workspace('open'); break
+        case 'workspace-clone': if (!busy) workspace('clone'); break
+        case 'workspace-init': if (!busy) workspace('init'); break
+        case 'repo-stash': if (snapshot) stashOpen = true; break
+        case 'repo-github': if (snapshot) void api.external('repo').catch(report); break
+        case 'repo-pr': if (snapshot) void api.external('pr').catch(report); break
+        case 'repo-log': openLog(); break
+      }
+    })
+    subscribe('repo-updated', () => schedule())
+    subscribe<Search>('history-search-updated', search => {
+      if (page === 'History' && searchRequested) historySearch = search
+    })
+    void refreshGithub(true)
+    subscribe('show-conflicts', async () => { await refresh(); stashOpen = logOpen = false; showChanges(true) })
+    const focus = () => {
+      schedule()
+      if (!document.hidden) void refreshGithub()
+    }
+    window.addEventListener('focus', focus)
+    document.addEventListener('visibilitychange', focus)
+    void refresh()
+    return () => {
+      destroyed = true
+      clearTimeout(refreshTimer)
+      clearTimeout(toastTimer)
+      callbacks.forEach(stop => stop())
+      window.removeEventListener('focus', focus)
+      document.removeEventListener('visibilitychange', focus)
+    }
+  })
+
+  $effect(() => {
+    if (page !== 'History') return
+    return closeSearch
+  })
+
+  function updateGithub(status: GithubAccount) {
+    github = status
+    githubError = ''
+  }
+
+  async function refreshGithub(guide = false) {
+    if (githubChecking) return
+    githubChecking = true
+    githubError = ''
+    try {
+      const status = await api.githubAccount()
+      updateGithub(status)
+      if (guide && status.guidance) githubOpen = true
+    }
+    catch (error) { github = null; githubError = String(error) }
+    finally { githubChecking = false }
+  }
+
+  function showGithub() {
+    githubOpen = true
+    void refreshGithub()
+  }
+
+  function openSearch(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    const { right, top } = event.currentTarget.getBoundingClientRect()
+    searchRequested = true
+    searchTask = searchTask.then(() => {
+      if (page === 'History' && searchRequested) return api.openHistorySearch(right, top, historySearch)
+    }).catch(report)
+  }
+
+  function closeSearch() {
+    if (!searchRequested) return
+    searchRequested = false
+    searchTask = searchTask.then(api.closeHistorySearch).catch(report)
+  }
+
+  function setHistorySearch(search: Search) {
+    closeSearch()
+    historySearch = search
+  }
+
+  function schedule() {
+    clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => { if (!busy && !staging && !document.hidden && document.hasFocus()) void refresh() }, 140)
+  }
+
+  async function refresh() {
+    const token = ++request
+    try {
+      const next = await api.snapshot()
+      const paths = next ? [] : await api.recentWorktrees()
+      if (token === request) {
+        const opened = next && next.root !== snapshot?.root
+        if (opened || resetWorkspace) {
+          resetWorkspace = false
+          guidance = null
+          historySearch = { kind: 'text', query: '' }
+          draft = { title: '', body: '' }
+          commitDialog.set(null)
+          remote = ''
+          publishOpen = false
+          locate = null
+          stashOpen = false
+          if (opened) {
+            unpushedCount = 0
+            otherUnpushedCount = 0
+            loadedPages.clear()
+            loadedPages.add('Changes')
+          }
+          selectPage('Changes')
+        }
+        if (!pushForPull(next)) interruptedPush = null
+        snapshot = next
+        recent = paths
+        revision++
+        if (opened && next.changes.some(file => file.conflict)) showChanges(true)
+        if (next && !ready) {
+          ready = true
+          await tick()
+          requestAnimationFrame(() => {
+            performance.mark('gitrin-changes-ready')
+            if (benchmark) {
+              void invoke('benchmark_ready', { milestone: 'changes' })
+              if (benchmark === 'graph') selectPage('Graph')
+            }
+          })
+        }
+      }
+    } catch (failure) { if (token === request) report(failure) }
+    finally { if (token === request) initial = false }
+  }
+
+  function log(text: string, error = false) {
+    logs = [{ id: ++logId, text, error, time: new Date().toLocaleTimeString('ja-JP', { hour12: false }) }, ...logs.slice(0, 79)]
+  }
+
+  function report(failure: unknown) {
+    log(String(failure), true)
+    failureUnread = true
+    logOpen = true
+  }
+
+  const copyText: CopyText = async (value, label, event) => {
+    try {
+      if (event) {
+        if (window.getSelection()?.isCollapsed === false || !replaceClipboardText(event, value)) return
+      } else if (mac) {
+        await invoke('copy_clipboard', { text: value })
+      } else {
+        let copied = false
+        const copy = (transfer: ClipboardEvent) => {
+          transfer.stopImmediatePropagation()
+          copied = replaceClipboardText(transfer, value)
+        }
+        document.addEventListener('copy', copy, { capture: true, once: true })
+        try { document.execCommand('copy') }
+        finally { document.removeEventListener('copy', copy, true) }
+        if (!copied) await navigator.clipboard.writeText(value)
+      }
+      toast = label + 'をコピーしました'
+      clearTimeout(toastTimer)
+      toastTimer = setTimeout(() => { toast = '' }, 2400)
+    } catch (error) { report('コピーできませんでした\n' + String(error)) }
+  }
+
+  function openLog() { logOpen = true; failureUnread = false }
+  function closeLog() { logOpen = false; failureUnread = false }
+
+  async function confirmDiscardAll(root: string, action: Extract<Action, { kind: 'discard_all' }>) {
+    const { directory, path } = action
+    let updated = false
+    for (let current = await api.snapshot(); current?.root === root; current = await api.snapshot()) {
+      if ((path || directory) && (current.head !== action.head || current.branch !== action.branch)) {
+        throw new Error('コミットまたはブランチが変わりました\nChanges で破棄する対象を選び直してください')
+      }
+      const changes = path ? current.changes.filter(file => sameChangePath(file.path, path))
+        : directory ? current.changes.filter(file => changeInDirectory(file, directory, false)) : current.changes
+      const count = changes.length
+      if (!count && (path || directory || !current.operation)) return
+      const title = path
+        ? `${path}\n変更を破棄しますか？`
+        : directory
+        ? `${directory}\n${count} 件の変更を破棄しますか？`
+        : current.operation
+        ? `${current.operation} を中止してすべての変更を破棄しますか？\n中止で復元される未コミットの変更も破棄します`
+        : `${count} 件の変更をすべて破棄しますか？`
+      const message = (updated ? '対象が更新されました\n' : '') + title +
+        '\n作業ファイルとステージを戻し、新規ファイルをゴミ箱に移します\nサブモジュール内の作業は保持します' +
+        ((path || directory) && current.operation ? '\n進行中の Git 操作は続行できます' : '') +
+        (directory && changes.some(file => !changeInDirectory(file, directory, true))
+          ? '\n移動したファイルはこのフォルダの外にある元の場所に戻ることがあります' : '')
+      if (!await askConfirm(message) || snapshot?.root !== root) return
+      const result = await api.operation({
+        kind: 'discard_all', head: current.head, branch: current.branch, expected_changes: current.changeVersion, directory, path,
+      })
+      if (result.outcome.kind !== 'discard_changed') return result
+      updated = true
+    }
+  }
+
+  async function performAction(action: Action, plan?: api.OperationPlan) {
+    const kind = action.kind === 'continue_push' ? 'push' : action.kind
+    if (kind !== 'fetch' && kind !== 'pull' && kind !== 'push') return api.operation(action, plan)
+
+    activeSync = { kind, progress: null }
+    const sync = activeSync
+    try {
+      return await api.operation(action, plan, progress => { sync.progress = progress })
+    } finally {
+      activeSync = null
+    }
+  }
+
+  async function run(action: Action) {
+    if (busy || staging) return false
+    const root = snapshot?.root
+    const stage = action.kind === 'stage' || action.kind === 'stage_files'
+    const actionName = ({
+      stage: action.kind === 'stage' && action.staged ? 'Unstage' : 'Stage',
+      stage_files: action.kind === 'stage_files' && action.staged ? 'Unstage' : 'Stage',
+      reset_tracking: '追跡対象をリセット',
+      commit: action.kind === 'commit' && action.amend ? 'Amend' : 'Commit',
+      reword: 'コミットメッセージの変更',
+      delete_branch: 'ブランチを削除',
+      revert_through: 'ここまで Revert',
+      discard_all: '変更を破棄', move: '移動', merge: 'マージ', resolve: '競合を解決',
+      stage_all_changes: action.kind === 'stage_all_changes' && action.unstage ? '競合を含めてすべて Unstage' : '競合を含めてすべて Stage',
+      conflict_file: '競合ファイルを更新',
+      reopen_conflict: '競合を未解決に戻す',
+      accept_all_conflicts: action.kind === 'accept_all_conflicts' && action.incoming ? 'すべて取り込む' : 'すべて取り込まない',
+      continue: pendingPush ? continueLabel : '操作を続行', continue_push: '現在の適用をスキップして Push',
+      abort: '操作を中止', skip: '現在の適用をスキップ', quit: '操作状態を終了',
+    } as Record<string, string>)[action.kind] ?? action.kind.split('_').map(part => part[0].toUpperCase() + part.slice(1)).join(' ')
+    const label = 'directory' in action && action.directory ? action.directory + ' · ' + actionName : actionName
+    const prepare = ['merge', 'cherry_pick', 'revert', 'revert_through', 'pull', 'push', 'stash_apply', 'move'].includes(action.kind)
+    const plan = prepare ? changesPanel?.operationPlan() : undefined
+    guidance = null
+    if (stage) staging = true
+    else {
+      busy = true
+      actionLabel = label
+    }
+    if (action.kind !== 'discard_all') log(label + ' を開始')
+    let createdCommit = false
+
+    try {
+      if (action.kind === 'continue') {
+        const shown = snapshot
+        const current = await api.snapshot()
+        if (!current?.operation || current.root !== shown?.root || current.head !== shown.head
+            || current.operation !== shown.operation || isEmptyPick(current)) return false
+        const edited = editedResolutionPaths(current)
+        if (edited.size) {
+          const message = current.operation === 'stash' ? '編集を未ステージのまま残して Stash 適用を完了しますか？'
+            : '作業ファイルの編集は含まれません\nステージ済みの内容で続行しますか？'
+          if (!await askConfirm([...edited, message].join('\n'), true)) return false
+        }
+        const pending = pushForPull(current)
+        action = pending
+          ? { kind: 'continue_push', expected_changes: current.changeVersion, pending }
+          : { kind: 'continue', expected_changes: current.changeVersion }
+      }
+      let result = action.kind === 'discard_all' && snapshot
+        ? await confirmDiscardAll(snapshot.root, action)
+        : await performAction(action, plan)
+      if (!result) return false
+      if (result.outcome.kind === 'name_branch' && plan) {
+        const name = await askText('変更を保存する新しいブランチ名')
+        if (!name?.trim()) return false
+        plan.save_branch = name.trim()
+        result = await performAction(action, plan)
+      }
+      if (result.saved) log('操作前の変更を ' + api.shortOid(result.saved) + ' に保存')
+      if (result.outcome.kind === 'organize') {
+        guidance = result.outcome
+        log(guidance.reason)
+        if (!guidance.target) {
+          stashOpen = logOpen = false
+          showChanges(false)
+          if (guidance.paths[0]) changesPanel?.focusPath(guidance.paths[0])
+        }
+        return false
+      }
+      if (result.outcome.kind === 'conflicts') {
+        log(label + ' · 競合の解決待ち')
+        if (!result.worktree || result.worktree === snapshot?.root) {
+          if (result.push_after_pull && root && root === snapshot?.root) {
+            interruptedPush = { root, pending: result.push_after_pull }
+          }
+          await refresh()
+          stashOpen = logOpen = false
+          showChanges(true)
+        }
+        return false
+      }
+      if (result.draft) draft = result.draft
+      if (result.outcome.kind === 'discarded_with_submodules') {
+        guidance = { reason: 'サブモジュールに変更が残っています', paths: result.outcome.paths, target: null }
+        log(guidance.reason + '\n' + guidance.paths.join('\n'))
+      }
+      if (result.notice) log(result.notice)
+      createdCommit = action.kind === 'commit' && !action.amend
+      log(label + ' が完了')
+      return true
+    } catch (failure) {
+      report(failure)
+      return false
+    } finally {
+      await refresh()
+      if (createdCommit) historyStartRequest++
+      if (stage) staging = false
+      else {
+        busy = false
+        actionLabel = ''
+      }
+    }
+  }
+
+  async function browseWorkspace() {
+    if (picking) return
+    picking = true
+    try {
+      const picked = await api.pickFolder(snapshot?.root ?? null)
+      if (!picked) return
+      if (mode !== 'clone') { path = picked; return }
+      const suggested = url.trim().replace(/\/$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/, '') || 'repository'
+      path = picked.replace(/[/\\]$/, '') + '/' + suggested
+    } catch (error) { report(error) }
+    finally { picking = false }
+  }
+
+  function workspace(next: WorkspaceMode) {
+    mode = next
+    path = ''
+    url = ''
+    workspaceOpen = true
+  }
+
+  async function openWorkspace(target: string, method: WorkspaceMode, cloneUrl?: string) {
+    if (!target || busy || staging) return
+    busy = true
+    actionLabel = method === 'clone' ? 'Clone' : method === 'init' ? 'Init' : 'リポジトリを開く'
+    log(actionLabel + ' を開始')
+    try {
+      await api.openWorkspace(target, method, cloneUrl)
+      workspaceOpen = false
+      log(actionLabel + ' が完了')
+      await refresh()
+    } catch (failure) { report(failure) }
+    finally { busy = false; actionLabel = '' }
+  }
+
+  async function openWorktree(path: string, newWindow: boolean) {
+    if (busy || staging) return false
+    busy = true
+    actionLabel = 'ワークツリーを開く'
+    try {
+      const switched = await api.openWorktree(path, newWindow)
+      if (switched) await refresh()
+      return true
+    }
+    catch (error) { report(error); return false }
+    finally { busy = false; actionLabel = '' }
+  }
+
+  async function finishOperation(kind: 'abort' | 'skip' | 'quit', empty = false) {
+    const changeVersion = snapshot?.changeVersion
+    const operation = snapshot?.operation
+    const root = snapshot?.root
+    const head = snapshot?.head
+    if (!operation) return
+    const resumePush = kind === 'skip' && pendingPush?.integration.kind === 'rebase' ? pendingPush : null
+    const message = kind === 'skip'
+      ? '現在のコミットやパッチの適用をスキップしますか？\nこの適用分の競合解消や編集が破棄されます'
+        + (resumePush ? '\nリベースが完了したら Push します' : '')
+      : kind === 'quit'
+        ? '操作状態を終了しますか？\n作業ファイルとインデックスはその場に残ります'
+        : operation === 'stash'
+          ? 'Stash の適用を中止しますか？\n適用後に編集した追跡ファイルの変更も破棄されます'
+          : '進行中の操作を中止しますか？'
+    if (await askConfirm(message, empty) && snapshot?.root === root && snapshot?.head === head && snapshot?.operation === operation) {
+      if (resumePush && changeVersion && pendingPush === resumePush) {
+        await run({ kind: 'continue_push', pending: resumePush, expected_changes: changeVersion, skip: true })
+      } else if (kind === 'skip' && !resumePush) await run({ kind, operation, expected_changes: empty ? changeVersion : undefined })
+      else if (kind !== 'skip') await run(kind === 'abort' ? { kind } : { kind, operation })
+    }
+  }
+
+  async function sync(kind: 'pull' | 'push') {
+    if (availableSync !== kind || busy || staging) return
+    if (kind === 'pull') return run({ kind, remote: remoteName, reference: remoteRef })
+
+    const shown = snapshot
+    if (!shown) return
+    const target = { remote: remoteName, reference: remoteRef }
+    const publish = !local?.upstream
+    const autosave = shown.changes.length ? '\nリモートの取り込みが必要な場合は、Pull と同じ手順でコミット予定の変更を保存します' : ''
+    if (!await askConfirm(remoteLabel + (publish ? ' へ Push し、upstream に設定しますか？' : ' に Push しますか？') + autosave)) return
+    if (availableSync !== 'push' || snapshot?.root !== shown.root || snapshot.branch !== shown.branch || snapshot.head !== shown.head
+      || remoteName !== target.remote || remoteRef !== target.reference || publish !== !local?.upstream) return
+    return run({ kind, ...target, publish })
+  }
+
+  function showPublish() {
+    if (!canPublishGithub) return
+    publishName = repoName.replace(/[^a-z\d_.-]/gi, '-').slice(0, 100)
+    publishPrivate = true
+    publishError = ''
+    publishOpen = true
+    void refreshGithub()
+  }
+
+  async function publish() {
+    const login = github?.account?.login
+    const branch = snapshot?.branch
+    const head = snapshot?.head
+    if (busy || staging || !branch || !head || !login || !publishNameValid || snapshot?.remotes.length) return
+    busy = true
+    publishError = ''
+    actionLabel = 'GitHub への公開'
+    log(actionLabel + ' を開始')
+    try {
+      const url = await api.publishGithub(publishName.trim(), login, publishPrivate, { branch, head })
+      log(url + ' に Push しました')
+      publishOpen = false
+    } catch (error) {
+      publishError = String(error)
+      log(publishError, true)
+    } finally {
+      await refresh()
+      busy = false
+      actionLabel = ''
+    }
+  }
+
+  function graphReady(root: string) {
+    if (root !== snapshot?.root) return
+    pageReady('Graph', root)
+    if (benchmark === 'graph' && !graphMeasured) {
+      graphMeasured = true
+      requestAnimationFrame(() => void invoke('benchmark_ready', { milestone: 'graph' }))
+    }
+  }
+
+  function showGraph(oid: string) {
+    locate = { oid, stamp: ++stamp }
+    selectPage('Graph')
+  }
+
+  function shortcuts(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
+    if (shownPage === 'Changes' && page === 'Changes' && executeShortcut.matches(event)) {
+      event.preventDefault()
+      if (!event.repeat) changesPanel?.executePrimary()
+      return
+    }
+    if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+    const tab = pages[Number(event.key) - 1]
+    if (tab && snapshot) { event.preventDefault(); selectPage(tab) }
+  }
+</script>
+
+<svelte:window onkeydown={shortcuts} oncontextmenu={event => event.preventDefault()} />
+
+<div class="app">
+  <header class="topbar" class:mac data-tauri-drag-region>
+    {#if snapshot}
+      <nav aria-label="リポジトリの画面" transition:fadeView>
+        {#each pages as tab, index}
+          {@const shortcut = commandShortcut(String(index + 1))}
+          {@const count = tab === 'Changes' ? snapshot.changes.length : tab === 'History' ? unpushedCount : otherUnpushedCount}
+          {@const countLabel = tab === 'Changes' ? ' 件の変更' : tab === 'History'
+            ? ' 件のリモート未反映コミット' : ' 件の他ブランチのリモート未反映コミット'}
+          <button class:active={page === tab} aria-current={shownPage === tab ? 'page' : undefined}
+            aria-keyshortcuts={shortcut.aria} onclick={() => selectPage(tab)}>
+            {tab}
+            <kbd class="shortcut" aria-hidden="true">{shortcut.label}</kbd>
+            <span class="tab-badge" class:no-count={!count} aria-hidden={!count} aria-label={count + countLabel}>
+              {count > 999 ? '999+' : count}
+            </span>
+          </button>
+        {/each}
+      </nav>
+      <div class="spacer" data-tauri-drag-region></div>
+      <div class="workspace-controls" transition:fadeView>
+        <span class="header-value" title={repoRoot}><Icon name="repository" size={14} /><span class="truncate">{repoName}</span></span>
+        <WorktreeMenu {snapshot} {busy} onopen={openWorktree} {report} />
+        <span class="header-value" title={snapshot.branch ?? snapshot.head ?? branchName}><Icon name="branch" size={14} /><span class="truncate">{branchName}</span></span>
+      </div>
+      <div class="sync" transition:fadeView>
+        <SyncButton kind="fetch" label="Fetch" disabled={busy || !snapshot.remotes.length}
+          progress={activeSync?.kind === 'fetch' ? activeSync.progress : undefined} onclick={() => run({ kind: 'fetch' })} />
+      </div>
+    {:else}
+      <div class="spacer" data-tauri-drag-region></div>
+    {/if}
+    <button type="button" class="icon quiet" aria-label="GitHub アカウント" title={github?.account?.login ?? 'GitHub アカウント'} onclick={showGithub}>
+      {#if github?.account}<Avatar name={github.account.login} url={github.account.avatar} size={22} />
+      {:else}<Icon name="user" size={16} />{/if}
+    </button>
+    <button class="icon quiet log-trigger" class:working={busy} aria-label="Git 操作ログ"
+      title={busy ? actionLabel + ' を実行中' : snapshot?.operation ? snapshot.operation + ' を処理中' : 'Git 操作ログ'} onclick={openLog}>
+      <Icon name={snapshot?.operation ? 'merge' : 'terminal'} size={16} />{#if busy || failureUnread}<span aria-hidden="true" transition:fadeView></span>{/if}
+    </button>
+  </header>
+
+  {#if guidance}
+    <div class="operation-guidance" role="status" transition:slideView><span>{guidance.reason} {guidance.paths.join('、')}{guidance.target ?? ''}</span>
+      {#if guidance.target}<button onclick={() => guidance?.target && openWorktree(guidance.target, true)}>ワークツリーを開く</button>{/if}
+      <button class="quiet" onclick={() => guidance = null} aria-label="案内を閉じる">閉じる</button>
+    </div>
+  {/if}
+  <main aria-busy={page !== shownPage || initial}>
+    {#if snapshot}
+      {#key snapshot.root}
+      <div class="workspace-view" transition:fadeView|global>
+      <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}><Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} /></div>
+      <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
+        class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
+        <Timeline {historyStartRequest} visible={page === 'History'} search={historySearch} githubLogin={github?.account?.login ?? null} onsearch={openSearch}
+          onsearchpath={query => setHistorySearch({ kind: 'path', query })}
+          onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
+        {#if githubPublish}
+          <div class="history-sync" transition:fadeView>
+            <SyncButton kind="push" label="Publish" disabled={!canPublishGithub}
+              title={snapshot.head ? 'GitHub に公開' : '最初のコミットを作成してください'} onclick={showPublish} />
+          </div>
+        {:else if historySync}
+          {@const kind = historySync}
+          <div class="history-sync" transition:fadeView>
+            {#if kind === 'push' && !local?.upstream && snapshot.remotes.length > 1}
+              <div inert={busy || staging}>
+                <SelectMenu label="リモート" bind:value={() => selectedRemote, value => remote = value}
+                  options={snapshot.remotes.map(name => ({ value: name, label: name }))} />
+              </div>
+            {/if}
+            <SyncButton {kind} label={kind === 'pull' ? 'Pull' : local?.upstream ? 'Push' : 'Publish'}
+              count={(kind === 'pull' ? snapshot.behind : snapshot.ahead) ?? 0}
+              title={remoteLabel} disabled={busy || staging || availableSync !== kind}
+              progress={activeSync?.kind === kind ? activeSync.progress : undefined} onclick={() => sync(kind)} />
+          </div>
+        {/if}
+      </div>
+      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} githubLogin={github?.account?.login ?? null} githubGuidance={github?.guidance ?? githubError} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showChanges} {copyText} onready={graphReady} /></div>
+      </div>
+      {/key}
+    {:else if initial}
+      <div class="workspace-view loading-region" transition:fadeView><LoadingSpinner pending={initial} label="リポジトリを確認中" /></div>
+    {:else}
+      <div class="workspace-view" transition:fadeView>
+      <section class="welcome" aria-labelledby="welcome-title">
+        <div class="welcome-heading">
+          <h1 id="welcome-title">{recent.length ? '最近開いたワークツリー' : 'リポジトリを開く'}</h1>
+          <button class="primary" disabled={busy} aria-keyshortcuts={commandShortcut('O').aria} onclick={() => workspace('open')}>
+            <Icon name="folder" />フォルダから開く<kbd class="shortcut" aria-hidden="true">{commandShortcut('O').label}</kbd>
+          </button>
+        </div>
+        {#if recent.length}
+          <ul class="recent-list">
+            {#each recent as root (root)}
+              <li>
+                <button type="button" class="recent-worktree" title={root} disabled={busy} onclick={() => openWorkspace(root, 'open')}>
+                  <Icon name="worktree" size={18} />
+                  <span class="recent-path"><strong class="truncate">{api.basename(root)}</strong><small class="truncate">{root}</small></span>
+                  <Icon name="right" size={14} />
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+      </div>
+    {/if}
+    <LoadingSpinner pending={page !== shownPage} label="画面を読み込み中" />
+  </main>
+  <div class="copy-status" role="status">{#if toast}{#key toast}<span transition:fadeView|global><Icon name="check" />{toast}</span>{/key}{/if}</div>
+</div>
+
+{#if workspaceOpen}
+  <Modal title={mode === 'clone' ? 'リポジトリを Clone' : mode === 'init' ? 'リポジトリを初期化' : 'リポジトリを開く'}
+    icon={mode === 'clone' ? 'pull' : 'folder'} onclose={() => { if (!busy) workspaceOpen = false }}>
+    <form class="dialog-content" onsubmit={event => { event.preventDefault(); void openWorkspace(path.trim(), mode, url) }}>
+      {#if mode === 'clone'}
+        <label for="clone-url">リポジトリ URL</label><input id="clone-url" placeholder="https://github.com/owner/repository.git" bind:value={url} />
+      {/if}
+      <label for="workspace-path">{mode === 'clone' ? 'Clone 先のパス' : 'フォルダのパス'}</label>
+      <div class="path-entry"><input id="workspace-path" class="grow" bind:value={path} /><button type="button" disabled={busy || picking} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
+      <div class="dialog-buttons">
+        <button type="button" class="quiet" disabled={busy} onclick={() => workspaceOpen = false}>キャンセル</button>
+        <button class="primary" class:tone-add={mode !== 'open'} disabled={busy || !path.trim() || (mode === 'clone' && !url.trim())}>{mode === 'clone' ? 'Clone' : mode === 'init' ? 'Init' : '開く'}</button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if snapshot && stashOpen}
+  <Modal title="Stash" icon="changes" wide onclose={() => stashOpen = false}>
+    <Manage {snapshot} mode="stash" {run} {report} {busy} close={() => stashOpen = false} />
+  </Modal>
+{/if}
+
+{#if $commitDialog}
+  {#key $commitDialog}<CommitDialog request={$commitDialog} />{/key}
+{/if}
+
+{#if githubOpen}
+  <GithubDialog status={github} checking={githubChecking} checkError={githubError}
+    refresh={() => refreshGithub()} close={() => githubOpen = false} />
+{/if}
+
+{#if publishOpen && !githubOpen}
+  <Modal title="GitHub に公開" subtitle={branchName + ' のコミットを Push します'} icon="push"
+    onclose={() => { if (!busy) publishOpen = false }}>
+    <form class="dialog-content" onsubmit={event => { event.preventDefault(); void publish() }}>
+      <div class="publish-account loading-region">
+        <LoadingSpinner pending={githubChecking} label="GitHub アカウントを確認中" />
+        {#if github?.account}<p>公開先 <strong>{github.account.login}/{publishName.trim()}</strong></p>
+        {:else if !githubChecking}
+          <p>{github?.guidance ?? githubError}</p>
+          <button type="button" class="quiet" onclick={showGithub}><Icon name="user" />GitHub アカウント</button>
+        {/if}
+      </div>
+      <label for="publish-name">リポジトリ名</label>
+      <input id="publish-name" bind:value={publishName} maxlength="100" required disabled={busy} />
+      <label class="publish-visibility"><input type="checkbox" bind:checked={publishPrivate} disabled={busy} />非公開リポジトリ</label>
+      {#if !publishPrivate}<p class="tone-change" transition:slideView>公開リポジトリは誰でも閲覧できます</p>{/if}
+      {#if publishError || githubError}<p class="publish-error tone-remove copyable" role="alert" transition:slideView>{publishError || githubError}</p>{/if}
+      <div class="dialog-buttons">
+        <button type="button" class="quiet" disabled={busy} onclick={() => publishOpen = false}>{snapshot?.remotes.length ? '閉じる' : 'キャンセル'}</button>
+        <button class="primary" disabled={busy || githubChecking || !github?.account || !publishNameValid || !!snapshot?.remotes.length}>
+          <LoadingSpinner pending={busy} label="GitHub に公開中" inline />作成して Push
+        </button>
+      </div>
+    </form>
+  </Modal>
+{/if}
+
+{#if logOpen}
+  <Modal title="Git 操作ログ" icon="terminal" wide onclose={closeLog}>
+    <div class="dialog-content">
+      {#if busy}<div class="log-active" transition:slideView><LoadingSpinner pending={busy} inline /><strong>{actionLabel} を実行中</strong><div class="spacer"></div>
+        {#if activeSync}<button class="quiet" onclick={() => api.cancel().catch(report)}>キャンセル</button>{/if}</div>{/if}
+      {#if snapshot?.operation}
+        <div class="log-active operation-controls" transition:slideView><Icon name="merge" /><strong>{snapshot.operation} を処理中</strong><div class="spacer"></div>
+          <button class="quiet" onclick={() => { closeLog(); selectPage('Changes') }}>Changes で確認</button>
+          {#if canSkipOperation && !skipEmpty}
+            <button class="quiet" disabled={busy || staging} onclick={() => finishOperation('skip')}>スキップ</button>
+          {/if}
+          {#if snapshot.operation !== 'stash'}
+            <button class="quiet" disabled={busy || staging} onclick={() => finishOperation('quit')}>操作状態を終了</button>
+          {/if}
+          <button class="quiet" disabled={busy || staging} onclick={() => finishOperation('abort')}>中止</button>
+          <button class="primary tone-change" disabled={busy || staging || snapshot.changes.some(file => file.conflict)} onclick={continueOperation}>{continueLabel}</button>
+        </div>
+      {/if}
+      <div class="log-list" role="log">
+        {#each logs as entry (entry.id)}
+          <div class:error={entry.error} transition:slideView><time>{entry.time}</time><pre class="copyable">{entry.text}</pre></div>
+        {:else}<p transition:slideView>操作履歴はありません</p>{/each}
+      </div>
+    </div>
+  </Modal>
+{/if}
+
+<Dialogs />
+
+<style>
+  .tab-badge { flex: 0 0 29px; width: 29px; padding: 1px 0; border-radius: 10px; background: #333; color: var(--text); font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; transition: opacity .15s; }
+  .tab-badge.no-count { opacity: 0; }
+  nav button { justify-content: center; }
+  nav button:nth-child(-n+2) { min-width: 96px; }
+  .history-page { --sync-inset: 18px; --sync-height: 44px; }
+  .history-page.show-sync { --history-list-bottom-space: calc(var(--sync-height) + 2 * var(--sync-inset)); }
+  .history-sync {
+    position: absolute; left: var(--sync-inset); bottom: var(--sync-inset); z-index: 3;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .copy-status { display: grid; position: fixed; z-index: 20; bottom: 18px; left: 50%; transform: translateX(-50%); pointer-events: none; }
+  .copy-status span { grid-area: 1 / 1; display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-radius: 5px; background: #252525; box-shadow: 0 0 0 1px #494949, 0 3px 15px #000a; }
+  .publish-account { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+  .publish-account p { margin: 0; overflow-wrap: anywhere; }
+  .publish-visibility { display: flex; align-items: center; gap: 7px; }
+  .publish-error { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .welcome { width: min(620px, 100%); height: 100%; margin: auto; padding: 48px 24px 24px; display: flex; flex-direction: column; gap: 14px; }
+  .welcome-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .welcome-heading h1 { margin: 0; font-size: 17px; }
+  .recent-list { list-style: none; overflow: auto; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .recent-worktree { width: 100%; min-height: 51px; background: var(--surface); padding: 8px 12px; text-align: left; gap: 11px; }
+  .recent-worktree > :global(svg) { color: var(--accent); }
+  .recent-path { flex: 1; min-width: 0; display: grid; gap: 3px; }
+  .recent-path small { color: var(--muted); font: 11px var(--mono); }
+</style>

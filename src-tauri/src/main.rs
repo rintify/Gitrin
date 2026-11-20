@@ -1,0 +1,593 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod github;
+mod github_cli;
+mod history_search;
+mod local_path;
+mod state;
+
+use gitrin_core::{
+    git::{ProgressReporter, Result},
+    model::*,
+    Repository,
+};
+use state::{AppState, WindowTarget};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, OnceLock},
+    time::Instant,
+};
+use tauri::{
+    ipc::JavaScriptChannelId,
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+    AppHandle, Emitter, Manager, State, WebviewWindow,
+};
+
+async fn worker<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+async fn show_repository(app: &AppHandle, repo: Repository, target: WindowTarget) -> Result<String> {
+    let state = app.state::<AppState>();
+    let _request = state.open_requests.lock().await;
+    let app = app.clone();
+    worker(move || app.state::<AppState>().open(&app, repo, target)).await
+}
+
+#[tauri::command]
+async fn pick_folder(window: WebviewWindow, start: Option<PathBuf>) -> Result<Option<PathBuf>> {
+    let (sender, mut selection) = tauri::async_runtime::channel(1);
+    let owner = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let mut dialog = rfd::AsyncFileDialog::new()
+                .set_title("フォルダを選択")
+                .set_parent(&owner);
+            if let Some(start) = start {
+                dialog = dialog.set_directory(start);
+            }
+            let picked = dialog.pick_folder();
+            tauri::async_runtime::spawn(async move {
+                let _ = sender
+                    .send(picked.await.map(|folder| folder.path().to_path_buf()))
+                    .await;
+            });
+        })
+        .map_err(|error| format!("フォルダ選択を開けません\n{error}"))?;
+    selection
+        .recv()
+        .await
+        .ok_or_else(|| "フォルダ選択が終了しました".into())
+}
+
+#[tauri::command]
+async fn open_workspace(
+    window: WebviewWindow,
+    path: PathBuf,
+    mode: String,
+    remote: Option<String>,
+) -> Result<()> {
+    let repository = worker(move || match mode.as_str() {
+        "init" => gitrin_core::init(&path),
+        "clone" => gitrin_core::clone(
+            remote.as_deref().unwrap_or(""),
+            &path,
+            &AtomicBool::new(false),
+        ),
+        "open" => Repository::open(&path),
+        _ => Err("フォルダの開き方を指定してください".into()),
+    })
+    .await?;
+    show_repository(
+        window.app_handle(),
+        repository,
+        WindowTarget::OpenFrom(window.label().into()),
+    )
+    .await?;
+    Ok(())
+}
+
+#[tauri::command]
+fn recent_worktrees(state: State<'_, AppState>) -> Vec<PathBuf> {
+    state.recent_worktrees()
+}
+
+#[tauri::command]
+fn opened_worktrees(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<PathBuf>> {
+    state.opened_worktrees(window.label())
+}
+
+#[tauri::command]
+async fn open_worktree(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    path: PathBuf,
+    new_window: bool,
+) -> Result<bool> {
+    let current = state.require(window.label())?;
+    let common = current.common.clone();
+    let target = worker(move || {
+        let repo = Repository::open(&path)?;
+        if repo.common != common || repo.root == current.root {
+            return Err("同じリポジトリの別のワークツリーを選んでください".into());
+        }
+        Ok(repo)
+    })
+    .await?;
+    let destination = if new_window {
+        WindowTarget::New
+    } else {
+        WindowTarget::Replace(window.label().into())
+    };
+    let label = show_repository(window.app_handle(), target, destination).await?;
+    Ok(label == window.label())
+}
+
+#[tauri::command]
+async fn snapshot(window: WebviewWindow, state: State<'_, AppState>) -> Result<Option<Snapshot>> {
+    let Some(repo) = state.repository(window.label()) else {
+        return Ok(None);
+    };
+    let shared = state.shared(&repo);
+    worker(move || shared.snapshot(&repo).map(Some)).await
+}
+
+#[tauri::command]
+async fn history(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    tip: Option<String>,
+    offset: usize,
+    search: Option<Search>,
+) -> Result<HistoryPage> {
+    let repo = state.require(window.label())?;
+    let shared = state.shared(&repo);
+    worker(move || shared.history(&repo, tip, offset, search)).await
+}
+
+#[tauri::command]
+async fn graph_topology(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    tips: Vec<String>,
+) -> Result<tauri::ipc::Response> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.graph_topology(&tips).map(tauri::ipc::Response::new)).await
+}
+
+#[tauri::command]
+async fn graph_labels(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    oids: Vec<String>,
+) -> Result<Vec<GraphLabel>> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.graph_labels(&oids)).await
+}
+
+#[tauri::command]
+async fn branch_deletion_preview(window: WebviewWindow, reference: String) -> Result<BranchDeletionPreview> {
+    let repo = window.state::<AppState>().require(window.label())?;
+    worker(move || repo.branch_deletion_preview(&reference)).await
+}
+
+#[tauri::command]
+async fn unpushed_commits(window: WebviewWindow, tip: String) -> Result<Vec<String>> {
+    let repo = window.state::<AppState>().require(window.label())?;
+    worker(move || repo.unpushed_commits(&tip)).await
+}
+
+#[tauri::command]
+async fn unpushed_count(window: WebviewWindow, tip: String) -> Result<usize> {
+    let repo = window.state::<AppState>().require(window.label())?;
+    worker(move || repo.unpushed_count(&tip)).await
+}
+
+#[tauri::command]
+async fn other_unpushed_count(window: WebviewWindow, head: Option<String>) -> Result<usize> {
+    let repo = window.state::<AppState>().require(window.label())?;
+    worker(move || repo.other_unpushed_count(head.as_deref())).await
+}
+
+#[tauri::command]
+async fn commit_info(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    oid: String,
+) -> Result<Commit> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.commit(&oid)).await
+}
+
+#[tauri::command]
+async fn check_history_rewrite(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    oid: String,
+) -> Result<()> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.check_rewrite(&[repo.oid(&oid)?])).await
+}
+
+#[tauri::command]
+async fn diff_files(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    source: DiffSource,
+) -> Result<Vec<DiffFile>> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.files(&source)).await
+}
+
+#[tauri::command]
+async fn diff_text(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    source: DiffSource,
+    path: String,
+    old_path: Option<String>,
+) -> Result<String> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.diff(&source, &path, old_path.as_deref())).await
+}
+
+#[tauri::command]
+async fn diff_context(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    source: Option<DiffSource>,
+    path: String,
+    missing: bool,
+) -> Result<Option<String>> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.diff_context(source.as_ref(), &path, missing)).await
+}
+
+#[tauri::command]
+async fn stashes(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<Stash>> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.stashes()).await
+}
+
+#[tauri::command]
+async fn conflict_view(window: WebviewWindow, state: State<'_, AppState>, path: String) -> Result<Option<gitrin_core::conflict::ConflictView>> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.conflict_view(&path)).await
+}
+
+#[tauri::command]
+async fn conflict_patch(window: WebviewWindow, state: State<'_, AppState>, path: String) -> Result<String> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.conflict_patch(&path)).await
+}
+
+#[tauri::command]
+async fn operation(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    action: Action,
+    plan: Option<OperationPlan>,
+    progress: Option<JavaScriptChannelId>,
+) -> Result<ActionResult> {
+    let progress = progress.map(|id| id.channel_on(window.as_ref().clone()));
+    let repo = state.require(window.label())?;
+    let shared = state.shared(&repo);
+    let app = window.app_handle().clone();
+    let common = repo.common.clone();
+    let updates_history = !matches!(action, Action::Stage { .. } | Action::StageFiles { .. });
+    let removed_path = match &action {
+        Action::RemoveWorktree { path } => Some(PathBuf::from(path)),
+        _ => None,
+    };
+    let origin = window.label().to_string();
+    let result = worker(move || {
+        let report = progress.as_ref().map(|channel| move |percent| {
+            let _ = channel.send(percent);
+        });
+        let reporter = report.as_ref().map(|report| report as ProgressReporter<'_>);
+        shared.perform(&repo, action, plan, &origin, reporter)
+    }).await;
+    state.updated(&app, &common, updates_history);
+    if let Ok(result) = &result {
+        if let Some(path) = removed_path {
+            state.close_path(&app, &path);
+        }
+        if let Some(path) = &result.worktree {
+            let path = PathBuf::from(path);
+            let target = worker(move || Repository::open(&path)).await?;
+            let label = show_repository(&app, target, WindowTarget::New).await?;
+            if result.outcome == OperationOutcome::Conflicts {
+                let _ = app.emit_to(&label, "show-conflicts", ());
+            }
+        }
+    }
+    result
+}
+
+#[tauri::command]
+fn cancel(window: WebviewWindow, state: State<'_, AppState>) -> Result<()> {
+    let repo = state.require(window.label())?;
+    state.shared(&repo).cancel(window.label());
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_external(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    kind: String,
+    argument: Option<String>,
+) -> Result<()> {
+    let repo = state.require(window.label())?;
+    worker(move || {
+        if matches!(kind.as_str(), "editor" | "reveal") {
+            let path = argument.as_deref().ok_or("パスを選択してください")?;
+            return local_path::open_changed_path(&repo, path, kind == "reveal");
+        }
+        let base = github::remote_url(&repo)?.ok_or("GitHub のリモートが見つかりません")?;
+        let url = match kind.as_str() {
+            "repo" => base,
+            "commit" => format!(
+                "{base}/commit/{}",
+                repo.oid(argument.as_deref().unwrap_or(""))?
+            ),
+            "pr" => {
+                let name = repo.branch().ok_or("作業ブランチを開いてください")?;
+                let name = name.trim_start_matches("refs/heads/");
+                let encoded = name
+                    .bytes()
+                    .map(|byte| {
+                        if byte.is_ascii_alphanumeric() || b"-_.".contains(&byte) {
+                            (byte as char).to_string()
+                        } else {
+                            format!("%{byte:02X}")
+                        }
+                    })
+                    .collect::<String>();
+                format!("{base}/compare/{encoded}?expand=1")
+            }
+            _ => return Err("GitHub のリンクを選択してください".into()),
+        };
+        open::that_detached(url).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+fn open_web_link(url: String) -> Result<()> {
+    let url = tauri::Url::parse(&url).map_err(|error| error.to_string())?;
+    if !matches!(url.scheme(), "https" | "http") || url.host().is_none() {
+        return Err("HTTP または HTTPS のリンクを指定してください".into());
+    }
+    open::that_detached(url.as_str()).map_err(|error| error.to_string())
+}
+
+static APP_START: OnceLock<Instant> = OnceLock::new();
+
+fn benchmark_output() -> Option<std::ffi::OsString> {
+    std::env::var_os("GITRIN_BENCHMARK_FILE")
+}
+
+#[tauri::command]
+fn benchmark_ready(window: WebviewWindow, milestone: &str) -> Result<()> {
+    let Some(path) = benchmark_output() else {
+        return Ok(());
+    };
+    if !matches!(milestone, "changes" | "graph") {
+        return Err("測定項目が不正です".into());
+    }
+    let elapsed = APP_START
+        .get()
+        .map(|start| start.elapsed().as_millis())
+        .unwrap_or_default();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let line = format!("{} {} {}\n", window.label(), milestone, elapsed);
+    file.write_all(line.as_bytes())
+        .map_err(|error| error.to_string())
+}
+
+fn app_menu(app: &tauri::App) -> tauri::Result<()> {
+    let new = MenuItem::with_id(app, "workspace-new", "新規ウィンドウ", true, Some("CmdOrCtrl+N"))?;
+    let open = MenuItem::with_id(
+        app,
+        "workspace-open",
+        "リポジトリを開く",
+        true,
+        Some("CmdOrCtrl+O"),
+    )?;
+    let clone = MenuItem::with_id(app, "workspace-clone", "Clone", true, None::<&str>)?;
+    let init = MenuItem::with_id(
+        app,
+        "workspace-init",
+        "リポジトリを初期化",
+        true,
+        None::<&str>,
+    )?;
+    let close = PredefinedMenuItem::close_window(app, None)?;
+    let file = Submenu::with_items(app, "ファイル", true, &[&new, &open, &clone, &init, &close])?;
+    let stash = MenuItem::with_id(app, "repo-stash", "Stash", true, None::<&str>)?;
+    let remote = MenuItem::with_id(app, "repo-github", "GitHub で開く", true, None::<&str>)?;
+    let pr = MenuItem::with_id(app, "repo-pr", "PR 作成ページ", true, None::<&str>)?;
+    let log = MenuItem::with_id(app, "repo-log", "Git 操作ログ", true, None::<&str>)?;
+    let repository = Submenu::with_items(app, "リポジトリ", true, &[&stash, &remote, &pr, &log])?;
+    let menu = Menu::new(app)?;
+    #[cfg(target_os = "macos")]
+    {
+        let quit = PredefinedMenuItem::quit(app, None)?;
+        menu.append(&Submenu::with_items(app, "Gitrin", true, &[&quit])?)?;
+    }
+    menu.append(&file)?;
+    #[cfg(target_os = "macos")]
+    {
+        let cut = PredefinedMenuItem::cut(app, Some("カット"))?;
+        let copy = MenuItem::with_id(app, "edit-copy", "コピー", true, Some("CmdOrCtrl+C"))?;
+        let paste = PredefinedMenuItem::paste(app, Some("ペースト"))?;
+        let select_all = PredefinedMenuItem::select_all(app, Some("すべて選択"))?;
+        menu.append(&Submenu::with_items(
+            app,
+            "編集",
+            true,
+            &[&cut, &copy, &paste, &select_all],
+        )?)?;
+    }
+    menu.append(&repository)?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn copy_selection() {
+    use objc2::{sel, MainThreadMarker};
+    use objc2_app_kit::NSApplication;
+
+    if let Some(main) = MainThreadMarker::new() {
+        // A nil target sends the standard Copy action through AppKit's responder chain.
+        unsafe {
+            NSApplication::sharedApplication(main).sendAction_to_from(sel!(copy:), None, None);
+        }
+    }
+}
+
+#[tauri::command]
+async fn copy_clipboard(window: WebviewWindow, text: Option<String>) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+        use objc2_foundation::NSString;
+
+        let (sender, mut result) = tauri::async_runtime::channel(1);
+        let owner = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let copied = if let Some(text) = text {
+                    let pasteboard = NSPasteboard::generalPasteboard();
+                    pasteboard.clearContents();
+                    // AppKit exports this string as the type for plain text.
+                    let plain_text = unsafe { NSPasteboardTypeString };
+                    pasteboard.setString_forType(&NSString::from_str(&text), plain_text)
+                } else {
+                    if owner.is_focused().unwrap_or(false) {
+                        copy_selection();
+                    }
+                    true
+                };
+                let _ = sender.try_send(copied);
+            })
+            .map_err(|error| error.to_string())?;
+        return match result.recv().await {
+            Some(true) => Ok(()),
+            _ => Err("クリップボードに書き込めませんでした".into()),
+        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, text);
+        Err("この環境ではブラウザーのコピー操作を使用してください".into())
+    }
+}
+
+fn main() {
+    gitrin_core::git::NETWORK_AUTH.set(github_cli::network_options).ok();
+    APP_START.set(Instant::now()).ok();
+    tauri::Builder::default()
+        .manage(AppState::default())
+        .setup(|app| {
+            app_menu(app)?;
+            let state = app.state::<AppState>();
+            if benchmark_output().is_none() {
+                state.load_recent(app.handle());
+            }
+            state.start_watcher(app.handle().clone());
+            let mut folders = std::env::args_os()
+                .skip(1)
+                .filter_map(|value| {
+                    let path = Path::new(&value);
+                    path.is_dir().then(|| Repository::open(path).ok()).flatten()
+                })
+                .peekable();
+            if folders.peek().is_none() {
+                state.welcome(app.handle())?;
+            }
+            for repo in folders {
+                state.open(app.handle(), repo, WindowTarget::New)?;
+            }
+            Ok(())
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "workspace-new" {
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(error) = app.state::<AppState>().welcome(&app) {
+                        eprintln!("新規ウィンドウを開けません: {error}");
+                    }
+                });
+                return;
+            }
+            if let Some(window) = app
+                .webview_windows()
+                .into_values()
+                .find(|window| window.is_focused().unwrap_or(false))
+            {
+                #[cfg(target_os = "macos")]
+                if event.id().as_ref() == "edit-copy"
+                    && history_search::owner_label(window.label()).is_some()
+                {
+                    let _ = window.run_on_main_thread(copy_selection);
+                    return;
+                }
+                let target = history_search::owner_label(window.label()).unwrap_or(window.label());
+                let _ = app.emit_to(target, "app-menu", event.id().as_ref());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label().starts_with("work-") {
+                let _ = history_search::close(window.app_handle(), window.label());
+                window.state::<AppState>().remove(window.label());
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            pick_folder,
+            open_workspace,
+            recent_worktrees,
+            opened_worktrees,
+            open_worktree,
+            snapshot,
+            history,
+            graph_topology,
+            graph_labels,
+            branch_deletion_preview,
+            history_search::open_history_search,
+            history_search::close_history_search,
+            history_search::update_history_search,
+            github::github_account,
+            github::github_avatars,
+            github::github_pull_request_page,
+            github::publish_github,
+            open_web_link,
+            copy_clipboard,
+            unpushed_commits,
+            unpushed_count,
+            other_unpushed_count,
+            commit_info,
+            check_history_rewrite,
+            diff_files,
+            diff_text,
+            diff_context,
+            stashes,
+            conflict_view,
+            conflict_patch,
+            operation,
+            cancel,
+            open_external,
+            benchmark_ready
+        ])
+        .run(tauri::generate_context!())
+        .expect("Gitrin の起動に失敗しました");
+}

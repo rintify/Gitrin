@@ -1,0 +1,40 @@
+<script lang="ts">
+  import { slideView } from '../ui/motion'
+  import type { GithubAccount } from '../api'
+  import Avatar from '../ui/Avatar.svelte'
+  import Icon from '../ui/Icon.svelte'
+  import Modal from '../ui/Modal.svelte'
+  import LoadingSpinner from '../ui/LoadingSpinner.svelte'
+
+  let { status, checking, checkError, refresh, close }: {
+    status: GithubAccount | null; checking: boolean; checkError: string
+    refresh: () => void; close: () => void
+  } = $props()
+</script>
+
+<Modal title="GitHub アカウント" icon="user" onclose={close}>
+  <div class="dialog-content">
+    <div class="account-content loading-region">
+      <LoadingSpinner pending={checking} label="GitHub CLI のアカウントを確認中" />
+      {#if status?.account}
+        <div class="account" transition:slideView><Avatar name={status.account.login} url={status.account.avatar} size={34} />
+          <strong>{status.account.login}</strong>
+        </div>
+        <p class="muted" transition:slideView>GitHub CLI のアカウントを使用しています</p>
+      {:else if status?.guidance}
+        <p class="copyable" transition:slideView>{status.guidance}</p>
+      {/if}
+    </div>
+    {#if checkError}<p class="tone-remove" role="alert" transition:slideView>{checkError}</p>{/if}
+    <div class="dialog-buttons">
+      <button type="button" class="quiet" disabled={checking} onclick={refresh}><Icon name="fetch" />再確認</button>
+      <button type="button" class="primary" onclick={close}>閉じる</button>
+    </div>
+  </div>
+</Modal>
+
+<style>
+  .account-content { display: grid; gap: 9px; align-content: center; min-height: 74px; }
+  .account { display: flex; align-items: center; gap: 10px; }
+  .dialog-content p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

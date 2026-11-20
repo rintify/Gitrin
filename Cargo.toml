@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["core", "src-tauri"]
+default-members = ["core"]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true

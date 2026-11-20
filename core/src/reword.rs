@@ -1,0 +1,150 @@
+use crate::{
+    git::{decode, Git, Result},
+    model::HistoryTarget,
+};
+use std::collections::HashMap;
+
+pub fn rewrite(git: &Git, tip: &HistoryTarget, target: &str, message: &[u8]) -> Result<bool> {
+    let range = format!("{target}..{}", tip.head);
+    let descendants = git.text(&[
+        "--no-replace-objects",
+        "rev-list",
+        "--ancestry-path",
+        "--topo-order",
+        "--reverse",
+        &range,
+        "--",
+    ])?;
+    if target != tip.head && descendants.lines().last() != Some(tip.head.as_str()) {
+        return Err("現在のブランチの履歴からコミットを選んでください".into());
+    }
+    let sign = git
+        .text(&["config", "--bool", "--get", "commit.gpgsign"])
+        .as_deref()
+        == Ok("true");
+    let mut rewritten = HashMap::<&str, String>::new();
+    let mut removed_signature = false;
+    // Change parent IDs in topological order. Trees, untouched parents and
+    // descendant messages stay intact, so neither the index nor files are replayed.
+    for oid in std::iter::once(target).chain(descendants.lines()) {
+        let raw = git.read(&["--no-replace-objects", "cat-file", "commit", oid])?;
+        let end = raw
+            .windows(2)
+            .position(|bytes| bytes == b"\n\n")
+            .ok_or("コミットを読み取れません")?;
+        let editing = oid == target;
+        let original = &raw[end + 2..];
+        if editing && message == original {
+            return Ok(false);
+        }
+        let body = if editing { message } else { original };
+        let mut headers = Vec::new();
+        let mut skip = false;
+        for header in raw[..end].split(|byte| *byte == b'\n') {
+            if !header.starts_with(b" ") {
+                let signature =
+                    header.starts_with(b"gpgsig ") || header.starts_with(b"gpgsig-sha256 ");
+                let replaced_tag_parent = header
+                    .strip_prefix(b"mergetag object ")
+                    .is_some_and(|parent| rewritten.contains_key(decode(parent).as_str()));
+                removed_signature |= signature && !sign;
+                skip = signature
+                    || replaced_tag_parent
+                    || (editing && header.starts_with(b"encoding "));
+            }
+            if skip {
+                continue;
+            }
+            let replacement = header
+                .strip_prefix(b"parent ")
+                .and_then(|parent| rewritten.get(decode(parent).as_str()));
+            if let Some(parent) = replacement {
+                headers.extend_from_slice(b"parent ");
+                headers.extend_from_slice(parent.as_bytes());
+            } else {
+                headers.extend_from_slice(header);
+            }
+            headers.push(b'\n');
+        }
+        let object = if sign {
+            signed_commit(git, &headers, body)?
+        } else {
+            headers.push(b'\n');
+            headers.extend_from_slice(body);
+            git.input(&["hash-object", "-t", "commit", "-w", "--stdin"], &headers)?
+        };
+        rewritten.insert(oid, decode(&object).trim().to_owned());
+    }
+    let head = rewritten
+        .get(tip.head.as_str())
+        .ok_or("書き換え後の先端が見つかりません")?;
+    git.write(&[
+        "update-ref",
+        "-m",
+        "Gitrin reword",
+        &tip.branch,
+        head,
+        &tip.head,
+    ])?;
+    Ok(removed_signature)
+}
+
+fn signed_commit(git: &Git, headers: &[u8], body: &[u8]) -> Result<Vec<u8>> {
+    let mut tree = "";
+    let mut parents = Vec::new();
+    let mut encoding = "UTF-8";
+    let mut env = Vec::new();
+    for header in headers.split(|byte| *byte == b'\n') {
+        let header = std::str::from_utf8(header).unwrap_or("");
+        if let Some(value) = header.strip_prefix("tree ") {
+            tree = value;
+        } else if let Some(value) = header.strip_prefix("parent ") {
+            parents.push(value);
+        } else if let Some(value) = header.strip_prefix("encoding ") {
+            encoding = value;
+        } else if let Some(value) = header.strip_prefix("author ") {
+            identity(
+                value,
+                ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"],
+                &mut env,
+            )?;
+        } else if let Some(value) = header.strip_prefix("committer ") {
+            identity(
+                value,
+                [
+                    "GIT_COMMITTER_NAME",
+                    "GIT_COMMITTER_EMAIL",
+                    "GIT_COMMITTER_DATE",
+                ],
+                &mut env,
+            )?;
+        }
+    }
+    if env.len() != 6 {
+        return Err("署名を作成するためのコミットの作成者情報を読み取れません".into());
+    }
+    let encoding = format!("i18n.commitEncoding={encoding}");
+    let mut args = vec!["-c", &encoding, "commit-tree", tree, "-S", "-F", "-"];
+    for parent in parents {
+        args.extend(["-p", parent]);
+    }
+    git.input_with_env(&args, body, &env)
+}
+
+fn identity(
+    value: &str,
+    keys: [&'static str; 3],
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<()> {
+    let (who, date) = value
+        .rsplit_once("> ")
+        .ok_or("コミットの日時を読み取れません")?;
+    let (name, email) = who
+        .rsplit_once(" <")
+        .ok_or("コミットの作成者情報を読み取れません")?;
+    env.extend(
+        keys.into_iter()
+            .zip([name.to_owned(), email.to_owned(), format!("@{date}")]),
+    );
+    Ok(())
+}

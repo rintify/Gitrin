@@ -1,0 +1,59 @@
+import { tick } from 'svelte'
+import { fade, fly, slide } from 'svelte/transition'
+
+export const motionDuration = 160
+export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const duration = () => reducedMotion() ? 0 : motionDuration
+
+export const fadeView = (node: Element) => fade(node, { duration: duration() })
+export const slideView = (node: Element) => slide(node, { duration: duration() })
+export const flyView = (node: Element, { x = 0, y = 0 } = {}) => fly(node, { x, y, duration: duration() })
+
+// Use a still frame for data changes in virtual lists and canvases. The live
+// view keeps its DOM, focus and scroll state while the old pixels fade away.
+export function createViewCrossfade() {
+  let frame: HTMLElement | undefined
+  let request = 0
+
+  return (region: HTMLElement | undefined, view: HTMLElement | undefined, update?: () => void) => {
+    const current = ++request
+    if (!region || !view || reducedMotion() || !view.getClientRects().length || getComputedStyle(view).visibility === 'hidden') {
+      frame?.remove()
+      frame = undefined
+      update?.()
+      return
+    }
+
+    const previous = view.cloneNode(true) as HTMLElement
+    previous.classList.add('motion-frame')
+    previous.inert = true
+    previous.setAttribute('aria-hidden', 'true')
+    const originalNodes = [view, ...view.querySelectorAll<HTMLElement>('*')]
+    const copiedNodes = [previous, ...previous.querySelectorAll<HTMLElement>('*')]
+    const positions: { node: HTMLElement; top: number; left: number }[] = []
+    for (const [index, node] of originalNodes.entries()) {
+      const copy = copiedNodes[index]
+      copy.removeAttribute('id')
+      if (node instanceof HTMLCanvasElement && copy instanceof HTMLCanvasElement && node.width && node.height) {
+        copy.getContext('2d')?.drawImage(node, 0, 0)
+      }
+      if (node.scrollTop || node.scrollLeft) positions.push({ node: copy, top: node.scrollTop, left: node.scrollLeft })
+    }
+    update?.()
+    void tick().then(() => {
+      if (current !== request || !region.isConnected) return
+      frame?.remove()
+      frame = previous
+      region.append(previous)
+      for (const { node, top, left } of positions) {
+        node.scrollTop = top
+        node.scrollLeft = left
+      }
+      const animation = previous.animate([{ opacity: 1 }, { opacity: 0 }], { duration: motionDuration, easing: 'ease-out' })
+      animation.onfinish = animation.oncancel = () => {
+        previous.remove()
+        if (frame === previous) frame = undefined
+      }
+    })
+  }
+}

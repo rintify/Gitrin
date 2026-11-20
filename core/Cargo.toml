@@ -1,0 +1,12 @@
+[package]
+name = "gitrin-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+
+[dependencies]
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+trash = { version = "5.4", default-features = false, features = ["coinit_apartmentthreaded"] }
+url = "2"
+tempfile = "3"

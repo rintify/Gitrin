@@ -2,41 +2,20 @@
   import { fadeView, slideView } from '../ui/motion'
   import * as api from '../api'
   import { askConfirm, askText } from '../ui/dialog'
-  import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import SelectMenu from '../ui/SelectMenu.svelte'
-  import type { Action, Branch, Snapshot, Stash } from '../api'
+  import type { Action, Branch, Snapshot } from '../api'
   let { snapshot, mode, run, report, busy, close, openWorktree, onDeleteBranch }: {
-    snapshot: Snapshot; mode: 'trees' | 'branches' | 'stash'
+    snapshot: Snapshot; mode: 'trees' | 'branches'
     openWorktree?: (path: string, newWindow: boolean) => Promise<boolean>
     onDeleteBranch?: (branch: Branch) => void
     run: (action: Action) => Promise<boolean>; report: (error: unknown) => void; busy: boolean; close: () => void
   } = $props()
-  let stash = $state.raw<Stash[] | null>(null)
-  let stashLoading = $state(false)
-  let stashRequest = 0
   let branch = $state('')
   let path = $state('')
   let create = $state(false)
   let picking = $state(false)
   const locals = $derived(snapshot.branches.filter(branch => !branch.remote))
   const occupied = $derived(new Set(snapshot.worktrees.map(tree => tree.branch)))
-  async function refreshStash() {
-    const token = ++stashRequest
-    stashLoading = true
-    try {
-      const items = await api.stashList()
-      if (token === stashRequest) stash = items
-    } catch (error) {
-      if (token === stashRequest) report(error)
-    } finally {
-      if (token === stashRequest) stashLoading = false
-    }
-  }
-  $effect(() => {
-    if (mode !== 'stash') return
-    void refreshStash()
-    return () => { stashRequest++ }
-  })
   async function browseWorktree() {
     if (picking) return
     picking = true
@@ -86,7 +65,7 @@
         <button class="primary tone-add" disabled={busy || !path || !branch}>追加</button>
       </div>
     </form>
-  {:else if mode === 'branches'}
+  {:else}
     <div class="manage-title">
       <button class="primary tone-add" disabled={busy || !snapshot.head} onclick={async () => {
         const name = await askText('新しいブランチ名')
@@ -109,31 +88,6 @@
       {/each}
       {#if !locals.length}<p class="muted" transition:slideView>最初のコミットを作成するとブランチが表示されます</p>{/if}
     </div>
-  {:else}
-    <div class="manage-title">
-      <button class="primary tone-add" disabled={busy || !snapshot.changes.length || !!snapshot.operation} onclick={async () => {
-        const name = await askText('退避名\n未追跡ファイルも退避します')
-        if (name && await run({ kind: 'stash_save', name })) await refreshStash()
-      }}>現在の変更を退避</button>
-    </div>
-    <div class="manage-list loading-region" aria-busy={stashLoading}>
-      <LoadingSpinner pending={stashLoading} label="退避した変更を読み込み中" />
-      {#each stash ?? [] as item (item.selector + item.oid)}
-        <div class="manage-row" transition:slideView>
-          <div class="grow"><strong>{item.title}</strong><small>{item.worktree ?? item.selector}</small></div>
-          <button disabled={busy} onclick={async () => {
-            if (await askConfirm(api.shortRef(snapshot.branch) + ' · ' + snapshot.root + ' に適用しますか？')) {
-              await run({ kind: 'stash_apply', oid: item.oid })
-              close()
-            }
-          }}>適用</button>
-          <button class="danger" disabled={busy} onclick={async () => {
-            if (await askConfirm(item.title + ' を削除しますか？') && await run({ kind: 'stash_drop', oid: item.oid })) await refreshStash()
-          }}>削除</button>
-        </div>
-      {/each}
-      {#if stash && !stash.length}<p class="muted" transition:slideView>退避した変更はありません</p>{/if}
-    </div>
   {/if}
 </div>
 
@@ -146,6 +100,5 @@
   .manage-row small { display: block; color: var(--muted); overflow-wrap: anywhere; margin-top: 3px; }
   .branch-fields { display: grid; }
   .branch-field { grid-area: 1 / 1; display: grid; }
-  .manage-list[aria-busy="true"] { min-height: 42px; }
   .stack { display: grid; gap: 7px; margin-top: 16px; }
 </style>

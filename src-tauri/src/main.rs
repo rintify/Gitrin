@@ -247,12 +247,6 @@ async fn diff_context(
 }
 
 #[tauri::command]
-async fn stashes(window: WebviewWindow, state: State<'_, AppState>) -> Result<Vec<Stash>> {
-    let repo = state.require(window.label())?;
-    worker(move || repo.stashes()).await
-}
-
-#[tauri::command]
 async fn conflict_view(window: WebviewWindow, state: State<'_, AppState>, path: String) -> Result<Option<gitrin_core::conflict::ConflictView>> {
     let repo = state.require(window.label())?;
     worker(move || repo.conflict_view(&path)).await
@@ -272,6 +266,12 @@ async fn operation(
     plan: Option<OperationPlan>,
     progress: Option<JavaScriptChannelId>,
 ) -> Result<ActionResult> {
+    if matches!(
+        action,
+        Action::StashSave { .. } | Action::StashApply { .. } | Action::StashDrop { .. }
+    ) {
+        return Err("Stash の操作はターミナルで行ってください".into());
+    }
     let progress = progress.map(|id| id.channel_on(window.as_ref().clone()));
     let repo = state.require(window.label())?;
     let shared = state.shared(&repo);
@@ -412,11 +412,10 @@ fn app_menu(app: &tauri::App) -> tauri::Result<()> {
     )?;
     let close = PredefinedMenuItem::close_window(app, None)?;
     let file = Submenu::with_items(app, "ファイル", true, &[&new, &open, &clone, &init, &close])?;
-    let stash = MenuItem::with_id(app, "repo-stash", "Stash", true, None::<&str>)?;
     let remote = MenuItem::with_id(app, "repo-github", "GitHub で開く", true, None::<&str>)?;
     let pr = MenuItem::with_id(app, "repo-pr", "PR 作成ページ", true, None::<&str>)?;
     let log = MenuItem::with_id(app, "repo-log", "Git 操作ログ", true, None::<&str>)?;
-    let repository = Submenu::with_items(app, "リポジトリ", true, &[&stash, &remote, &pr, &log])?;
+    let repository = Submenu::with_items(app, "リポジトリ", true, &[&remote, &pr, &log])?;
     let menu = Menu::new(app)?;
     #[cfg(target_os = "macos")]
     {
@@ -580,7 +579,6 @@ fn main() {
             diff_files,
             diff_text,
             diff_context,
-            stashes,
             conflict_view,
             conflict_patch,
             operation,

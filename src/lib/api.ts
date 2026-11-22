@@ -79,7 +79,6 @@ export interface PushAfterPull {
   integration: { kind: 'merge'; heads: string[] } | { kind: 'rebase'; onto: string }
   destination: { remote: string; reference: string; publish: boolean; remote_version: string }
 }
-export interface Stash { oid: string; selector: string; title: string; worktree: string | null }
 export type ConflictFileAction = 'accept_current' | 'accept_incoming'
 
 export type ConflictSide = 'current' | 'incoming' | 'both'
@@ -122,8 +121,6 @@ export type Action =
   | { kind: 'stage'; path: string; staged: boolean; patch: string | null; lines: number[] }
   | { kind: 'pull'; remote: string; reference: string }
   | { kind: 'push'; remote: string; reference: string; publish: boolean }
-  | { kind: 'stash_save'; name: string }
-  | { kind: 'stash_apply' | 'stash_drop'; oid: string }
   | { kind: 'choose_conflict'; path: string; version: string; block: number; side: ConflictSide }
   | { kind: 'resolve'; path: string; expected: string; block: number; side: 'current' | 'incoming' | 'both' }
   | { kind: 'conflict_file'; file: Change; head: string | null; action: ConflictFileAction; expected_changes?: string }
@@ -166,7 +163,6 @@ export const operation = (action: Action, plan?: OperationPlan, onProgress?: (pe
   push_after_pull: PushAfterPull | null
 }>('operation', { action, plan, progress: onProgress && new Channel(onProgress) })
 export const cancel = () => invoke<void>('cancel')
-export const stashList = () => invoke<Stash[]>('stashes')
 export const conflictView = (path: string) => invoke<ConflictView | null>('conflict_view', { path })
 export const conflictPatch = (path: string) => invoke<string>('conflict_patch', { path })
 export const pickFolder = (start: string | null) => invoke<string | null>('pick_folder', { start })

@@ -15,7 +15,6 @@
   import SyncButton from './lib/ui/SyncButton.svelte'
   import Icon from './lib/ui/Icon.svelte'
   import Modal from './lib/ui/Modal.svelte'
-  import Manage from './lib/worktrees/Manage.svelte'
   import Dialogs from './lib/ui/Dialogs.svelte'
   import CommitDialog from './lib/commits/CommitDialog.svelte'
   import GithubDialog from './lib/github/GithubDialog.svelte'
@@ -64,7 +63,6 @@
   let conflictRequest = $state(0)
   let historyStartRequest = $state(0)
   let mode = $state<WorkspaceMode>('open')
-  let stashOpen = $state(false)
   let path = $state('')
   let url = $state('')
   let remote = $state('')
@@ -200,7 +198,6 @@
         case 'workspace-open': if (!busy) workspace('open'); break
         case 'workspace-clone': if (!busy) workspace('clone'); break
         case 'workspace-init': if (!busy) workspace('init'); break
-        case 'repo-stash': if (snapshot) stashOpen = true; break
         case 'repo-github': if (snapshot) void api.external('repo').catch(report); break
         case 'repo-pr': if (snapshot) void api.external('pr').catch(report); break
         case 'repo-log': openLog(); break
@@ -211,7 +208,7 @@
       if (page === 'History' && searchRequested) historySearch = search
     })
     void refreshGithub(true)
-    subscribe('show-conflicts', async () => { await refresh(); stashOpen = logOpen = false; showChanges(true) })
+    subscribe('show-conflicts', async () => { await refresh(); logOpen = false; showChanges(true) })
     const focus = () => {
       schedule()
       if (!document.hidden) void refreshGithub()
@@ -297,7 +294,6 @@
           remote = ''
           publishOpen = false
           locate = null
-          stashOpen = false
           if (opened) {
             unpushedCount = 0
             otherUnpushedCount = 0
@@ -429,7 +425,7 @@
       abort: '操作を中止', skip: '現在の適用をスキップ', quit: '操作状態を終了',
     } as Record<string, string>)[action.kind] ?? action.kind.split('_').map(part => part[0].toUpperCase() + part.slice(1)).join(' ')
     const label = 'directory' in action && action.directory ? action.directory + ' · ' + actionName : actionName
-    const prepare = ['merge', 'cherry_pick', 'revert', 'revert_through', 'pull', 'push', 'stash_apply', 'move'].includes(action.kind)
+    const prepare = ['merge', 'cherry_pick', 'revert', 'revert_through', 'pull', 'push', 'move'].includes(action.kind)
     const plan = prepare ? changesPanel?.operationPlan() : undefined
     guidance = null
     if (stage) staging = true
@@ -472,7 +468,7 @@
         guidance = result.outcome
         log(guidance.reason)
         if (!guidance.target) {
-          stashOpen = logOpen = false
+          logOpen = false
           showChanges(false)
           if (guidance.paths[0]) changesPanel?.focusPath(guidance.paths[0])
         }
@@ -485,7 +481,7 @@
             interruptedPush = { root, pending: result.push_after_pull }
           }
           await refresh()
-          stashOpen = logOpen = false
+          logOpen = false
           showChanges(true)
         }
         return false
@@ -787,12 +783,6 @@
         <button class="primary" class:tone-add={mode !== 'open'} disabled={busy || !path.trim() || (mode === 'clone' && !url.trim())}>{mode === 'clone' ? 'Clone' : mode === 'init' ? 'Init' : '開く'}</button>
       </div>
     </form>
-  </Modal>
-{/if}
-
-{#if snapshot && stashOpen}
-  <Modal title="Stash" icon="changes" wide onclose={() => stashOpen = false}>
-    <Manage {snapshot} mode="stash" {run} {report} {busy} close={() => stashOpen = false} />
   </Modal>
 {/if}
 

@@ -18,5 +18,19 @@ export function createContextMenu<T>() {
     if (restore) anchor?.focus({ preventScroll: true })
   }
 
-  return { get current() { return current }, open, close }
+  function toggle(
+    event: MouseEvent | KeyboardEvent,
+    item: T,
+    { atPointer, beforeOpen }: { atPointer?: boolean; beforeOpen?: () => void } = {},
+  ) {
+    if (current?.anchor === event.currentTarget) {
+      event.preventDefault()
+      close(true)
+      return
+    }
+    beforeOpen?.()
+    open(event, item, atPointer)
+  }
+
+  return { get current() { return current }, open, close, toggle }
 }

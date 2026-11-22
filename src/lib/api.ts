@@ -163,6 +163,8 @@ export const operation = (action: Action, plan?: OperationPlan, onProgress?: (pe
   push_after_pull: PushAfterPull | null
 }>('operation', { action, plan, progress: onProgress && new Channel(onProgress) })
 export const cancel = () => invoke<void>('cancel')
+export const copyClipboard = (text: string | null) => invoke<void>('copy_clipboard', { text })
+export const benchmarkReady = (milestone: 'changes' | 'graph') => invoke<void>('benchmark_ready', { milestone })
 export const conflictView = (path: string) => invoke<ConflictView | null>('conflict_view', { path })
 export const conflictPatch = (path: string) => invoke<string>('conflict_patch', { path })
 export const pickFolder = (start: string | null) => invoke<string | null>('pick_folder', { start })

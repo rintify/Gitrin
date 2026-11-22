@@ -68,7 +68,14 @@ fn act(
     repo: &Repository,
     action: Action,
 ) -> gitrin_core::git::Result<gitrin_core::model::ActionResult> {
-    repo.perform(action, &AtomicBool::new(false))
+    repo.run_operation(action, None, &AtomicBool::new(false))
+}
+
+fn act_with_plan(
+    repo: &Repository,
+    action: Action,
+) -> gitrin_core::git::Result<gitrin_core::model::ActionResult> {
+    repo.run_operation(action, Some(auto_plan(repo)), &AtomicBool::new(false))
 }
 
 #[test]
@@ -291,7 +298,7 @@ fn moving_head_back_keeps_branch_history_and_hides_reflog_only_commits() {
     f.repo.git.write(&["switch", "main"]).unwrap();
     f.file("file.txt", "newest\n");
     let newest = f.commit("later on main");
-    let move_to = |oid: &str| act(&f.repo, Action::Move {
+    let move_to = |oid: &str| act_with_plan(&f.repo, Action::Move {
         selection: Selection::Commit { oid: oid.to_owned() }, create_tracking: false,
     }).unwrap();
 
@@ -980,7 +987,7 @@ fn browses_other_refs_and_compares_without_changing_checkout() {
     assert!(!f.repo.root.join("b.txt").exists());
     assert!(f.repo.status().unwrap().is_empty());
 
-    act(
+    act_with_plan(
         &f.repo,
         Action::Move {
             selection: Selection::Commit { oid: root.clone() },
@@ -990,7 +997,7 @@ fn browses_other_refs_and_compares_without_changing_checkout() {
     .unwrap();
     assert!(f.repo.branch().is_none());
     assert_eq!(f.repo.find_branch("refs/heads/main").unwrap().oid, root);
-    let moved = act(
+    let moved = act_with_plan(
         &f.repo,
         Action::Move {
             selection: Selection::Branch {
@@ -1014,14 +1021,16 @@ fn merge_targets_the_linked_worktree_and_resolves_each_block() {
     put(&linked.root, "a", "current\n");
     linked.git.write(&["commit", "-am", "current"]).unwrap();
     let linked_head = linked.head().unwrap();
-    assert!(act(
+    assert_eq!(
+        act_with_plan(
         &f.repo,
         Action::Merge {
             source: Selection::Commit { oid: from.clone() },
             target: "refs/heads/feature".into()
         }
-    )
-    .is_err());
+        ).unwrap().outcome,
+        OperationOutcome::Conflicts,
+    );
     assert_eq!(f.repo.head().unwrap(), from);
     let stopped = linked.snapshot().unwrap();
     assert_eq!(stopped.operation.as_deref(), Some("merge"));
@@ -1031,14 +1040,16 @@ fn merge_targets_the_linked_worktree_and_resolves_each_block() {
     act(&linked, Action::Abort).unwrap();
     assert_eq!(linked.head().unwrap(), linked_head);
     assert!(linked.snapshot().unwrap().merge_heads.is_empty());
-    assert!(act(
+    assert_eq!(
+        act_with_plan(
         &f.repo,
         Action::Merge {
             source: Selection::Commit { oid: from.clone() },
             target: "refs/heads/feature".into()
         }
-    )
-    .is_err());
+        ).unwrap().outcome,
+        OperationOutcome::Conflicts,
+    );
     let expected = linked.conflict_text("a").unwrap();
     act(
         &linked,
@@ -1232,7 +1243,7 @@ fn revert_through_creates_one_commit_for_the_first_parent_range() {
     f.repo.git.write(&["merge", "--no-ff", "--no-edit", "side"]).unwrap();
     let head = f.repo.head().unwrap();
     let revert = |oid: &str| {
-        act(&f.repo, Action::RevertThrough {
+        act_with_plan(&f.repo, Action::RevertThrough {
             oid: oid.into(),
             expected: HistoryTarget { branch: "refs/heads/main".into(), head: head.clone() },
         })
@@ -1259,7 +1270,7 @@ fn revert_through_preserves_ignored_files_that_would_be_overwritten() {
     let head = f.commit("add notes");
     f.file("local", "private working copy\n");
 
-    let result = act(&f.repo, Action::RevertThrough {
+    let result = act_with_plan(&f.repo, Action::RevertThrough {
         oid: target,
         expected: HistoryTarget { branch: "refs/heads/main".into(), head: head.clone() },
     });
@@ -1482,7 +1493,7 @@ fn remote_fetch_pull_push_and_published_rewrite_protection() {
     .unwrap();
     act(&clone, Action::Fetch).unwrap();
     assert_eq!(clone.head().unwrap(), published);
-    act(
+    act_with_plan(
         &clone,
         Action::Pull {
             remote: "origin".into(),
@@ -1521,7 +1532,7 @@ fn undo_squash_revert_and_shared_stash() {
     let combined = f.repo.commit(&f.repo.head().unwrap()).unwrap();
     assert_eq!(combined.title, "both");
     assert_eq!(combined.parents, vec![first]);
-    act(
+    act_with_plan(
         &f.repo,
         Action::Revert {
             oid: combined.oid,
@@ -1543,7 +1554,7 @@ fn undo_squash_revert_and_shared_stash() {
     let stash = linked.stashes().unwrap().pop().unwrap();
     assert!(stash.title.contains("On main: example"));
     assert_eq!(Path::new(stash.worktree.as_deref().unwrap()), f.repo.root);
-    act(
+    act_with_plan(
         &linked,
         Action::StashApply {
             oid: stash.oid.clone(),
@@ -1665,7 +1676,7 @@ fn branch_operations_and_cherry_pick_keep_other_worktrees_usable() {
     let linked = Repository::open(&path).unwrap();
     f.file("new", "picked\n");
     let change = f.commit("new work");
-    act(
+    act_with_plan(
         &linked,
         Action::CherryPick {
             oid: change,
@@ -1674,7 +1685,7 @@ fn branch_operations_and_cherry_pick_keep_other_worktrees_usable() {
     )
     .unwrap();
     assert_eq!(linked.git.text(&["show", "HEAD:new"]).unwrap(), "picked");
-    act(
+    act_with_plan(
         &f.repo,
         Action::Merge {
             source: Selection::Branch {
@@ -1760,14 +1771,14 @@ fn stash_conflict_can_be_aborted_and_reapplied() {
     f.file("sample", "worktree\n");
     f.commit("worktree");
     let apply = || {
-        act(
+        act_with_plan(
             &f.repo,
             Action::StashApply {
                 oid: stash.oid.clone(),
             },
         )
     };
-    assert!(apply().is_err());
+    assert_eq!(apply().unwrap().outcome, OperationOutcome::Conflicts);
     assert_eq!(f.repo.operation(), Some("stash"));
     act(&f.repo, Action::Abort).unwrap();
     assert!(f.repo.status().unwrap().is_empty(), "{:?}", f.repo.status());
@@ -1775,7 +1786,7 @@ fn stash_conflict_can_be_aborted_and_reapplied() {
         fs::read_to_string(f.repo.root.join("sample")).unwrap(),
         "worktree\n"
     );
-    assert!(apply().is_err());
+    assert_eq!(apply().unwrap().outcome, OperationOutcome::Conflicts);
     let expected = f.repo.conflict_text("sample").unwrap();
     act(
         &f.repo,
@@ -1802,6 +1813,75 @@ fn stash_conflict_can_be_aborted_and_reapplied() {
         "stash\n"
     );
     assert_eq!(f.repo.stashes().unwrap().len(), 1);
+}
+
+#[test]
+fn bulk_staging_rechecks_the_selection_and_restores_both_paths_of_a_rename() {
+    let f = Fixture::new();
+    f.file("before rename.txt", "original\n");
+    f.file("staged deletion.txt", "delete me\n");
+    f.commit("initial");
+    f.repo
+        .git
+        .write(&["mv", "--", "before rename.txt", "after rename.txt"])
+        .unwrap();
+    f.repo
+        .git
+        .write(&["rm", "--", "staged deletion.txt"])
+        .unwrap();
+
+    let stale = f.repo.snapshot().unwrap();
+    f.file("new file.txt", "worktree contents\n");
+    assert!(act(
+        &f.repo,
+        Action::StageAllChanges {
+            files: stale.changes,
+            head: stale.head,
+            unstage: false,
+        },
+    )
+    .is_err());
+    assert!(f.repo.git.read(&["show", ":new file.txt"]).is_err());
+
+    let current = f.repo.snapshot().unwrap();
+    act(
+        &f.repo,
+        Action::StageAllChanges {
+            files: current.changes,
+            head: current.head,
+            unstage: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        f.repo.git.text(&["show", ":new file.txt"]).unwrap(),
+        "worktree contents"
+    );
+
+    let staged = f.repo.snapshot().unwrap();
+    act(
+        &f.repo,
+        Action::StageAllChanges {
+            files: staged.changes,
+            head: staged.head,
+            unstage: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        f.repo.git.text(&["ls-files"]).unwrap(),
+        "before rename.txt\nstaged deletion.txt"
+    );
+    assert!(!f.repo.root.join("before rename.txt").exists());
+    assert!(!f.repo.root.join("staged deletion.txt").exists());
+    assert_eq!(
+        fs::read_to_string(f.repo.root.join("after rename.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.repo.root.join("new file.txt")).unwrap(),
+        "worktree contents\n"
+    );
 }
 
 #[test]
@@ -2368,6 +2448,44 @@ fn autosaved_range_revert_keeps_ignored_files_before_saving() {
         assert_eq!(fs::read_to_string(private).unwrap(), "private data\n");
         assert!(f.repo.git.text(&["diff", "--cached"]).unwrap().is_empty());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn range_revert_keeps_ignored_files_created_by_an_autosave_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    f.file("local", "tracked before the selected commit\n");
+    f.commit("track local");
+    f.repo.git.write(&["rm", "local"]).unwrap();
+    f.file(".gitignore", "local\n");
+    let start = f.commit("ignore local");
+    f.file("notes", "range tip\n");
+    let original_head = f.commit("add notes");
+    f.file("pending", "changes to save\n");
+    let hook = f.repo.git_dir.join("hooks/post-commit");
+    fs::write(&hook, "#!/bin/sh\nprintf 'private data\\n' > local\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = act_with_plan(
+        &f.repo,
+        Action::RevertThrough {
+            oid: start,
+            expected: HistoryTarget {
+                branch: "refs/heads/main".into(),
+                head: original_head.clone(),
+            },
+        },
+    )
+    .unwrap_err();
+    let saved = f.repo.head().unwrap();
+    assert_ne!(saved, original_head);
+    assert!(error.contains(&saved), "{error}");
+    assert!(error.contains("無視対象"), "{error}");
+    assert_eq!(f.repo.git.text(&["show", "HEAD:pending"]).unwrap(), "changes to save");
+    assert_eq!(fs::read_to_string(f.repo.root.join("local")).unwrap(), "private data\n");
+    assert!(f.repo.operation().is_none());
 }
 
 #[test]

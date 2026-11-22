@@ -1,8 +1,8 @@
-use crate::github_cli;
+use crate::{github_cli, repository_state::OpenWorktree};
 use crate::state::AppState;
 use gitrin_core::{
     git::Result,
-    model::{Action, HistoryTarget},
+    model::HistoryTarget,
     Repository,
 };
 use serde_json::{json, Value};
@@ -45,11 +45,10 @@ pub async fn publish_github(
     private: bool,
     expected: HistoryTarget,
 ) -> Result<String> {
-    let repo = state.require(window.label())?;
-    let shared = state.shared(&repo);
+    let OpenWorktree { repo, shared } = state.require_worktree(window.label())?;
     let common = repo.common.clone();
     let result = crate::worker(move || {
-        shared.publish_github(|| publish(&repo, &name, &login, private, &expected))
+        shared.with_mutation(|| publish(&repo, &name, &login, private, &expected))
     })
     .await;
     state.updated(window.app_handle(), &common, true);
@@ -119,15 +118,7 @@ fn publish(
         })?;
     let push = || -> Result<()> {
         check_target()?;
-        repo.perform(
-            Action::Push {
-                remote: "origin".into(),
-                reference: expected.branch.clone(),
-                publish: true,
-            },
-            &AtomicBool::new(false),
-        )?;
-        Ok(())
+        repo.publish_branch("origin", &expected.branch, &AtomicBool::new(false))
     };
     push().map_err(|error| {
         format!("GitHub に {url} を作成し、origin を設定しました\n原因を解消した後、ツールバーの Publish から Push を再試行できます\n{error}")

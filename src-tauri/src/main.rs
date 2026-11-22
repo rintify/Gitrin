@@ -4,6 +4,7 @@ mod github;
 mod github_cli;
 mod history_search;
 mod local_path;
+mod repository_state;
 mod state;
 
 use gitrin_core::{
@@ -11,6 +12,7 @@ use gitrin_core::{
     model::*,
     Repository,
 };
+use repository_state::OpenWorktree;
 use state::{AppState, WindowTarget};
 use std::{
     io::Write,
@@ -128,10 +130,9 @@ async fn open_worktree(
 
 #[tauri::command]
 async fn snapshot(window: WebviewWindow, state: State<'_, AppState>) -> Result<Option<Snapshot>> {
-    let Some(repo) = state.repository(window.label()) else {
+    let Some(OpenWorktree { repo, shared }) = state.worktree(window.label()) else {
         return Ok(None);
     };
-    let shared = state.shared(&repo);
     worker(move || shared.snapshot(&repo).map(Some)).await
 }
 
@@ -143,8 +144,7 @@ async fn history(
     offset: usize,
     search: Option<Search>,
 ) -> Result<HistoryPage> {
-    let repo = state.require(window.label())?;
-    let shared = state.shared(&repo);
+    let OpenWorktree { repo, shared } = state.require_worktree(window.label())?;
     worker(move || shared.history(&repo, tip, offset, search)).await
 }
 
@@ -273,8 +273,7 @@ async fn operation(
         return Err("Stash の操作はターミナルで行ってください".into());
     }
     let progress = progress.map(|id| id.channel_on(window.as_ref().clone()));
-    let repo = state.require(window.label())?;
-    let shared = state.shared(&repo);
+    let OpenWorktree { repo, shared } = state.require_worktree(window.label())?;
     let app = window.app_handle().clone();
     let common = repo.common.clone();
     let updates_history = !matches!(action, Action::Stage { .. } | Action::StageFiles { .. });
@@ -309,8 +308,7 @@ async fn operation(
 
 #[tauri::command]
 fn cancel(window: WebviewWindow, state: State<'_, AppState>) -> Result<()> {
-    let repo = state.require(window.label())?;
-    state.shared(&repo).cancel(window.label());
+    state.require_worktree(window.label())?.shared.cancel(window.label());
     Ok(())
 }
 

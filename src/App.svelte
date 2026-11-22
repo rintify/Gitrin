@@ -1,12 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { invoke } from '@tauri-apps/api/core'
   import { listen } from '@tauri-apps/api/event'
   import * as api from './lib/api'
   import type { Action, Draft, GithubAccount, Search, Snapshot } from './lib/api'
   import Avatar from './lib/ui/Avatar.svelte'
   import Changes from './lib/changes/Changes.svelte'
-  import { changeInDirectory, sameChangePath } from './lib/changes/changeScope'
+  import { confirmDiscard } from './lib/changes/confirmDiscard'
   import { editedResolutionPaths, isEmptyPick } from './lib/changes/conflictState'
   import Timeline from './lib/history/Timeline.svelte'
   import Graph from './lib/graph/Graph.svelte'
@@ -191,7 +190,7 @@
               !document.querySelector('dialog[open]') && window.getSelection()?.isCollapsed !== false) {
             copyText(target.dataset.copyValue ?? '', target.dataset.copyLabel)
           } else {
-            void invoke('copy_clipboard', { text: null }).catch(report)
+            void api.copyClipboard(null).catch(report)
           }
           break
         }
@@ -313,7 +312,7 @@
           requestAnimationFrame(() => {
             performance.mark('gitrin-changes-ready')
             if (benchmark) {
-              void invoke('benchmark_ready', { milestone: 'changes' })
+              void api.benchmarkReady('changes')
               if (benchmark === 'graph') selectPage('Graph')
             }
           })
@@ -338,7 +337,7 @@
       if (event) {
         if (window.getSelection()?.isCollapsed === false || !replaceClipboardText(event, value)) return
       } else if (mac) {
-        await invoke('copy_clipboard', { text: value })
+        await api.copyClipboard(value)
       } else {
         let copied = false
         const copy = (transfer: ClipboardEvent) => {
@@ -358,38 +357,6 @@
 
   function openLog() { logOpen = true; failureUnread = false }
   function closeLog() { logOpen = false; failureUnread = false }
-
-  async function confirmDiscardAll(root: string, action: Extract<Action, { kind: 'discard_all' }>) {
-    const { directory, path } = action
-    let updated = false
-    for (let current = await api.snapshot(); current?.root === root; current = await api.snapshot()) {
-      if ((path || directory) && (current.head !== action.head || current.branch !== action.branch)) {
-        throw new Error('コミットまたはブランチが変わりました\nChanges で破棄する対象を選び直してください')
-      }
-      const changes = path ? current.changes.filter(file => sameChangePath(file.path, path))
-        : directory ? current.changes.filter(file => changeInDirectory(file, directory, false)) : current.changes
-      const count = changes.length
-      if (!count && (path || directory || !current.operation)) return
-      const title = path
-        ? `${path}\n変更を破棄しますか？`
-        : directory
-        ? `${directory}\n${count} 件の変更を破棄しますか？`
-        : current.operation
-        ? `${current.operation} を中止してすべての変更を破棄しますか？\n中止で復元される未コミットの変更も破棄します`
-        : `${count} 件の変更をすべて破棄しますか？`
-      const message = (updated ? '対象が更新されました\n' : '') + title +
-        '\n作業ファイルとステージを戻し、新規ファイルをゴミ箱に移します\nサブモジュール内の作業は保持します' +
-        ((path || directory) && current.operation ? '\n進行中の Git 操作は続行できます' : '') +
-        (directory && changes.some(file => !changeInDirectory(file, directory, true))
-          ? '\n移動したファイルはこのフォルダの外にある元の場所に戻ることがあります' : '')
-      if (!await askConfirm(message) || snapshot?.root !== root) return
-      const result = await api.operation({
-        kind: 'discard_all', head: current.head, branch: current.branch, expected_changes: current.changeVersion, directory, path,
-      })
-      if (result.outcome.kind !== 'discard_changed') return result
-      updated = true
-    }
-  }
 
   async function performAction(action: Action, plan?: api.OperationPlan) {
     const kind = action.kind === 'continue_push' ? 'push' : action.kind
@@ -453,8 +420,8 @@
           ? { kind: 'continue_push', expected_changes: current.changeVersion, pending }
           : { kind: 'continue', expected_changes: current.changeVersion }
       }
-      let result = action.kind === 'discard_all' && snapshot
-        ? await confirmDiscardAll(snapshot.root, action)
+      let result = action.kind === 'discard_all' && root !== undefined
+        ? await confirmDiscard(root, action, () => snapshot?.root === root)
         : await performAction(action, plan)
       if (!result) return false
       if (result.outcome.kind === 'name_branch' && plan) {
@@ -631,7 +598,7 @@
     pageReady('Graph', root)
     if (benchmark === 'graph' && !graphMeasured) {
       graphMeasured = true
-      requestAnimationFrame(() => void invoke('benchmark_ready', { milestone: 'graph' }))
+      requestAnimationFrame(() => void api.benchmarkReady('graph'))
     }
   }
 

@@ -65,10 +65,7 @@
   }
 
   function toggleFileMenu(event: MouseEvent | KeyboardEvent, path: string, directory = false) {
-    if (fileMenu?.anchor === event.currentTarget) {
-      event.preventDefault()
-      contextMenu.close(true)
-    } else contextMenu.open(event, { path, directory }, false)
+    contextMenu.toggle(event, { path, directory }, { atPointer: false })
   }
   const crossfade = createViewCrossfade()
   const crossfadeDetail = createViewCrossfade()

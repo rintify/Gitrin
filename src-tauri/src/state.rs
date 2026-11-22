@@ -1,145 +1,23 @@
-use gitrin_core::{
-    git::{ProgressReporter, Result},
-    model::{Action, ActionResult, OperationPlan, BranchRefs, HistoryPage, Search, Snapshot},
-    Repository,
-};
+use crate::repository_state::{OpenWorktree, SharedRepositories};
+use gitrin_core::{git::Result, Repository};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        Mutex,
     },
-    time::{Duration, Instant},
 };
 use tauri::{webview::Color, AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindowBuilder};
-
-type PageKey = (Option<String>, Option<String>, usize);
-type HistoryCache = Mutex<VecDeque<(PageKey, HistoryPage)>>;
-
-#[derive(Default)]
-pub struct SharedRepository {
-    mutation: Mutex<()>,
-    network: Mutex<Option<(String, Arc<AtomicBool>)>>,
-    history: HistoryCache,
-    branch_refs: Mutex<Option<(Instant, BranchRefs)>>,
-    generation: AtomicU64,
-}
-
-impl SharedRepository {
-    pub fn snapshot(&self, repo: &Repository) -> Result<Snapshot> {
-        if repo.git_dir.join("config.worktree").exists() {
-            return repo.snapshot();
-        }
-        let mut cache = self.branch_refs.lock().unwrap();
-        let refs = match cache.as_ref() {
-            Some((time, refs)) if time.elapsed() < Duration::from_secs(1) => refs.clone(),
-            _ => {
-                let refs = repo.branch_refs()?;
-                *cache = Some((Instant::now(), refs.clone()));
-                refs
-            }
-        };
-        drop(cache);
-        repo.snapshot_with_branch_refs(refs)
-    }
-
-    pub fn history(
-        &self,
-        repo: &Repository,
-        tip: Option<String>,
-        offset: usize,
-        search: Option<Search>,
-    ) -> Result<HistoryPage> {
-        if search.is_some() {
-            return repo.history(tip.as_deref(), offset, 180, search.as_ref());
-        }
-        let graph_head = if tip.is_none() && repo.branch().is_none() {
-            repo.head()
-        } else {
-            None
-        };
-        let key = (tip, graph_head, offset);
-        if let Some(page) = self
-            .history
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(entry, _)| entry == &key)
-            .map(|(_, page)| page.clone())
-        {
-            return Ok(page);
-        }
-        let generation = self.generation.load(Ordering::Relaxed);
-        let page = repo.history(key.0.as_deref(), offset, 180, None)?;
-        if offset <= 180 * 32 {
-            let mut history = self.history.lock().unwrap();
-            if self.generation.load(Ordering::Relaxed) == generation {
-                history.push_front((key, page.clone()));
-                history.truncate(10);
-            }
-        }
-        Ok(page)
-    }
-
-    pub fn perform(
-        &self,
-        repo: &Repository,
-        action: Action,
-        plan: Option<OperationPlan>,
-        origin: &str,
-        progress: Option<ProgressReporter<'_>>,
-    ) -> Result<ActionResult> {
-        let _lock = self
-            .mutation
-            .try_lock()
-            .map_err(|_| "同じリポジトリで別の操作が進行中です")?;
-        let network = matches!(
-            action,
-            Action::Fetch | Action::Pull { .. } | Action::Push { .. } | Action::ContinuePush { .. }
-        );
-        let cancel = Arc::new(AtomicBool::new(false));
-        if network {
-            *self.network.lock().unwrap() = Some((origin.into(), cancel.clone()));
-        }
-        let result = repo.run_operation_with_progress(action, plan, &cancel, progress);
-        if network {
-            *self.network.lock().unwrap() = None;
-        }
-        result
-    }
-
-    pub fn publish_github(&self, publish: impl FnOnce() -> Result<String>) -> Result<String> {
-        let _lock = self
-            .mutation
-            .try_lock()
-            .map_err(|_| "同じリポジトリで別の操作が進行中です")?;
-        publish()
-    }
-
-    pub fn cancel(&self, label: &str) {
-        if let Some((owner, flag)) = self.network.lock().unwrap().as_ref() {
-            if owner == label {
-                flag.store(true, Ordering::Relaxed);
-            }
-        }
-    }
-
-    fn invalidate(&self) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
-        self.history.lock().unwrap().clear();
-        *self.branch_refs.lock().unwrap() = None;
-    }
-}
 
 #[derive(Default)]
 pub struct AppState {
     pub open_requests: tauri::async_runtime::Mutex<()>,
-    windows: Mutex<HashMap<String, Repository>>,
+    windows: Mutex<HashMap<String, OpenWorktree>>,
     recent: Mutex<Vec<PathBuf>>,
-    shared: Mutex<HashMap<PathBuf, Arc<SharedRepository>>>,
+    shared: SharedRepositories,
     next: AtomicU64,
     watcher: Mutex<Option<RecommendedWatcher>>,
 }
@@ -153,22 +31,17 @@ pub enum WindowTarget {
 }
 
 impl AppState {
-    pub fn repository(&self, label: &str) -> Option<Repository> {
+    pub fn worktree(&self, label: &str) -> Option<OpenWorktree> {
         self.windows.lock().unwrap().get(label).cloned()
     }
 
-    pub fn require(&self, label: &str) -> Result<Repository> {
-        self.repository(label)
+    pub fn require_worktree(&self, label: &str) -> Result<OpenWorktree> {
+        self.worktree(label)
             .ok_or_else(|| "リポジトリを開いてください".into())
     }
 
-    pub fn shared(&self, repo: &Repository) -> Arc<SharedRepository> {
-        self.shared
-            .lock()
-            .unwrap()
-            .entry(repo.common.clone())
-            .or_default()
-            .clone()
+    pub fn require(&self, label: &str) -> Result<Repository> {
+        self.require_worktree(label).map(|worktree| worktree.repo)
     }
 
     pub fn welcome(&self, app: &AppHandle) -> Result<()> {
@@ -227,7 +100,7 @@ impl AppState {
         let mut windows = self.windows.lock().unwrap();
         if let Some(label) = windows
             .iter()
-            .find_map(|(label, old)| (old.root == repo.root).then(|| label.clone()))
+            .find_map(|(label, old)| (old.repo.root == repo.root).then(|| label.clone()))
         {
             drop(windows);
             let window = app
@@ -246,13 +119,19 @@ impl AppState {
             matches!(target, WindowTarget::Replace(_)) || !windows.contains_key(*label)
         });
         let label = reuse.map(str::to_owned).unwrap_or_else(|| self.label());
-        let common_open = windows.values().any(|open| open.common == repo.common);
-        let previous = windows.insert(label.clone(), repo.clone());
+        let common_open = windows.values().any(|open| open.repo.common == repo.common);
+        let shared = self.shared.acquire(&repo.common);
+        let previous = windows.insert(
+            label.clone(),
+            OpenWorktree { repo: repo.clone(), shared: shared.clone() },
+        );
         drop(windows);
-        if let Some(previous) = previous {
-            self.unwatch_repository(&previous);
+        if !common_open {
+            shared.invalidate();
         }
-        self.shared(&repo);
+        if let Some(previous) = previous {
+            self.unwatch_repository(&previous.repo);
+        }
         self.watch(&repo.root, true);
         if !common_open && !repo.common.starts_with(&repo.root) {
             self.watch(&repo.common, true);
@@ -309,29 +188,28 @@ impl AppState {
 
     pub fn opened_worktrees(&self, label: &str) -> Result<Vec<PathBuf>> {
         let windows = self.windows.lock().unwrap();
-        let current = windows.get(label).ok_or("リポジトリを開いてください")?;
+        let current = &windows.get(label).ok_or("リポジトリを開いてください")?.repo;
         Ok(windows
             .values()
-            .filter(|repo| repo.common == current.common)
-            .map(|repo| repo.root.clone())
+            .filter(|worktree| worktree.repo.common == current.common)
+            .map(|worktree| worktree.repo.root.clone())
             .collect())
     }
 
     pub fn remove(&self, label: &str) {
         let repo = self.windows.lock().unwrap().remove(label);
         if let Some(repo) = repo {
-            self.unwatch_repository(&repo);
+            self.unwatch_repository(&repo.repo);
         }
     }
 
     fn unwatch_repository(&self, repo: &Repository) {
         let windows = self.windows.lock().unwrap();
-        if !windows.values().any(|open| open.root == repo.root) {
+        if !windows.values().any(|open| open.repo.root == repo.root) {
             self.watch(&repo.root, false);
         }
-        if !windows.values().any(|open| open.common == repo.common) {
+        if !windows.values().any(|open| open.repo.common == repo.common) {
             self.watch(&repo.common, false);
-            self.shared.lock().unwrap().remove(&repo.common);
         } else if repo.common.starts_with(&repo.root) {
             self.watch(&repo.common, true);
         }
@@ -343,7 +221,7 @@ impl AppState {
             .lock()
             .unwrap()
             .iter()
-            .find_map(|(label, repo)| (repo.root == path).then(|| label.clone()));
+            .find_map(|(label, worktree)| (worktree.repo.root == path).then(|| label.clone()));
         if let Some(window) = label.and_then(|label| app.get_webview_window(&label)) {
             let _ = window.close();
         }
@@ -351,12 +229,12 @@ impl AppState {
 
     pub fn updated(&self, app: &AppHandle, common: &Path, history: bool) {
         if history {
-            if let Some(shared) = self.shared.lock().unwrap().get(common) {
+            if let Some(shared) = self.shared.get(common) {
                 shared.invalidate();
             }
         }
-        for (label, repo) in self.windows.lock().unwrap().iter() {
-            if repo.common == common {
+        for (label, worktree) in self.windows.lock().unwrap().iter() {
+            if worktree.repo.common == common {
                 let _ = app.emit_to(label, "repo-updated", history);
             }
         }
@@ -374,7 +252,8 @@ impl AppState {
             let repos = state.windows.lock().unwrap().clone();
             let mut shared_updates = HashMap::new();
             for path in event.paths {
-                for (label, repo) in &repos {
+                for (label, worktree) in &repos {
+                    let repo = &worktree.repo;
                     if let Ok(relative) = path.strip_prefix(&repo.common) {
                         let head = relative.starts_with("refs")
                             || relative == Path::new("packed-refs")

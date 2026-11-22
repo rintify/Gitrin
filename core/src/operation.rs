@@ -4,11 +4,8 @@ use crate::{
     Repository,
 };
 use std::{
-    collections::{BTreeSet, HashSet},
-    fs,
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
-    io::ErrorKind,
-    path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -165,7 +162,12 @@ impl Repository {
         } else {
             None
         };
-        let result = self.perform_with_progress(action, cancel, progress);
+        let result = match (&action, saved.as_deref()) {
+            (Action::RevertThrough { oid, expected }, Some(saved_head)) => self
+                .revert_range_after_save(oid, expected, saved_head)
+                .map(|()| ActionResult::default()),
+            _ => self.apply_action(action, cancel, progress),
+        };
         match result {
             Ok(result) => {
                 if finishing && self.operation().is_none() {
@@ -397,7 +399,7 @@ impl Repository {
 
     fn prepare_operation(
         &self,
-        mut action: Action,
+        action: Action,
         title: &str,
         changes: Vec<FileChange>,
         version: &str,
@@ -459,11 +461,7 @@ impl Repository {
                 self.find_stash(oid)?;
             }
             Action::RevertThrough { oid, expected } => {
-                self.checked_tip(Some(expected))?;
-                action = Action::Revert {
-                    oid: self.range_revert_commit(oid, &expected.head)?,
-                    parent: None,
-                };
+                self.check_revert_range(oid, expected)?;
             }
             Action::Move { selection, .. } => {
                 self.resolve(selection)?;
@@ -532,115 +530,5 @@ impl Repository {
             }));
         }
         Ok(Preparation::Ready { action, saved })
-    }
-
-    // Revert the aggregate change as one Git sequencer operation. Its parent and
-    // tree are fixed before autosave, so the saved work participates in a three-way merge.
-    fn range_revert_commit(&self, oid: &str, head: &str) -> Result<String> {
-        let target = self.commit(oid)?;
-        if head == target.oid
-            || !self
-                .git
-                .text(&["rev-list", "--first-parent", head, "--"])?
-                .lines()
-                .any(|s| s == target.oid)
-        {
-            return Err("第一親の履歴上の範囲を選び直してください".into());
-        }
-        let tree = format!("{head}^{{tree}}");
-        let mut args = vec!["commit-tree", &tree];
-        if let Some(parent) = target.parents.first() {
-            self.check_revert_destinations(head, parent)?;
-            args.extend(["-p", parent]);
-        }
-        let title = format!("{} から {} までの変更", target.title, &head[..8]);
-        args.extend(["-m", &title]);
-        self.git.text(&args)
-    }
-
-    // Three-way revert may overwrite an ignored file when it restores a tracked
-    // path. Look only at paths this range restores and their file/dir collisions.
-    fn check_revert_destinations(&self, head: &str, parent: &str) -> Result<()> {
-        let restored = self.git.read(&[
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "--diff-filter=AMT",
-            "-z",
-            head,
-            parent,
-            "--",
-        ])?;
-        let restored = std::str::from_utf8(&restored)
-            .map_err(|_| "復元先に UTF-8 で表せないファイル名があります".to_owned())?;
-        let mut existing = BTreeSet::new();
-        for name in restored.split_terminator('\0') {
-            let path = Path::new(name);
-            for ancestor in path.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
-                match fs::symlink_metadata(self.root.join(ancestor)) {
-                    Ok(meta) => {
-                        if ancestor == path || !meta.is_dir() {
-                            existing.insert(pathname(ancestor)?);
-                        }
-                        break;
-                    }
-                    Err(err)
-                        if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                    }
-                    Err(err) => return Err(err.to_string()),
-                }
-            }
-        }
-        // Keep the argument list small on Windows. An existing directory
-        // destination is recursively checked for ignored working files.
-        if existing.is_empty() {
-            return Ok(());
-        }
-        let ignore_case = self.git.text(&[
-            "config",
-            "--type=bool",
-            "--default=false",
-            "--get",
-            "core.ignorecase",
-        ])? == "true";
-        let magic = if ignore_case {
-            ":(icase,literal)"
-        } else {
-            ":(literal)"
-        };
-        let pathspecs: Vec<_> = existing
-            .into_iter()
-            .map(|p| format!("{magic}{p}"))
-            .collect();
-        let paths: Vec<_> = pathspecs.iter().map(String::as_str).collect();
-        let mut pending = paths.as_slice();
-        while !pending.is_empty() {
-            let mut bytes = 0;
-            let count = pending
-                .iter()
-                .take_while(|path| {
-                    bytes += path.len() + 3;
-                    bytes < 16_000
-                })
-                .count()
-                .max(1);
-            let (chunk, remaining) = pending.split_at(count);
-            pending = remaining;
-            let mut args = vec![
-                "--no-literal-pathspecs",
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "-z",
-                "--",
-            ];
-            args.extend_from_slice(chunk);
-            let ignored = self.git.read(&args)?;
-            if let Some(path) = ignored.split(|&b| b == 0).find(|p| !p.is_empty()) {
-                return Err(format!("範囲 Revert の復元先に無視対象のファイルがあります\n先に移動してください\n{}", String::from_utf8_lossy(path)));
-            }
-        }
-        Ok(())
     }
 }

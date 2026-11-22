@@ -244,10 +244,9 @@
   }
 
   function toggleMenu(event: MouseEvent | KeyboardEvent, index: number) {
-    event.preventDefault()
-    if (menu?.anchor === event.currentTarget) { contextMenu.close(true); return }
-    if (index < lower || index > upper) choose(index)
-    contextMenu.open(event, items[index])
+    contextMenu.toggle(event, items[index], {
+      beforeOpen: () => { if (index < lower || index > upper) choose(index) },
+    })
   }
 
   async function rowKeys(event: KeyboardEvent, index: number) {

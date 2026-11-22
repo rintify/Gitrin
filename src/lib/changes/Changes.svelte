@@ -360,12 +360,7 @@
     return items
   }
   function toggleTreeMenu(event: MouseEvent | KeyboardEvent, target: MenuTarget) {
-    if (treeMenu.current?.anchor === event.currentTarget) {
-      event.preventDefault()
-      treeMenu.close(true)
-    } else {
-      treeMenu.open(event, target, false)
-    }
+    treeMenu.toggle(event, target, { atPointer: false })
   }
   function changeConflict(file: Change, action: ConflictFileAction) {
     return run({ kind: 'conflict_file', file, head: snapshot.head, action, expected_changes: snapshot.changeVersion })

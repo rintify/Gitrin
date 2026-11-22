@@ -9,6 +9,7 @@
     "build:qa": "CARGO_TARGET_DIR=\"$PWD/target\" tauri build --bundles app && codesign --force --sign - target/release/bundle/macos/Gitrin.app",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "node --test src/lib/*/*.test.ts",
+    "verify": "npm run check && npm test && npm run build && cargo test --locked --workspace",
     "tauri": "tauri"
   },
   "dependencies": {

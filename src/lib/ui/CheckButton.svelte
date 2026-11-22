@@ -15,7 +15,7 @@
     width: 16px; height: 16px; min-height: 16px; flex: 0 0 16px; padding: 0; justify-content: center;
     background: #080808; box-shadow: inset 0 0 0 1px #929292; border-radius: 2px;
   }
-  .check-button:hover:not(:disabled) { background: #353535; box-shadow: inset 0 0 0 1px #dedede; }
+  .check-button:hover:not(:disabled) { background: #353535; }
   .mark { display: flex; opacity: 0; transition: opacity var(--view-duration) ease-out; }
   .mark.shown { opacity: 1; }
   .check-button.planned { color: #989898; }

@@ -387,7 +387,6 @@
   .merge-parent:hover { background: var(--elevated); }
   .merge-parent.chosen { background: var(--selection); border-color: var(--accent); }
   .merge-parent input { appearance: auto; flex: none; width: 14px; height: 14px; margin: 0; padding: 0; background: transparent; box-shadow: none; accent-color: var(--accent); }
-  .merge-parent input:focus-visible { outline: 1px solid var(--accent-hover); outline-offset: 2px; }
   .merge-parent-text { display: grid; gap: 2px; min-width: 0; font-size: 11px; line-height: 1.2; }
   .merge-parent-text .truncate { color: var(--muted); }
   .inspect-title .merge-comparison { margin: 10px 0 6px; }

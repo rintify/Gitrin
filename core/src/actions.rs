@@ -1,4 +1,5 @@
 mod commits;
+mod commit_new_branch;
 mod conflicts;
 mod discard;
 mod index;
@@ -121,6 +122,35 @@ impl Repository {
                 } else {
                     self.commit_with_plan(&args, &message, &include, &planned_lines, false)?;
                 }
+            }
+            Action::CommitNewBranch {
+                name, head, branch, version, title, body, include, planned_lines,
+            } => {
+                self.idle()?;
+                self.check_branch_name(&name)?;
+                let (candidate, lock) = self.lock_commit_index()?;
+                if self.head() != head || self.branch() != branch
+                    || self.versioned_changes()?.1 != version
+                {
+                    return Err("コミット対象が更新されました".into());
+                }
+                candidate.apply_commit_plan(&include, &planned_lines)?;
+                out.notice = candidate.commit_new_branch(
+                    &name, head.as_deref(), branch.as_deref(),
+                    &message(&title, &body)?, &planned_lines,
+                )?;
+                self.publish_commit_index(lock)?;
+            }
+            Action::MoveAfterBranchCommit { name, head, branch } => {
+                self.idle()?;
+                if self.head() != head || self.branch() != branch {
+                    return Err("現在のブランチが変わりました".into());
+                }
+                if !self.status()?.is_empty() {
+                    return Err("未コミットの変更があるため現在のブランチにとどまりました".into());
+                }
+                let target = self.local_branch(&format!("refs/heads/{name}"))?;
+                self.switch_local(&target, &mut out)?;
             }
             Action::Undo { expected } => {
                 self.idle()?;

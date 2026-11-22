@@ -329,6 +329,10 @@
       expected_changes: snapshot.changeVersion, ...scope,
     })
   }
+  function commitNewBranchItem(): MenuItem {
+    return { label: '新規ブランチにコミット', icon: 'branch', divider: true,
+      disabled: primaryDisabled || staging || operationActive, action: () => openCommit(true) }
+  }
   function bulkActions(directory?: string): MenuItem[] {
     const locked = busy || staging
     const changes = directory ? snapshot.changes.filter(file => changeInDirectory(file, directory, false)) : snapshot.changes
@@ -348,6 +352,7 @@
         { label: 'すべて Unstage', icon: 'minus', tone: 'remove', disabled: locked || !toUnstage.length, action: () => stageAll(toUnstage, true, directory) },
       )
     }
+    if (!directory) items.push(commitNewBranchItem())
     if (directory) items.push({
       label: '変更を破棄', icon: 'trash', tone: 'remove', divider: true,
       disabled: locked || !changes.length,
@@ -387,6 +392,7 @@
         { label: 'ファイル全体を Unstage', icon: 'minus', tone: 'remove', disabled: locked || file.staged === '.', action: () => stage(file, true) },
       )
     }
+    items.push(commitNewBranchItem())
     if (resolvedConflicts.has(file.path)) items.push({
       label: '競合を未解決に戻す', icon: 'undo', tone: 'change', divider: true, disabled: locked, action: () => reopenConflict(file),
     })
@@ -441,22 +447,23 @@
     else openCommit()
   }
 
-  function openCommit() {
-    const { root, head, branch } = snapshot
+  function openCommit(newBranch = false) {
+    const { root, head, branch, changeVersion } = snapshot
     const include = [...plannedPaths]
     const planned_lines = partialPlans
     const remaining = filesUnstaged.filter(file => !plannedPaths.has(file.path))
     const plannedCount = include.length + planned_lines.length
     const summary = 'ステージ済み ' + filesStaged.length + ' 件' + (plannedCount ? ' · ステージ予定 ' + plannedCount + ' 件' : '')
     commitDialog.set({
-      title: 'コミットを作成',
+      title: newBranch ? '新規ブランチにコミット' : 'コミットを作成',
+      newBranch,
       subtitle: summary + (snapshot.branch ? ' · ' + api.shortRef(snapshot.branch) : ''),
       label: 'Commit',
       executeWithShortcut: true,
       tone: 'add',
       initial: { ...draft },
       cancel: message => { draft = message },
-      submit: async message => {
+      submit: async (message, name) => {
         if (snapshot.root !== root || snapshot.head !== head || snapshot.branch !== branch || operationActive) {
           report('コミット先が変わりました\nChanges で対象を確認し直してください')
           return false
@@ -471,7 +478,10 @@
           report('ステージ予定が更新されました\nChanges で対象を確認してからコミットしてください')
           return false
         }
-        const saved = await run({ kind: 'commit', ...message, amend: false, include, planned_lines })
+        const selection = { ...message, include, planned_lines }
+        const saved = await run(newBranch
+          ? { kind: 'commit_new_branch', ...selection, name: name ?? '', head, branch, version: changeVersion }
+          : { kind: 'commit', ...selection, amend: false })
         if (saved) {
           draft = { title: '', body: '' }
           for (const file of remaining) {

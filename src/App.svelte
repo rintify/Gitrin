@@ -287,6 +287,7 @@
         if (opened || resetWorkspace) {
           resetWorkspace = false
           guidance = null
+          branchCommitResult = null
           historySearch = { kind: 'text', query: '' }
           draft = { title: '', body: '' }
           commitDialog.set(null)
@@ -371,6 +372,15 @@
     }
   }
 
+  let branchCommitResult = $state<{ name: string; root: string; head: string | null; branch: string | null; notice: string | null } | null>(null)
+
+  async function moveAfterBranchCommit() {
+    const result = branchCommitResult
+    if (!result || busy || staging || snapshot?.root !== result.root || snapshot.changes.length) return
+    branchCommitResult = null
+    await run({ kind: 'move_after_branch_commit', name: result.name, head: result.head, branch: result.branch })
+  }
+
   async function run(action: Action) {
     if (busy || staging) return false
     const root = snapshot?.root
@@ -380,6 +390,8 @@
       stage_files: action.kind === 'stage_files' && action.staged ? 'Unstage' : 'Stage',
       reset_tracking: '追跡対象をリセット',
       commit: action.kind === 'commit' && action.amend ? 'Amend' : 'Commit',
+      commit_new_branch: '新規ブランチにコミット',
+      move_after_branch_commit: '新規ブランチへ移動',
       reword: 'コミットメッセージの変更',
       delete_branch: 'ブランチを削除',
       revert_through: 'ここまで Revert',
@@ -459,7 +471,10 @@
         log(guidance.reason + '\n' + guidance.paths.join('\n'))
       }
       if (result.notice) log(result.notice)
-      createdCommit = action.kind === 'commit' && !action.amend
+      if (action.kind === 'commit_new_branch' && root) {
+        branchCommitResult = { name: action.name, root, head: action.head, branch: action.branch, notice: result.notice }
+      }
+      createdCommit = (action.kind === 'commit' && !action.amend) || action.kind === 'move_after_branch_commit'
       log(label + ' が完了')
       return true
     } catch (failure) {
@@ -816,6 +831,24 @@
   </Modal>
 {/if}
 
+{#if branchCommitResult && !$commitDialog && snapshot?.root === branchCommitResult.root}
+  {@const result = branchCommitResult}
+  {@const notice = result.notice ?? (snapshot.changes.length
+    ? `「${result.name}」にコミットしました\n残りの変更は現在の Changes で編集できます` : null)}
+  <Modal title="新規ブランチにコミット" icon="branch" onclose={() => branchCommitResult = null}>
+    <div class="dialog-content">
+      <p class="dialog-message">{notice ?? `「${result.name}」にコミットしました\n新しいブランチに移動しますか？`}</p>
+      <div class="dialog-buttons">
+        {#if notice}
+          <button class="primary" onclick={() => branchCommitResult = null}>閉じる</button>
+        {:else}
+          <button class="quiet" onclick={() => branchCommitResult = null}>とどまる</button>
+          <button class="primary" onclick={moveAfterBranchCommit}>移動する</button>
+        {/if}
+      </div>
+    </div>
+  </Modal>
+{/if}
 <Dialogs />
 
 <style>

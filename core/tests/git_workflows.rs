@@ -2544,3 +2544,99 @@ fn rejected_detached_save_leaves_head_index_and_branches_untouched() {
     assert_eq!(f.repo.git.text(&["show", ":a"]).unwrap(), "staged");
     assert_eq!(fs::read_to_string(f.repo.root.join("a")).unwrap(), "uncommitted\n");
 }
+
+fn commit_new_branch(f: &Fixture, name: &str, include: &[&str]) -> gitrin_core::git::Result<gitrin_core::model::ActionResult> {
+    act(&f.repo, Action::CommitNewBranch {
+        name: name.into(),
+        head: f.repo.head(),
+        branch: f.repo.branch(),
+        version: f.repo.versioned_changes()?.1,
+        title: "selected edits".into(),
+        body: String::new(),
+        include: include.iter().map(|s| s.to_string()).collect(),
+        planned_lines: vec![],
+    })
+}
+
+#[test]
+fn new_branch_commit_stays_on_original_head_until_move_is_requested() {
+    let f = Fixture::new();
+    f.file("a", "base\n");
+    let base = f.commit("base");
+    f.file("a", "selected\n");
+    f.file("b", "remaining\n");
+    assert!(commit_new_branch(&f, "first", &["a"]).unwrap().notice.is_some());
+    assert_eq!(f.repo.head().unwrap(), base);
+    assert_eq!(f.repo.git.text(&["show", "first:a"]).unwrap(), "selected");
+    assert_eq!(f.repo.git.text(&["status", "--short"]).unwrap(), "?? b");
+    assert!(commit_new_branch(&f, "second", &["b"]).unwrap().notice.is_none());
+    assert_eq!(f.repo.head().as_deref(), Some(base.as_str()));
+    assert_eq!(f.repo.branch().as_deref(), Some("refs/heads/main"));
+    assert!(f.repo.status().unwrap().is_empty());
+    let move_action = Action::MoveAfterBranchCommit {
+        name: "second".into(), head: f.repo.head(), branch: f.repo.branch(),
+    };
+    f.file("late", "new edit\n");
+    assert!(act(&f.repo, move_action.clone()).is_err());
+    assert_eq!(f.repo.head().as_deref(), Some(base.as_str()));
+    assert_eq!(fs::read_to_string(f.repo.root.join("late")).unwrap(), "new edit\n");
+    fs::remove_file(f.repo.root.join("late")).unwrap();
+    act(&f.repo, move_action).unwrap();
+    assert_eq!(f.repo.branch().as_deref(), Some("refs/heads/second"));
+    assert_eq!(f.repo.git.text(&["rev-parse", "HEAD^"]).unwrap(), base);
+    assert!(f.repo.status().unwrap().is_empty());
+}
+
+#[test]
+fn new_branch_commit_preserves_unstaged_lines_on_detached_head() {
+    let f = Fixture::new();
+    let base = "one\n2\n3\n4\n5\n6\n7\n8\nnine\n";
+    f.file("file", base);
+    let head = f.commit("base");
+    f.repo.git.write(&["switch", "--detach"]).unwrap();
+    let staged = base.replace("one", "ONE");
+    f.file("file", &staged);
+    f.repo.git.write(&["add", "file"]).unwrap();
+    f.file("file", &staged.replace("nine", "NINE"));
+    assert!(commit_new_branch(&f, "partial", &[]).unwrap().notice.is_some());
+    assert_eq!(f.repo.branch(), None);
+    assert_eq!(f.repo.head().unwrap(), head);
+    assert_eq!(f.repo.git.text(&["show", "partial:file"]).unwrap(), staged.trim_end());
+    assert_eq!(fs::read_to_string(f.repo.root.join("file")).unwrap(), base.replace("nine", "NINE"));
+    assert!(f.repo.git.read(&["diff", "--cached", "--quiet"]).is_ok());
+}
+
+#[test]
+fn new_branch_commit_splits_adjacent_planned_lines_in_a_new_file() {
+    let f = Fixture::new();
+    f.file("notes", "selected\nremaining\n");
+    let patch = f.repo.diff(&DiffSource::Working { staged: false }, "notes", None).unwrap();
+    let line = patch.lines().position(|l| l == "+selected").unwrap();
+    let action = Action::CommitNewBranch {
+        name: "draft".into(), head: None, branch: f.repo.branch(),
+        version: f.repo.versioned_changes().unwrap().1,
+        title: "one line".into(), body: String::new(), include: vec![],
+        planned_lines: vec![gitrin_core::model::PlannedLines { path: "notes".into(), patch, lines: vec![line] }],
+    };
+    assert!(act(&f.repo, action).unwrap().notice.is_some());
+    assert!(f.repo.head().is_none());
+    assert_eq!(f.repo.git.text(&["show", "draft:notes"]).unwrap(), "selected");
+    assert_eq!(fs::read_to_string(f.repo.root.join("notes")).unwrap(), "remaining\n");
+    assert_eq!(f.repo.git.text(&["status", "--short"]).unwrap(), "?? notes");
+}
+
+#[test]
+fn new_branch_commit_preserves_index_and_worktree_when_remaining_edits_conflict() {
+    let f = Fixture::new();
+    f.file("file", "original\n");
+    let head = f.commit("base");
+    f.file("file", "selected\n");
+    f.repo.git.write(&["add", "file"]).unwrap();
+    f.file("file", "dependent edit\n");
+    assert!(commit_new_branch(&f, "draft", &[]).is_err());
+    assert_eq!(f.repo.head().unwrap(), head);
+    assert_eq!(f.repo.branch().as_deref(), Some("refs/heads/main"));
+    assert!(f.repo.git.read(&["show-ref", "--verify", "refs/heads/draft"]).is_err());
+    assert_eq!(f.repo.git.text(&["show", ":file"]).unwrap(), "selected");
+    assert_eq!(fs::read_to_string(f.repo.root.join("file")).unwrap(), "dependent edit\n");
+}

@@ -18,7 +18,8 @@ export interface CommitDialogRequest {
   tone: 'add' | 'change'
   initial: Draft
   cancel?: (draft: Draft) => void
-  submit: (draft: Draft) => Promise<boolean>
+  newBranch?: boolean
+  submit: (draft: Draft, branchName?: string) => Promise<boolean>
 }
 
 export const commitDialog = writable<CommitDialogRequest | null>(null)

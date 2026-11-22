@@ -196,6 +196,21 @@ pub enum Action {
         #[serde(default)]
         expected: Option<HistoryTarget>,
     },
+    CommitNewBranch {
+        name: String,
+        head: Option<String>,
+        branch: Option<String>,
+        version: String,
+        title: String,
+        body: String,
+        include: Vec<String>,
+        planned_lines: Vec<PlannedLines>,
+    },
+    MoveAfterBranchCommit {
+        name: String,
+        head: Option<String>,
+        branch: Option<String>,
+    },
     Undo {
         #[serde(default)]
         expected: Option<HistoryTarget>,

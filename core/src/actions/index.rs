@@ -90,6 +90,40 @@ impl Repository {
         partial: &[PlannedLines],
         require_all: bool,
     ) -> Result<Vec<String>> {
+        let (candidate, lock) = self.lock_commit_index()?;
+        candidate.idle()?;
+        candidate.apply_commit_plan(whole, partial)?;
+        if require_all {
+            let remaining: Vec<_> = candidate
+                .status()?
+                .into_iter()
+                .filter(|file| file.unstaged != '.' || file.conflict)
+                .map(|file| file.path)
+                .collect();
+            if !remaining.is_empty() {
+                return Ok(remaining);
+            }
+        }
+        candidate.git.input(args, message.as_bytes())?;
+        self.publish_commit_index(lock)?;
+        Ok(Vec::new())
+    }
+
+    pub(super) fn publish_commit_index(&self, lock: tempfile::TempPath) -> Result<()> {
+        lock.persist(self.git_dir.join("index")).map_err(|failure| {
+            let error = failure.error;
+            let recovery = failure
+                .path
+                .keep()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            format!(
+                "コミットを作成しましたが、インデックスの反映に失敗しました\n{error}\n{recovery}"
+            )
+        })
+    }
+
+    pub(super) fn lock_commit_index(&self) -> Result<(Repository, tempfile::TempPath)> {
         // Git also uses index.lock as the candidate index during a partial commit.
         // Publish it only after hooks and the commit itself succeed.
         let index = self.git_dir.join("index");
@@ -112,43 +146,22 @@ impl Repository {
             }
             Err(err) => return Err(io_error(err)),
         }
-        candidate.idle()?;
+        Ok((candidate, lock))
+    }
+
+    pub(super) fn apply_commit_plan(&self, whole: &[String], partial: &[PlannedLines]) -> Result<()> {
         let mut paths: BTreeSet<_> = whole.iter().collect();
         for plan in partial {
             if !paths.insert(&plan.path) || plan.lines.is_empty() {
                 return Err("行のステージ予定が不正です".into());
             }
-            candidate
-                .stage(&plan.path, false, Some(&plan.patch), &plan.lines)
+            self.stage(&plan.path, false, Some(&plan.patch), &plan.lines)
                 .map_err(|error| format!("{}\n{error}", plan.path))?;
         }
         if !whole.is_empty() {
-            candidate.update_index(whole, false, true, None)?;
+            self.update_index(whole, false, true, None)?;
         }
-        if require_all {
-            let remaining: Vec<_> = candidate
-                .status()?
-                .into_iter()
-                .filter(|file| file.unstaged != '.' || file.conflict)
-                .map(|file| file.path)
-                .collect();
-            if !remaining.is_empty() {
-                return Ok(remaining);
-            }
-        }
-        candidate.git.input(args, message.as_bytes())?;
-        lock.persist(&index).map_err(|failure| {
-            let error = failure.error;
-            let recovery = failure
-                .path
-                .keep()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default();
-            format!(
-                "コミットを作成しましたが、インデックスの反映に失敗しました\n{error}\n{recovery}"
-            )
-        })?;
-        Ok(Vec::new())
+        Ok(())
     }
 
     pub(super) fn reset_tracking(&self, root: &str, directory: Option<&str>) -> Result<()> {

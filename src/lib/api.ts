@@ -97,6 +97,8 @@ type OperationOutcome = { kind: 'completed' | 'conflicts' | 'name_branch' | 'dis
 
 export type Action =
   | ({ kind: 'commit'; amend: boolean; include: string[]; planned_lines?: { path: string; patch: string; lines: number[] }[]; expected?: HistoryTarget } & Draft)
+  | ({ kind: 'commit_new_branch'; name: string; head: string | null; branch: string | null; version: string; include: string[]; planned_lines: { path: string; patch: string; lines: number[] }[] } & Draft)
+  | { kind: 'move_after_branch_commit'; name: string; head: string | null; branch: string | null }
   | { kind: 'undo'; expected: HistoryTarget }
   | ({ kind: 'reword'; oid: string; expected: HistoryTarget } & Draft)
   | { kind: 'fetch' | 'abort' }

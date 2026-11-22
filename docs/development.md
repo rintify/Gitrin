@@ -2,7 +2,7 @@
 
 ## セットアップ
 
-以降のコマンドは `Gitrin/` で実行する。このディレクトリに npm プロジェクトと Cargo ワークスペースがある。
+以降のコマンドはリポジトリのルートで実行する。ここに npm プロジェクトと Cargo ワークスペースがある。
 
 - Git 2.37 以上、Node.js 22.18 以上、Rust 1.91 以上を用意する。複数の Rust がインストールされている場合は、`rustc --version` でシェルが使うバージョンを確認する。
 - デスクトップアプリのビルドには OS ごとのツールが必要。[Tauri の環境構築](https://v2.tauri.app/start/prerequisites/)
@@ -15,6 +15,8 @@ npm run tauri dev
 ```
 
 `npm run verify` は Svelte の型チェック、TypeScript のユニットテスト、フロントエンドのビルド、Cargo ワークスペース全体のテストを順に実行する。Tauri のテストはフロントエンドの生成物を参照するので、先に `dist/` を作る。
+
+GitHub Actions でも `main` への push とプルリクエストで `npm run verify` を macOS 上で実行する。
 
 ## コードの入口
 

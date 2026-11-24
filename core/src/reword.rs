@@ -4,7 +4,19 @@ use crate::{
 };
 use std::collections::HashMap;
 
-pub fn rewrite(git: &Git, tip: &HistoryTarget, target: &str, message: &[u8]) -> Result<bool> {
+#[derive(Default)]
+pub(crate) struct Rewrite {
+    pub removed_signature: bool,
+    pub oids: HashMap<String, String>,
+}
+
+pub(crate) fn rewrite(
+    git: &Git,
+    tip: &HistoryTarget,
+    target: &str,
+    message: &[u8],
+    preserve_signatures: bool,
+) -> Result<Rewrite> {
     let range = format!("{target}..{}", tip.head);
     let descendants = git.text(&[
         "--no-replace-objects",
@@ -35,7 +47,7 @@ pub fn rewrite(git: &Git, tip: &HistoryTarget, target: &str, message: &[u8]) -> 
         let editing = oid == target;
         let original = &raw[end + 2..];
         if editing && message == original {
-            return Ok(false);
+            return Ok(Rewrite::default());
         }
         let body = if editing { message } else { original };
         let mut headers = Vec::new();
@@ -44,6 +56,9 @@ pub fn rewrite(git: &Git, tip: &HistoryTarget, target: &str, message: &[u8]) -> 
             if !header.starts_with(b" ") {
                 let signature =
                     header.starts_with(b"gpgsig ") || header.starts_with(b"gpgsig-sha256 ");
+                if signature && !sign && preserve_signatures {
+                    return Err("署名付きのコミットを自動更新できません".into());
+                }
                 let replaced_tag_parent = header
                     .strip_prefix(b"mergetag object ")
                     .is_some_and(|parent| rewritten.contains_key(decode(parent).as_str()));
@@ -86,7 +101,13 @@ pub fn rewrite(git: &Git, tip: &HistoryTarget, target: &str, message: &[u8]) -> 
         head,
         &tip.head,
     ])?;
-    Ok(removed_signature)
+    Ok(Rewrite {
+        removed_signature,
+        oids: rewritten
+            .into_iter()
+            .map(|(old, new)| (old.to_owned(), new))
+            .collect(),
+    })
 }
 
 fn signed_commit(git: &Git, headers: &[u8], body: &[u8]) -> Result<Vec<u8>> {

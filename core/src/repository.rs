@@ -10,6 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod commit_message;
+pub use commit_message::CommitMessageInput;
+
 pub const LOG_FORMAT: &str = "--format=%H%x00%P%x00%an <%ae>%x00%aI%x00%s%x00%b";
 const DIFF_FLAGS: &[&str] = &[
     "--no-ext-diff",

@@ -55,6 +55,26 @@ impl Git {
             .into())
     }
 
+    pub(crate) fn read_prefix(
+        &self,
+        args: &[&str],
+        limit: usize,
+        cancel: &AtomicBool,
+    ) -> Result<(Vec<u8>, bool)> {
+        self.collect(
+            args,
+            Execution { input: None, env: &[], read_only: true, accepted: &[0], cancel: Some(cancel), progress: None },
+            move |stdout| {
+                let mut bytes = Vec::new();
+                stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+                let truncated = bytes.len() > limit;
+                bytes.truncate(limit);
+                Ok(((bytes, truncated), false, truncated))
+            },
+            |_, status, stderr| Err(failure_message(status, stderr, &[])),
+        )
+    }
+
     pub fn write(&self, args: &[&str]) -> Result<Vec<u8>> {
         self.run(args, None, false, &[0])
     }
@@ -420,7 +440,7 @@ fn read_bounded(mut reader: impl Read, limit: u64) -> std::io::Result<(Vec<u8>, 
     Ok((bytes, truncated))
 }
 
-fn stop_child(child: &mut std::process::Child) {
+pub fn stop_child(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
         let _ = Command::new("/bin/kill")

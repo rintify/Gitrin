@@ -15,7 +15,7 @@ impl Repository {
         branch: Option<&str>,
         message: &str,
         plans: &[PlannedLines],
-    ) -> Result<Option<String>> {
+    ) -> Result<(String, Option<String>)> {
         let reference = format!("refs/heads/{name}");
         if Some(reference.as_str()) == branch
             || self.git.read(&["show-ref", "--verify", &reference]).is_ok()
@@ -145,9 +145,9 @@ impl Repository {
             return Err("コミット先が変わりました".into());
         }
         self.git.write(&["branch", "--no-track", name, &oid])?;
-        if let Err(error) = self
-            .git
-            .write(&["read-tree", "--recurse-submodules", "-m", "-u", &from, &to])
+        if let Err(error) =
+            self.git
+                .write(&["read-tree", "--recurse-submodules", "-m", "-u", &from, &to])
         {
             self.git.write(&["update-ref", "-d", &reference, &oid])?;
             return Err(error);
@@ -159,11 +159,14 @@ impl Repository {
             let current = branch
                 .and_then(|r| r.strip_prefix("refs/heads/"))
                 .unwrap_or("detached HEAD");
-            Ok(Some(format!(
+            Ok((
+                oid,
+                Some(format!(
                 "「{name}」にコミットしました\n残りの変更は {current} の Changes で編集できます"
-            )))
+            )),
+            ))
         } else {
-            Ok(None)
+            Ok((oid, None))
         }
     }
 }

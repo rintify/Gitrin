@@ -1,6 +1,7 @@
 <script lang="ts">
   let { name, size = 16 }: { name: string; size?: number } = $props()
   const paths: Record<string, string> = {
+    ai: 'M11 2c0 6-3 9-9 9 6 0 9 3 9 9 0-6 3-9 9-9-6 0-9-3-9-9Zm8 12v6m-3-3h6',
     logo: 'M5 3h14l3 9-10 9L2 12z M12 6v5m0 0-4 4m4-4 4 4',
     folder: 'M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11H3z',
     repository: 'M6 3h14v18H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm-2 16a2 2 0 0 1 2-2h14M8 7h8m-8 4h5',

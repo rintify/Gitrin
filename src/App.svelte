@@ -8,6 +8,7 @@
   import { confirmDiscard } from './lib/changes/confirmDiscard'
   import { editedResolutionPaths, isEmptyPick } from './lib/changes/conflictState'
   import Timeline from './lib/history/Timeline.svelte'
+  import { jobs, type Job } from './lib/ai/api'
   import Graph from './lib/graph/Graph.svelte'
   import WorktreeMenu from './lib/worktrees/WorktreeMenu.svelte'
   import SelectMenu from './lib/ui/SelectMenu.svelte'
@@ -28,6 +29,13 @@
   type Page = typeof pages[number]
   type WorkspaceMode = 'open' | 'init' | 'clone'
   let snapshot = $state.raw<Snapshot | null>(null)
+  let aiJobs = $state.raw<Job[]>([])
+  let aiVersion = 0
+  const aiOids = $derived.by(() => {
+    if (!snapshot) return new Set<string>()
+    const roots = new Set([snapshot.root, ...snapshot.worktrees.map(tree => tree.path)])
+    return new Set(aiJobs.filter(job => roots.has(job.root)).map(job => job.oid))
+  })
   let recent = $state.raw<string[]>([])
   let page = $state<Page>('Changes')
   let shownPage = $state<Page>('Changes')
@@ -172,12 +180,17 @@
   onMount(() => {
     let destroyed = false
     const callbacks: (() => void)[] = []
-    const subscribe = <T,>(name: string, callback: (payload: T) => void) => {
+    const subscribe = <T,>(name: string, callback: (payload: T) => void, ready?: () => void) => {
       listen<T>(name, event => callback(event.payload)).then(stop => {
         if (destroyed) stop()
-        else callbacks.push(stop)
+        else { callbacks.push(stop); ready?.() }
       }).catch(report)
     }
+    const updateAiJobs = () => {
+      const version = ++aiVersion
+      void jobs().then(result => { if (!destroyed && version === aiVersion) aiJobs = result }).catch(() => {})
+    }
+    subscribe('ai-changed', updateAiJobs, updateAiJobs)
     subscribe('repo-opened', () => {
       resetWorkspace = true
       void refresh()
@@ -692,7 +705,7 @@
       <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}><Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} /></div>
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
-        <Timeline {historyStartRequest} visible={page === 'History'} search={historySearch} githubLogin={github?.account?.login ?? null} onsearch={openSearch}
+        <Timeline {historyStartRequest} {aiOids} visible={page === 'History'} search={historySearch} githubLogin={github?.account?.login ?? null} onsearch={openSearch}
           onsearchpath={query => setHistorySearch({ kind: 'path', query })}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
         {#if githubPublish}

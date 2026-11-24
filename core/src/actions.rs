@@ -7,7 +7,8 @@ mod revert_range;
 mod sync;
 mod worktree_files;
 
-use self::commits::message;
+use self::commits::{creation_message, message};
+pub(crate) use self::commits::TEMPORARY_TITLE;
 use crate::{
     conflict,
     git::{decode, pathname, Git, ProgressReporter, Result},
@@ -112,7 +113,12 @@ impl Repository {
                 if amend {
                     self.check_rewrite(&[self.checked_tip(expected.as_ref())?])?;
                 }
-                let message = message(&title, &body)?;
+                let (message, pending) = if amend {
+                    (message(&title, &body)?, false)
+                } else {
+                    creation_message(&title, &body)?
+                };
+                let before = pending.then(|| (self.branch(), self.head()));
                 let mut args = vec!["commit", "--cleanup=verbatim", "-F", "-"];
                 if amend {
                     args.push("--amend");
@@ -121,6 +127,12 @@ impl Repository {
                     self.git.input(&args, message.as_bytes())?;
                 } else {
                     self.commit_with_plan(&args, &message, &include, &planned_lines, false)?;
+                }
+                if let Some((Some(branch), parent)) = before {
+                    if self.branch().as_ref() == Some(&branch) {
+                        out.pending_message = self.head()
+                            .and_then(|head| self.pending_message(branch, head, parent.as_deref(), &message));
+                    }
                 }
             }
             Action::CommitNewBranch {
@@ -135,11 +147,16 @@ impl Repository {
                     return Err("コミット対象が更新されました".into());
                 }
                 candidate.apply_commit_plan(&include, &planned_lines)?;
-                out.notice = candidate.commit_new_branch(
+                let (message, pending) = creation_message(&title, &body)?;
+                let (oid, notice) = candidate.commit_new_branch(
                     &name, head.as_deref(), branch.as_deref(),
-                    &message(&title, &body)?, &planned_lines,
+                    &message, &planned_lines,
                 )?;
                 self.publish_commit_index(lock)?;
+                out.notice = notice;
+                if pending {
+                    out.pending_message = self.pending_message(format!("refs/heads/{name}"), oid, head.as_deref(), &message);
+                }
             }
             Action::MoveAfterBranchCommit { name, head, branch } => {
                 self.idle()?;
@@ -194,7 +211,7 @@ impl Repository {
                 let oid = self.oid(&oid)?;
                 self.check_rewrite(std::slice::from_ref(&oid))?;
                 let message = message(&title, &body)?;
-                if crate::reword::rewrite(&self.git, &expected, &oid, message.as_bytes())? {
+                if crate::reword::rewrite(&self.git, &expected, &oid, message.as_bytes(), false)?.removed_signature {
                     out.notice = Some("書き換えたコミットから元の署名を取り除きました".into());
                 }
             }

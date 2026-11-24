@@ -1,6 +1,6 @@
 use gitrin_core::{
     git::{decode, Git},
-    model::{Action, ConflictFileAction, ConflictSide, DiffSource, HistoryTarget, OperationOutcome, Search, Selection},
+    model::{Action, ConflictFileAction, ConflictSide, DiffSource, Draft, HistoryTarget, OperationOutcome, Search, Selection},
     Repository,
 };
 use std::{fs, path::Path, sync::atomic::AtomicBool};
@@ -76,6 +76,82 @@ fn act_with_plan(
     action: Action,
 ) -> gitrin_core::git::Result<gitrin_core::model::ActionResult> {
     repo.run_operation(action, Some(auto_plan(repo)), &AtomicBool::new(false))
+}
+
+#[test]
+fn generated_message_uses_committed_patch_and_changes_only_history_messages() {
+    let f = Fixture::new();
+    f.file("source", "base\n");
+    f.file(".gitattributes", "*.dat -diff\n*.bin diff\n");
+    f.commit("Use English titles");
+    f.file("source", "base\nstaged-change\n");
+    f.file("opaque.dat", "printable but marked binary");
+    fs::create_dir(f.repo.root.join("media")).unwrap();
+    fs::write(f.repo.root.join("media/raw.bin"), b"\0binary payload").unwrap();
+    f.repo.git.write(&["add", "--", "source", "opaque.dat", "media"]).unwrap();
+    f.file("source", "base\nstaged-change\nworktree-secret\n");
+    let target = act(&f.repo, Action::Commit {
+        title: "  ".into(), body: "User context".into(), amend: false, include: vec![],
+        planned_lines: vec![], expected: None,
+    }).unwrap().pending_message.unwrap();
+    assert_eq!(f.repo.commit(&target.head).unwrap().title, "変更を保存");
+    let input = f.repo.commit_message_input(&target.head, &AtomicBool::new(false)).unwrap();
+    let input = serde_json::to_value(input).unwrap();
+    assert_eq!(input["filenames"], serde_json::json!(["raw.bin", "opaque.dat"]));
+    let text = input.to_string();
+    assert!(text.contains("+staged-change"));
+    assert!(text.contains("Use English titles"));
+    for excluded in ["private/", "media/", "binary payload", "marked binary", "worktree-secret", "User context"] {
+        assert!(!text.contains(excluded), "input contained {excluded}");
+    }
+
+    f.file("later", "second commit\n");
+    f.repo.git.write(&["add", "--", "later"]).unwrap();
+    let next = act(&f.repo, Action::Commit {
+        title: "".into(), body: "".into(), amend: false, include: vec![],
+        planned_lines: vec![], expected: None,
+    }).unwrap().pending_message.unwrap();
+    f.file("later", "staged after commit\n");
+    f.repo.git.write(&["add", "--", "later"]).unwrap();
+    let index = f.repo.git.read(&["diff", "--cached"]).unwrap();
+    let working = f.repo.git.read(&["diff"]).unwrap();
+    let rewrite = f.repo.apply_generated_message(&target.branch, &target.head, Draft {
+        title: "Update source and assets".into(), body: "Generated body".into(),
+    }).unwrap();
+    let edited = f.repo.commit(&rewrite[&target.head]).unwrap();
+    assert_eq!(edited.title, "Update source and assets");
+    assert_eq!(edited.body.trim_end(), "User context");
+    let new_tip = &rewrite[&next.head];
+    assert_eq!(f.repo.head().as_ref(), Some(new_tip));
+    assert_eq!(f.repo.commit(new_tip).unwrap().parents, [edited.oid]);
+    assert_eq!(index, f.repo.git.read(&["diff", "--cached"]).unwrap());
+    assert_eq!(working, f.repo.git.read(&["diff"]).unwrap());
+    f.repo.git.write(&["update-ref", "refs/remotes/origin/main", new_tip]).unwrap();
+    assert!(f.repo.apply_generated_message(&next.branch, new_tip, Draft {
+        title: "Must leave the published commit intact".into(), body: "".into(),
+    }).is_err());
+}
+
+#[test]
+fn generated_message_updates_new_branch_without_switching_from_initial_worktree() {
+    let f = Fixture::new();
+    f.file("initial", "selected\n");
+    f.file("remaining", "leave here\n");
+    let result = act(&f.repo, Action::CommitNewBranch {
+        name: "feature".into(), head: None, branch: f.repo.branch(),
+        version: f.repo.snapshot().unwrap().change_version,
+        title: "".into(), body: "".into(), include: vec!["initial".into()], planned_lines: vec![],
+    }).unwrap();
+    let target = result.pending_message.unwrap();
+    let input = f.repo.commit_message_input(&target.head, &AtomicBool::new(false)).unwrap();
+    assert!(!serde_json::to_string(&input).unwrap().contains("leave here"));
+    let rewrite = f.repo.apply_generated_message(&target.branch, &target.head, Draft {
+        title: "Add initial file".into(), body: "".into(),
+    }).unwrap();
+    assert_eq!(f.repo.commit(&rewrite[&target.head]).unwrap().title, "Add initial file");
+    assert_eq!(f.repo.branch().as_deref(), Some("refs/heads/main"));
+    assert_eq!(f.repo.head(), None);
+    assert_eq!(fs::read_to_string(f.repo.root.join("remaining")).unwrap(), "leave here\n");
 }
 
 #[test]

@@ -1,0 +1,102 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { getCurrentWindow } from '@tauri-apps/api/window'
+  import * as ai from './api'
+  import type { Harness, Model, Settings } from './api'
+
+  let settings = $state<Settings>()
+  let models = $state.raw<Model[]>([])
+  let selectable = $derived(models.filter(model => model.harness === settings?.harness))
+  let efforts = $derived(selectable.find(model => model.id === settings?.model)?.efforts ?? [])
+  let error = $state('')
+  let lastError = $state<string | null>(null)
+  let saving = $state(false)
+
+  async function close() {
+    try { await getCurrentWindow().close() }
+    catch (reason) { error = String(reason) }
+  }
+
+  onMount(() => {
+    void ai.preferences().then(result => {
+      models = result.models
+      settings = result.settings
+      lastError = result.last_error
+    }).catch(reason => { error = String(reason) })
+  })
+
+  function selectModel(harness: Harness, id?: string) {
+    if (!settings) return
+    const model = models.find(model => model.harness === harness && (!id || model.id === id))
+    if (!model) return
+    settings = {
+      ...settings, harness, model: model.id,
+      effort: model.efforts.includes(settings.effort) ? settings.effort : model.efforts[0],
+    }
+  }
+
+  async function save() {
+    if (!settings || saving) return
+    saving = true
+    error = ''
+    try {
+      await ai.saveSettings($state.snapshot(settings))
+      await close()
+    } catch (reason) {
+      error = String(reason)
+    } finally {
+      saving = false
+    }
+  }
+</script>
+
+<svelte:window onkeydown={event => { if (event.key === 'Escape' && !event.isComposing && !saving) void close() }} />
+<main aria-label="AI 設定">
+  <div class="settings-content">
+    {#if settings}
+      <label class="toggle"><input type="checkbox" bind:checked={settings.enabled} disabled={saving} />空欄コミットのメッセージを自動生成</label>
+      <p class="hint">選択したサービスにコミットのテキスト差分、バイナリのファイル名、直近のコミットメッセージを送信します</p>
+      <div class="choices">
+        <label>ハーネス
+          <select value={settings.harness} onchange={event => selectModel(event.currentTarget.value as Harness)} disabled={saving}>
+            {#each Object.entries(ai.harnessNames) as [id, name] (id)}
+              <option value={id}>{name}</option>
+            {/each}
+          </select>
+        </label>
+        <label>モデル
+          <select value={settings.model} onchange={event => settings && selectModel(settings.harness, event.currentTarget.value)} disabled={saving}>
+            {#each selectable as model (model.id)}
+              <option value={model.id}>{model.label}</option>
+            {/each}
+          </select>
+        </label>
+        <label>エフォート
+          <select bind:value={settings.effort} disabled={saving}>
+            {#each efforts as effort (effort)}
+              <option value={effort}>{effort}</option>
+            {/each}
+          </select>
+        </label>
+      </div>
+    {/if}
+    {#if lastError}<p class="hint diagnostic">直近のエラー<br />{lastError}</p>{/if}
+    {#if error}<p class="tone-remove diagnostic" role="alert">{error}</p>{/if}
+    <div class="dialog-buttons">
+      <button class="quiet" disabled={saving} onclick={close}>キャンセル</button>
+      <button class="primary" disabled={!settings || saving} onclick={save}>保存</button>
+    </div>
+  </div>
+</main>
+
+<style>
+  main { height: 100%; overflow: auto; }
+  .settings-content { display: flex; flex-direction: column; gap: 14px; min-height: 100%; padding: 22px; }
+  .dialog-buttons { margin-top: auto; padding-top: 8px; }
+  .toggle { display: flex; align-items: center; gap: 8px; }
+  .hint { margin: 0; font-size: .85em; color: var(--muted); }
+  .choices { display: flex; flex-wrap: wrap; gap: 10px; }
+  .choices label { display: grid; flex: 1; gap: 5px; }
+  select { padding: 6px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+  .diagnostic { white-space: pre-line; }
+</style>

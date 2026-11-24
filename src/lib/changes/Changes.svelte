@@ -457,6 +457,7 @@
     commitDialog.set({
       title: newBranch ? '新規ブランチにコミット' : 'コミットを作成',
       newBranch,
+      allowEmptyTitle: true,
       subtitle: summary + (snapshot.branch ? ' · ' + api.shortRef(snapshot.branch) : ''),
       label: 'Commit',
       executeWithShortcut: true,

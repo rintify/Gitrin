@@ -19,6 +19,7 @@ export interface CommitDialogRequest {
   initial: Draft
   cancel?: (draft: Draft) => void
   newBranch?: boolean
+  allowEmptyTitle?: boolean
   submit: (draft: Draft, branchName?: string) => Promise<boolean>
 }
 

@@ -1,10 +1,65 @@
 use crate::{
     git::{decode, Result},
-    model::HistoryTarget,
+    model::{Draft, HistoryTarget},
     Repository,
 };
 
+pub const TEMPORARY_TITLE: &str = "変更を保存";
+
 impl Repository {
+    pub(super) fn pending_message(
+        &self,
+        branch: String,
+        head: String,
+        parent: Option<&str>,
+        message: &str,
+    ) -> Option<HistoryTarget> {
+        let commit = self.commit(&head).ok()?;
+        if commit.parents.first().map(String::as_str) != parent
+            || commit.parents.len() > 1
+            || self
+                .git
+                .text(&["show", "-s", "--format=%B", &head, "--"])
+                .ok()?
+                != message.trim_end_matches('\n')
+        {
+            return None;
+        }
+        Some(HistoryTarget { branch, head })
+    }
+
+    pub fn apply_generated_message(
+        &self,
+        branch: &str,
+        oid: &str,
+        draft: Draft,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        self.idle()?;
+        let branch = self.local_branch(branch)?;
+        if let Some(tree) = self.worktrees()?.into_iter().find(|tree| {
+            tree.branch.as_deref() == Some(&branch.reference)
+                && std::path::Path::new(&tree.path) != self.root
+        }) {
+            Repository::open(std::path::Path::new(&tree.path))?.idle()?;
+        }
+        let commit = self.commit(oid)?;
+        if commit.title != TEMPORARY_TITLE {
+            return Ok(Default::default());
+        }
+        self.check_rewrite(std::slice::from_ref(&commit.oid))?;
+        let body = if commit.body.trim().is_empty() {
+            &draft.body
+        } else {
+            &commit.body
+        };
+        let message = message(&draft.title, body)?;
+        let target = HistoryTarget {
+            branch: branch.reference,
+            head: branch.oid,
+        };
+        Ok(crate::reword::rewrite(&self.git, &target, &commit.oid, message.as_bytes(), true)?.oids)
+    }
+
     pub(crate) fn checked_tip(&self, expected: Option<&HistoryTarget>) -> Result<String> {
         let head = self.require_tip()?;
         if let Some(expected) = expected {
@@ -141,4 +196,12 @@ pub(super) fn message(title: &str, body: &str) -> Result<String> {
     } else {
         format!("{title}\n\n{}\n", body.trim_end())
     })
+}
+
+pub(super) fn creation_message(title: &str, body: &str) -> Result<(String, bool)> {
+    let pending = title.trim().is_empty();
+    Ok((
+        message(if pending { TEMPORARY_TITLE } else { title }, body)?,
+        pending,
+    ))
 }

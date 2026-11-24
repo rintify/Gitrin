@@ -408,6 +408,8 @@ pub struct ActionResult {
     pub worktree: Option<String>,
     pub notice: Option<String>,
     pub push_after_pull: Option<PushAfterPull>,
+    #[serde(skip)]
+    pub pending_message: Option<HistoryTarget>,
 }
 
 #[derive(Clone, Debug, Serialize)]

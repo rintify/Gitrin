@@ -1,0 +1,6 @@
+{
+  "identifier": "ai-settings",
+  "description": "Allow AI windows to close and receive job updates",
+  "windows": ["ai-settings", "ai-status"],
+  "permissions": ["core:window:allow-close", "core:event:allow-listen", "core:event:allow-unlisten"]
+}

@@ -14,8 +14,9 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, search, historyStartRequest, githubLogin, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
+  let { visible, search, historyStartRequest, aiOids, githubLogin, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
     visible: boolean; search: Search; historyStartRequest: number; githubLogin: string | null
+    aiOids: Set<string>
     onsearch: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void
     onsearchpath: (path: string) => void; onclearsearch: () => void
     snapshot: Snapshot; draft: Draft; busy: boolean; run: (action: Action) => Promise<boolean>
@@ -362,6 +363,11 @@
                   <span class="truncate">{message}</span>
                   <small class="truncate" title={commit.date}>{commit.author.replace(/ <[^<>]*>$/, '')} · {relativeTime(commit.date)}</small>
                 </span>
+                {#if visible && aiOids.has(commit.oid)}
+                  <span class="ai-icon" role="img" aria-label="AI がメッセージを処理中" title="AI がメッセージを処理中" transition:fadeView>
+                    <Icon name="ai" size={14} />
+                  </span>
+                {/if}
                 <span class="local-icon" class:local={isLocal} title={isLocal ? 'ローカルコミット' : undefined}
                   aria-hidden={!isLocal} aria-label={isLocal ? 'ローカルコミット' : undefined}><Icon name="local" size={12} /></span>
               </button>
@@ -389,6 +395,10 @@
   .commit-list-body { flex: 1; display: flex; }
   .commit-scroll { overflow: auto; flex: 1; padding-bottom: var(--history-list-bottom-space, 0px); }
   .commit-row { display: flex; align-items: center; }
+  .ai-icon { flex: none; display: grid; place-items: center; color: var(--accent-hover); }
+  .ai-icon :global(svg) { animation: ai-pulse 1.4s ease-in-out infinite alternate; }
+  @keyframes ai-pulse { from { opacity: .45; transform: scale(.82); } to { opacity: 1; transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { .ai-icon :global(svg) { animation: none; } }
   .commit-row:hover { background: var(--surface); }
   .commit-row.active:hover { background: var(--selection-strong); }
   .commit-row.current { box-shadow: inset 2px 0 var(--accent); }

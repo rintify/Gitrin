@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod github;
 mod github_cli;
 mod history_search;
@@ -282,6 +283,7 @@ async fn operation(
         _ => None,
     };
     let origin = window.label().to_string();
+    let job_worktree = OpenWorktree { repo: repo.clone(), shared: shared.clone() };
     let result = worker(move || {
         let report = progress.as_ref().map(|channel| move |percent| {
             let _ = channel.send(percent);
@@ -291,6 +293,9 @@ async fn operation(
     }).await;
     state.updated(&app, &common, updates_history);
     if let Ok(result) = &result {
+        if let Some(target) = result.pending_message.clone() {
+            app.state::<ai::AiState>().enqueue(&app, job_worktree, target);
+        }
         if let Some(path) = removed_path {
             state.close_path(&app, &path);
         }
@@ -435,8 +440,32 @@ fn app_menu(app: &tauri::App) -> tauri::Result<()> {
         )?)?;
     }
     menu.append(&repository)?;
+    let ai_menu = Submenu::new(app, "AI", true)?;
+    for (id, label) in ai::MENU_ITEMS {
+        ai_menu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+    }
+    menu.append(&ai_menu)?;
     app.set_menu(menu)?;
     Ok(())
+}
+
+fn send_menu_event(app: &AppHandle, id: &str) {
+    if ai::open_window(app, id) {
+        return;
+    }
+    let window = app.webview_windows().into_values()
+        .find(|window| window.is_focused().unwrap_or(false));
+    if let Some(window) = window {
+        #[cfg(target_os = "macos")]
+        if id == "edit-copy"
+            && (ai::is_window(window.label()) || history_search::owner_label(window.label()).is_some())
+        {
+            let _ = window.run_on_main_thread(copy_selection);
+            return;
+        }
+        let target = history_search::owner_label(window.label()).unwrap_or(window.label());
+        let _ = app.emit_to(target, "app-menu", id);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -495,8 +524,10 @@ fn main() {
     APP_START.set(Instant::now()).ok();
     tauri::Builder::default()
         .manage(AppState::default())
+        .manage(ai::AiState::default())
         .setup(|app| {
             app_menu(app)?;
+            app.state::<ai::AiState>().load(app.handle());
             let state = app.state::<AppState>();
             if benchmark_output().is_none() {
                 state.load_recent(app.handle());
@@ -527,21 +558,7 @@ fn main() {
                 });
                 return;
             }
-            if let Some(window) = app
-                .webview_windows()
-                .into_values()
-                .find(|window| window.is_focused().unwrap_or(false))
-            {
-                #[cfg(target_os = "macos")]
-                if event.id().as_ref() == "edit-copy"
-                    && history_search::owner_label(window.label()).is_some()
-                {
-                    let _ = window.run_on_main_thread(copy_selection);
-                    return;
-                }
-                let target = history_search::owner_label(window.label()).unwrap_or(window.label());
-                let _ = app.emit_to(target, "app-menu", event.id().as_ref());
-            }
+            send_menu_event(app, event.id().as_ref());
         })
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) && window.label().starts_with("work-") {
@@ -581,6 +598,10 @@ fn main() {
             conflict_patch,
             operation,
             cancel,
+            ai::ai_preferences,
+            ai::save_ai_settings,
+            ai::ai_jobs,
+            ai::cancel_ai_job,
             open_external,
             benchmark_ready
         ])

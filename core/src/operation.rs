@@ -1,5 +1,5 @@
 use crate::{
-    git::{pathname, ProgressReporter, PushResult, Result},
+    git::{network_ticket, pathname, ProgressReporter, PushResult, Result},
     model::*,
     Repository,
 };
@@ -58,6 +58,9 @@ impl Repository {
         cancel: &AtomicBool,
         progress: Option<ProgressReporter<'_>>,
     ) -> Result<ActionResult> {
+        if matches!(action, Action::Fetch | Action::Pull { .. } | Action::Push { .. } | Action::ContinuePush { .. }) {
+            network_ticket()?;
+        }
         match action {
             Action::Push { remote, reference, publish } => {
                 return self.push_with_pull(remote, reference, publish, plan, cancel, progress);

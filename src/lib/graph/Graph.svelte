@@ -14,7 +14,6 @@
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Icon from '../ui/Icon.svelte'
   import Avatar from '../ui/Avatar.svelte'
-  import { createCommitAvatars } from '../commits/commitAvatars.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import Dropdown from '../ui/Dropdown.svelte'
   import Manage from '../worktrees/Manage.svelte'
@@ -23,8 +22,8 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, snapshot, githubLogin, githubGuidance, busy, run, report, locate, onready, openWorktree, showChanges, copyText }: {
-    visible: boolean; snapshot: Snapshot; githubLogin: string | null; githubGuidance: string; busy: boolean; run: (action: Action) => Promise<boolean>
+  let { visible, snapshot, communication, busy, run, report, locate, onready, openWorktree, showChanges, copyText }: {
+    visible: boolean; snapshot: Snapshot; communication: boolean; busy: boolean; run: (action: Action) => Promise<boolean>
     openWorktree: (path: string, newWindow: boolean) => Promise<boolean>
     showChanges: (selectConflict: boolean) => void
     copyText: CopyText
@@ -74,7 +73,6 @@
   let handled = 0
   let fingerprint = ''
   let measured = false
-  const avatars = createCommitAvatars()
   const overview = $derived(camera.scale < .52)
   const conflicts = $derived(snapshot.changes.filter(file => file.conflict).length)
   const merging = $derived(snapshot.operation === 'merge')
@@ -104,6 +102,14 @@
   const selectedNumber = $derived(pullPanel && 'number' in pullPanel ? pullPanel.number : undefined)
   const selectedPull = $derived(pulls.requests.find(pull => pull.summary.number === selectedNumber))
   const panelOid = $derived(pullPanel && 'oid' in pullPanel ? pullPanel.oid : undefined)
+  const conversationPulls = $derived.by(() => {
+    if (selectedPull) return [selectedPull]
+    if (!pullPanel || !('oid' in pullPanel) || pullPanel.details) return []
+    const oid = pullPanel.oid
+    return pulls.requests.filter(pull => pull.anchor === oid || pull.target === oid
+      || pull.commits.some(commit => commit.oid === oid))
+  })
+  const failedConversation = $derived(conversationPulls.find(pull => pulls.errors.has(pull.summary.number)))
   const highlighted = $derived(new Set(selectedPull ? [
     ...selectedPull.commits.map(commit => commit.oid), selectedPull.anchor, selectedPull.target,
   ] : []))
@@ -118,23 +124,13 @@
   })
 
   $effect(() => {
-    const context = JSON.stringify([snapshot.root, snapshot.remotes, githubLogin])
+    const context = JSON.stringify([snapshot.root, snapshot.remotes, communication])
     if (context !== pullContext) {
       pullContext = context
-      requestedContext = ''
       pulls.clear(snapshot.root)
       pullPanel = null
     }
-    if (visible && layoutReady && snapshot.remotes.length && githubLogin) {
-      untrack(() => {
-        if (!pulls.supported && !pulls.loading && !pulls.error && pullContext !== requestedContext) {
-          requestedContext = pullContext
-          void pulls.load(snapshot.root)
-        }
-      })
-    }
   })
-  let requestedContext = ''
 
   $effect(() => {
     const data = pulls.data
@@ -144,16 +140,10 @@
   })
 
   $effect(() => {
-    if (!visible || pulls.reading !== null) return
-    const onScreen = new Set(graph.nodes.flatMap(node => {
-      const point = screenPoint(node)
-      return node.oid && point.x >= -220 * camera.scale && point.x <= width && point.y >= 0 && point.y <= height ? [node.oid] : []
-    }))
-    const candidate = [selectedPull, ...pulls.requests.filter(pull =>
-      onScreen.has(pull.anchor) || !!(pull.target && onScreen.has(pull.target))
-      || pull.commits.some(commit => onScreen.has(commit.oid)))]
-      .find(pull => pull && !pulls.hasConversation(pull) && !pulls.errors.has(pull.summary.number))
-    if (candidate) untrack(() => { void pulls.read(candidate) })
+    if (!visible || !communication || pulls.loading || pulls.reading !== null) return
+    const pull = conversationPulls.find(item => !pulls.hasConversation(item) && !pulls.errors.has(item.summary.number))
+    if (pull) untrack(() => { void pulls.read(pull,
+      () => visible && communication && conversationPulls.some(item => item.summary.number === pull.summary.number)) })
   })
 
   function openPull(number: number) {
@@ -210,19 +200,6 @@
     const oids = graph.nodes.flatMap(({ oid, githubOnly }) => oid && !githubOnly && !labels.has(oid) ? [oid] : []).slice(0, 180)
     if (oids.length) untrack(() => { void loadLabels(oids) })
   })
-  $effect(() => {
-    if (!visible || !layoutReady) return
-    const login = snapshot.remotes.length ? githubLogin : null
-    const commits = login ? graph.nodes.flatMap(node => {
-      if (node.oid === null) return []
-      if (overview && node.oid !== snapshot.head && !choice.some(item => item.kind === 'commit' && item.oid === node.oid)) return []
-      const point = screenPoint(node)
-      if (point.x < -36 * camera.scale || point.x > width || point.y < 0 || point.y > height) return []
-      return labels.get(node.oid) ?? []
-    }) : []
-    avatars.load(login, commits)
-  })
-
   function send(message: GraphRequest) { worker?.postMessage(message) }
 
   function reset(current: Snapshot, initial: boolean, showWorktree: boolean) {
@@ -747,7 +724,7 @@
                 {/if}
                 <span class="node-dot" aria-hidden="true"></span>
                 <span class="node-label">
-                  {#if label}<Avatar name={label.author} url={remoteCommit?.author?.user?.avatarUrl ?? avatars.url(label)} size={18 * camera.scale} />{/if}
+                  {#if label}<Avatar name={label.author} size={18 * camera.scale} />{/if}
                   <span class="truncate">{label ? label.title || 'メッセージなし' : api.shortOid(commit.oid)}</span>
                 </span>
                 {#if selected !== -1 && (comparison || comparing)}<sup>{selected + 1}</sup>{/if}
@@ -832,13 +809,17 @@
       <span class="divider"></span>
       <button class="quiet" disabled={!snapshot.head || locating || !!deletion} title="現在の HEAD を表示" onclick={() => { if (snapshot.head) void seek(snapshot.head) }}><Icon name="target" />HEAD</button>
     </div>
-    {#if pulls.loading || pulls.error || pulls.supported || (snapshot.remotes.length && !githubLogin)}
+    {#if snapshot.remotes.length}
       <div class="pr-status graph-hint" transition:slideView>
-        {#if pulls.loading}<span role="status">PR を取得中…</span>
-        {:else if pulls.error}<span role="status" title={pulls.error}>PR の取得に失敗</span>
-          <button class="quiet" onclick={() => pulls.load(snapshot.root)}>再試行</button>
-        {:else if pulls.supported}<button class="quiet" onclick={() => pulls.load(snapshot.root)}><Icon name="fetch" size={12} />PR を更新</button>
-        {:else}<span>{githubGuidance || 'GitHub アカウントを確認中'}</span>{/if}
+        {#if !communication}<span>通信オフ</span>
+        {:else if pulls.loading}<span role="status">PR を取得中…</span>
+        {:else}
+          {#if pulls.error}<span role="status" title={pulls.error}>PR の取得に失敗</span>{/if}
+          {#if pulls.hasMore}<button class="quiet" disabled={pulls.reading !== null} onclick={() => pulls.load(snapshot.root, true)}>次の PR を取得</button>{/if}
+          <button class="quiet" disabled={pulls.reading !== null} onclick={() => pulls.load(snapshot.root)}>
+            <Icon name="fetch" size={12} />{pulls.loaded ? 'PR を更新' : 'PR を取得'}
+          </button>
+        {/if}
       </div>
     {/if}
     <div class="graph-hint">ドラッグでパン · ピンチで拡大縮小 · 右クリックで操作</div>
@@ -873,9 +854,9 @@
         commit={pullPanel && 'oid' in pullPanel && pullPanel.details ? pulls.labels.get(pullPanel.oid) : undefined}
         entries={selectedPull ? pulls.entries.filter(entry => entry.number === selectedPull?.summary.number)
           : panelOid ? pulls.envelopes.get(panelOid) ?? [] : []}
-        loading={!!selectedPull && !pulls.hasConversation(selectedPull) && !pulls.errors.has(selectedPull.summary.number)}
-        error={selectedPull ? pulls.errors.get(selectedPull.summary.number) : undefined}
-        retry={() => selectedPull && pulls.retry(selectedPull.summary.number)}
+        loading={conversationPulls.some(pull => pulls.reading === pull.summary.number)}
+        error={failedConversation && pulls.errors.get(failedConversation.summary.number)}
+        retry={() => failedConversation && pulls.retry(failedConversation.summary.number)}
         close={() => { pullPanel = null; viewport?.focus({ preventScroll: true }) }}
         showPull={openPull} {seek} {report} />
     </div>

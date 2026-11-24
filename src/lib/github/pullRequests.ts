@@ -14,7 +14,7 @@ export interface PullCommit {
   committedDate: string
   messageHeadline: string
   messageBody: string
-  author: { name: string | null; user: { avatarUrl: string } | null } | null
+  author: { name: string | null } | null
   parents: { nodes: ({ oid: string } | null)[] }
 }
 
@@ -69,6 +69,12 @@ export interface PullConversation {
   messages: PullMessage[]
   file?: string
   resolved?: boolean
+}
+
+export interface PullDetails {
+  comments: PullPage<PullMessage>
+  reviews: PullPage<PullReview>
+  reviewThreads: PullPage<PullThread>
 }
 
 export interface PullRequest {

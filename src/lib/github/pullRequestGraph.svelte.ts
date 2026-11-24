@@ -1,8 +1,8 @@
-import { githubPullRequestPage } from '../api'
+import { githubPullRequestDetails, githubPullRequestPage } from '../api'
 import {
   bodyConversation, conversation, pageNodes, type PullCommit, type PullConversation, type PullGraphData,
-  type PullLine, type PullMessage, type PullPage, type PullPageRequest, type PullRequest, type PullReview,
-  type PullSummary, type PullThread,
+  type PullLine, type PullPage, type PullPageRequest, type PullRequest,
+  type PullSummary,
 } from './pullRequests'
 
 export function createPullRequestGraph() {
@@ -14,7 +14,8 @@ export function createPullRequestGraph() {
   let reading = $state<number | null>(null)
   let errors = $state.raw(new Map<number, string>())
   let error = $state('')
-  let supported = $state(false)
+  let loaded = $state(false)
+  let nextCursor = $state<string | null>(null)
 
   const data = $derived.by<PullGraphData>(() => ({
     commits: requests.flatMap(pull => pull.commits.map(commit => ({
@@ -39,16 +40,19 @@ export function createPullRequestGraph() {
     return result
   })
 
-  async function collect<T>(repository: string, token: number, page: PullPageRequest, seed?: PullPage<T>) {
-    const nodes: T[] = []
-    let response = seed ?? await githubPullRequestPage<T>(repository, page, null)
-    while (response && generation === token) {
-      nodes.push(...pageNodes(response))
-      const next = response.pageInfo.endCursor
-      if (!response.pageInfo.hasNextPage || !next) break
+  async function collect<T>(repository: string, token: number, page: PullPageRequest, seed: PullPage<T>, active: () => boolean) {
+    const pages: T[][] = []
+    const seen = new Set<string>()
+    let response: PullPage<T> | null = seed
+    while (response && generation === token && active()) {
+      pages.push(pageNodes(response))
+      const next: string | null = response.pageInfo.endCursor
+      if (!response.pageInfo.hasNextPage || !next || seen.has(next)) break
+      seen.add(next)
       response = await githubPullRequestPage<T>(repository, page, next)
     }
-    return nodes
+    if (page.kind === 'commits') pages.reverse()
+    return pages.flat()
   }
 
   function clear(repository = '') {
@@ -58,41 +62,48 @@ export function createPullRequestGraph() {
     conversations = new Map()
     errors = new Map()
     error = ''
-    supported = false
+    loaded = false
+    nextCursor = null
     reading = null
     loading = false
   }
 
-  async function load(repository: string) {
+  function toPull(summary: PullSummary, commits: PullCommit[]): PullRequest {
+    return {
+      summary, commits, anchor: commits.some(commit => commit.oid === summary.headRefOid)
+        ? summary.headRefOid : commits.at(-1)?.oid ?? summary.headRefOid,
+      target: summary.state === 'MERGED' ? summary.mergeCommit?.oid ?? null : null,
+    }
+  }
+
+  async function load(repository: string, more = false) {
     if (root !== repository) clear(repository)
+    if (loading || reading !== null || (more && !nextCursor)) return
     const token = ++generation
+    const cursor = more ? nextCursor : null
     loading = true
     error = ''
-    reading = null
-    errors = new Map()
-    let cursor: string | null = null
-    const nextRequests: PullRequest[] = []
     try {
-      do {
-        const page: PullPage<PullSummary> | null = await githubPullRequestPage(repository, { kind: 'index' }, cursor)
-        if (generation !== token || !page) return
-        supported = true
-        const pagePulls = await Promise.all(pageNodes(page).map(async summary => {
-          const commits = (await collect(repository, token, { kind: 'commits', number: summary.number }, summary.commits))
-            .map(node => node.commit)
-          return {
-            summary, commits, anchor: commits.some(commit => commit.oid === summary.headRefOid)
-              ? summary.headRefOid : commits.at(-1)?.oid ?? summary.headRefOid,
-            target: summary.state === 'MERGED' ? summary.mergeCommit?.oid ?? null : null,
-          }
-        }))
-        if (generation !== token) return
-        nextRequests.push(...pagePulls)
-        const known = new Set(nextRequests.map(pull => pull.summary.number))
-        requests = [...nextRequests, ...requests.filter(pull => !known.has(pull.summary.number))]
-        cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null
-      } while (cursor)
-      requests = nextRequests
+      const page = await githubPullRequestPage<PullSummary>(repository, { kind: 'index' }, cursor)
+      if (generation !== token) return
+      if (!page) throw new Error('GitHub のリモートが見つかりません')
+      const previous = new Map(requests.map(pull => [pull.summary.number, pull]))
+      const pagePulls = pageNodes(page).map(summary => {
+        const prior = previous.get(summary.number)
+        return prior?.summary.updatedAt === summary.updatedAt
+          ? prior : toPull(summary, pageNodes(summary.commits).map(node => node.commit))
+      })
+      if (more) {
+        for (const pull of pagePulls) previous.set(pull.summary.number, pull)
+        requests = [...previous.values()]
+      } else {
+        requests = pagePulls
+        const retained = new Set(requests.map(pull => pull.summary.number))
+        conversations = new Map([...conversations].filter(([number]) => retained.has(number)))
+        errors = new Map()
+      }
+      loaded = true
+      nextCursor = page.pageInfo.hasNextPage && page.pageInfo.endCursor !== cursor ? page.pageInfo.endCursor : null
     } catch (failure) {
       if (generation === token) error = String(failure)
     } finally {
@@ -104,29 +115,34 @@ export function createPullRequestGraph() {
     return conversations.get(pull.summary.number)?.updated === pull.summary.updatedAt
   }
 
-  async function read(pull: PullRequest) {
+  async function read(pull: PullRequest, active: () => boolean) {
     const { number, updatedAt } = pull.summary
-    if (reading !== null || hasConversation(pull) || errors.has(number)) return
+    if (loading || reading !== null || hasConversation(pull) || errors.has(number)) return
     const token = generation
     const repository = root
     reading = number
     try {
-      const [comments, reviews, threads] = await Promise.all([
-        collect<PullMessage>(repository, token, { kind: 'comments', number }),
-        collect<PullReview>(repository, token, { kind: 'reviews', number }),
-        collect<PullThread>(repository, token, { kind: 'threads', number }),
-      ])
-      if (generation !== token) return
+      const details = await githubPullRequestDetails(repository, number)
+      if (generation !== token || !active()) return
+      if (!details) throw new Error('GitHub のリモートが見つかりません')
+      const commits = await collect(repository, token, { kind: 'commits', number }, pull.summary.commits, active)
+      const complete = toPull(pull.summary, commits.map(node => node.commit))
+      const comments = await collect(repository, token, { kind: 'comments', number }, details.comments, active)
+      const reviews = await collect(repository, token, { kind: 'reviews', number }, details.reviews, active)
+      const threads = await collect(repository, token, { kind: 'threads', number }, details.reviewThreads, active)
+      if (generation !== token || !active()) return
       const grouped = []
       for (const thread of threads) {
-        if (generation !== token) return
-        const replies = await collect<PullLine>(repository, token, { kind: 'replies', thread: thread.id }, thread.comments)
+        if (generation !== token || !active()) return
+        const replies = await collect(repository, token, { kind: 'replies', thread: thread.id }, thread.comments, active)
         grouped.push({ thread, comments: replies })
       }
-      const entries = conversation(pull, comments, reviews, grouped)
+      if (generation !== token || !active()) return
+      requests = requests.map(item => item.summary.number === number ? complete : item)
+      const entries = conversation(complete, comments, reviews, grouped)
       if (generation === token) conversations = new Map(conversations).set(number, { updated: updatedAt, entries })
     } catch (failure) {
-      if (generation === token) errors = new Map(errors).set(number, String(failure))
+      if (generation === token && active()) errors = new Map(errors).set(number, String(failure))
     } finally {
       if (generation === token) reading = null
     }
@@ -148,7 +164,8 @@ export function createPullRequestGraph() {
     get reading() { return reading },
     get error() { return error },
     get errors() { return errors },
-    get supported() { return supported },
+    get loaded() { return loaded },
+    get hasMore() { return nextCursor !== null },
     clear, load, read, retry, hasConversation,
   }
 }

@@ -1,4 +1,4 @@
-import type { PullPage, PullPageRequest } from './github/pullRequests'
+import type { PullDetails, PullPage, PullPageRequest } from './github/pullRequests'
 import { Channel, invoke } from '@tauri-apps/api/core'
 
 export interface Change {
@@ -71,7 +71,7 @@ export type DiffSource =
   | { kind: 'compare'; before: Selection; after: Selection }
 export type Search = { kind: 'text' | 'path'; query: string }
 export interface Draft { title: string; body: string }
-export interface GithubProfile { login: string; avatar: string | null }
+export interface GithubProfile { login: string }
 export interface GithubAccount { guidance?: string; available: boolean; account: GithubProfile | null }
 export interface HistoryTarget { branch: string; head: string }
 export interface PushAfterPull {
@@ -150,7 +150,7 @@ export const closeHistorySearch = () => invoke<void>('close_history_search')
 export const updateHistorySearch = (search: Search) => invoke<void>('update_history_search', { search })
 export const githubAccount = () => invoke<GithubAccount>('github_account')
 export const openWebLink = (url: string) => invoke<void>('open_web_link', { url })
-export const githubAvatars = (oids: string[]) => invoke<Record<string, string>>('github_avatars', { oids })
+export const communicationEnabled = () => invoke<boolean>('communication_enabled')
 export const publishGithub = (name: string, login: string, isPrivate: boolean, expected: HistoryTarget) =>
   invoke<string>('publish_github', { name, login, private: isPrivate, expected })
 export const commit = (oid: string) => invoke<Commit>('commit_info', { oid })
@@ -181,3 +181,6 @@ export const shortOid = (oid: string) => oid.slice(0, 8)
 
 export const githubPullRequestPage = <T>(root: string, page: PullPageRequest, cursor: string | null) =>
   invoke<PullPage<T> | null>('github_pull_request_page', { root, page, cursor })
+
+export const githubPullRequestDetails = (root: string, number: number) =>
+  invoke<PullDetails | null>('github_pull_request_page', { root, page: { kind: 'details', number }, cursor: null })

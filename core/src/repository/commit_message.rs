@@ -16,6 +16,13 @@ pub struct CommitMessageInput {
     truncated: bool,
 }
 
+impl CommitMessageInput {
+    pub fn text_parts(&self) -> impl Iterator<Item = &str> + Clone {
+        self.patches.iter().chain(&self.filenames).chain(&self.previous_messages)
+            .map(String::as_str)
+    }
+}
+
 impl Repository {
     pub fn commit_message_input(
         &self,

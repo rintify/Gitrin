@@ -3,7 +3,10 @@ import { invoke } from '@tauri-apps/api/core'
 export type Harness = 'codex' | 'claude'
 export interface Settings { enabled: boolean; harness: Harness; model: string; effort: string }
 export interface Model { id: string; label: string; harness: Harness; efforts: string[] }
-export interface Preferences { settings: Settings; models: Model[]; last_error: string | null }
+export interface Preferences { settings: Settings; models: Model[]; last_error: string | null; repositories: Record<string, boolean> }
+export type PromptKind = 'repository' | 'secrets'
+export type Decision = 'allow' | 'deny' | 'skip'
+
 export interface Job {
   id: number
   root: string
@@ -11,7 +14,8 @@ export interface Job {
   oid: string
   harness: Harness
   model: string
-  phase: 'queued' | 'running' | 'cancelling' | 'applying'
+  phase: 'queued' | 'running' | 'confirming' | 'cancelling' | 'applying'
+  prompt: { kind: PromptKind; findings: string[] } | null
 }
 
 export const harnessNames = { codex: 'Codex', claude: 'Claude Code' }
@@ -19,3 +23,7 @@ export const preferences = () => invoke<Preferences>('ai_preferences')
 export const saveSettings = (settings: Settings) => invoke<void>('save_ai_settings', { settings })
 export const jobs = () => invoke<Job[]>('ai_jobs')
 export const cancelJob = (id: number) => invoke<void>('cancel_ai_job', { id })
+
+export const answerPrompt = (id: number, kind: PromptKind, decision: Decision) =>
+  invoke<void>('answer_ai_prompt', { id, kind, decision })
+export const forgetRepository = (common: string) => invoke<void>('forget_ai_repository', { common })

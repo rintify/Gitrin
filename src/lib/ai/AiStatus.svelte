@@ -29,7 +29,7 @@
     catch (reason) { error = String(reason) }
   }
   let error = $state('')
-  const phases = { queued: '待機中', running: '生成中', cancelling: '中断中', applying: '反映中' }
+  const phases = { queued: '待機中', running: '生成中', confirming: '確認待ち', cancelling: '中断中', applying: '反映中' }
 
   async function cancel(id: number) {
     error = ''

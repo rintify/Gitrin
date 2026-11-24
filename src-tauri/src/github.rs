@@ -9,12 +9,6 @@ use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 use tauri::{Manager, State, WebviewWindow};
 
-fn avatar_url(value: &Value) -> Option<&str> {
-    value
-        .as_str()
-        .filter(|url| url.starts_with("https://avatars.githubusercontent.com/"))
-}
-
 fn account() -> Result<Value> {
     let response = match github_cli::api("user", None) {
         Ok(value) => value,
@@ -27,7 +21,7 @@ fn account() -> Result<Value> {
         .as_str()
         .ok_or("GitHub アカウントを読み取れません")?;
     Ok(
-        json!({"available":true,"account":{"login":login,"avatar":avatar_url(&response["avatar_url"])}}),
+        json!({"available":true,"account":{"login":login}}),
     )
 }
 
@@ -141,50 +135,11 @@ pub fn remote_url(repo: &Repository) -> Result<Option<String>> {
     Ok(base)
 }
 
-#[tauri::command]
-pub async fn github_avatars(window: WebviewWindow, oids: Vec<String>) -> Result<Value> {
-    let repo = window.state::<AppState>().require(window.label())?;
-    crate::worker(move || avatars(&repo, oids)).await
-}
-
-fn avatars(repo: &Repository, oids: Vec<String>) -> Result<Value> {
-    let Some(base) = remote_url(repo)? else {
-        return Ok(json!({}));
-    };
-    let (owner, name) = base
-        .trim_start_matches("https://github.com/")
-        .split_once('/')
-        .ok_or("GitHub のリモートを読み取れません")?;
-    let oids: Vec<_> = oids
-        .iter()
-        .take(40)
-        .filter(|oid| oid.len() == 40 && oid.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .collect();
-    if oids.is_empty() {
-        return Ok(json!({}));
-    }
-    let mut query = format!("{{repository(owner:\"{owner}\",name:\"{name}\"){{");
-    for (index, oid) in oids.iter().enumerate() {
-        query.push_str(&format!("c{index}:object(expression:\"{oid}\"){{... on Commit{{author{{user{{avatarUrl(size:48)}}}}}}}}"));
-    }
-    query.push_str("}}");
-    let response = github_cli::api("graphql", Some(json!({"query":query})))?;
-    let repository = &response["data"]["repository"];
-    let mut result = serde_json::Map::new();
-    for (index, oid) in oids.into_iter().enumerate() {
-        if let Some(avatar) =
-            avatar_url(&repository[format!("c{index}")]["author"]["user"]["avatarUrl"])
-        {
-            result.insert(oid.clone(), json!(avatar));
-        }
-    }
-    Ok(Value::Object(result))
-}
-
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PullRequestPage {
     Index,
+    Details { number: u32 },
     Commits { number: u32 },
     Comments { number: u32 },
     Reviews { number: u32 },
@@ -218,7 +173,7 @@ fn pull_request_page(
         .trim_start_matches("https://github.com/")
         .split_once('/')
         .ok_or("GitHub のリモートを読み取れません")?;
-    let fields = "nodes { commit { oid committedDate messageHeadline messageBody author { name user { avatarUrl(size:48) } } parents(first:100) { nodes { oid } } } } pageInfo { hasNextPage endCursor }";
+    let fields = "nodes { commit { oid committedDate messageHeadline messageBody author { name } parents(first:100) { nodes { oid } } } } pageInfo { hasNextPage: hasPreviousPage endCursor: startCursor }";
     let message = "id author { login } body createdAt url";
     let line =
         format!("{message} commit {{ oid }} originalCommit {{ oid }} path line originalLine");
@@ -230,7 +185,7 @@ fn pull_request_page(
                     pullRequests(first:15, after:$cursor, orderBy:{{field:UPDATED_AT,direction:DESC}}) {{
                         nodes {{ number title url body author {{ login }} createdAt updatedAt state isDraft
                             headRefName headRefOid mergeCommit {{ oid }}
-                            commits(first:25) {{ {fields} }}
+                            commits(last:10) {{ {fields} }}
                         }}
                         {page_info}
                     }}
@@ -238,6 +193,19 @@ fn pull_request_page(
             }}"),
             "/repository/pullRequests".to_owned(),
             None,
+        ),
+        PullRequestPage::Details { number } => (
+            format!("query($owner:String!, $name:String!, $number:Int!, $cursor:String) {{
+                repository(owner:$owner,name:$name) {{
+                    pullRequest(number:$number) {{
+                        comments(first:30, after:$cursor) {{ nodes {{ {message} }} {page_info} }}
+                        reviews(first:30) {{ nodes {{ {message} submittedAt state commit {{ oid }} }} {page_info} }}
+                        reviewThreads(first:30) {{ nodes {{ id isResolved comments(first:10) {{ nodes {{ {line} }} {page_info} }} }} {page_info} }}
+                    }}
+                }}
+            }}"),
+            "/repository/pullRequest".to_owned(),
+            Some(("number", number.to_string())),
         ),
         PullRequestPage::Replies { thread } => (
             format!("query($thread:ID!, $cursor:String) {{
@@ -256,10 +224,11 @@ fn pull_request_page(
                 PullRequestPage::Threads { number } => (number, "reviewThreads", format!("nodes {{ id isResolved comments(first:20) {{ nodes {{ {line} }} {page_info} }} }} {page_info}")),
                 _ => unreachable!(),
             };
+            let pagination = if connection == "commits" { "last:50, before:$cursor" } else { "first:50, after:$cursor" };
             (
                 format!("query($owner:String!, $name:String!, $number:Int!, $cursor:String) {{
                     repository(owner:$owner,name:$name) {{
-                        pullRequest(number:$number) {{ {connection}(first:50, after:$cursor) {{ {fields} }} }}
+                        pullRequest(number:$number) {{ {connection}({pagination}) {{ {fields} }} }}
                     }}
                 }}"),
                 format!("/repository/pullRequest/{connection}"),

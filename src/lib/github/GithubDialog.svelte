@@ -6,8 +6,8 @@
   import Modal from '../ui/Modal.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
 
-  let { status, checking, checkError, refresh, close }: {
-    status: GithubAccount | null; checking: boolean; checkError: string
+  let { status, checking, checkError, communication, refresh, close }: {
+    status: GithubAccount | null; checking: boolean; checkError: string; communication: boolean
     refresh: () => void; close: () => void
   } = $props()
 </script>
@@ -16,8 +16,9 @@
   <div class="dialog-content">
     <div class="account-content loading-region">
       <LoadingSpinner pending={checking} label="GitHub CLI のアカウントを確認中" />
-      {#if status?.account}
-        <div class="account" transition:slideView><Avatar name={status.account.login} url={status.account.avatar} size={34} />
+      {#if !communication}<p class="muted">通信設定から外部通信をオンにできます</p>
+      {:else if status?.account}
+        <div class="account" transition:slideView><Avatar name={status.account.login} size={34} />
           <strong>{status.account.login}</strong>
         </div>
         <p class="muted" transition:slideView>GitHub CLI のアカウントを使用しています</p>
@@ -27,7 +28,7 @@
     </div>
     {#if checkError}<p class="tone-remove" role="alert" transition:slideView>{checkError}</p>{/if}
     <div class="dialog-buttons">
-      <button type="button" class="quiet" disabled={checking} onclick={refresh}><Icon name="fetch" />再確認</button>
+      <button type="button" class="quiet" disabled={!communication || checking} onclick={refresh}><Icon name="fetch" />再確認</button>
       <button type="button" class="primary" onclick={close}>閉じる</button>
     </div>
   </div>

@@ -5,7 +5,10 @@ mod github;
 mod github_cli;
 mod history_search;
 mod local_path;
+mod network;
+mod process;
 mod repository_state;
+mod settings_file;
 mod state;
 
 use gitrin_core::{
@@ -23,7 +26,7 @@ use std::{
 };
 use tauri::{
     ipc::JavaScriptChannelId,
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
 
@@ -294,7 +297,7 @@ async fn operation(
     state.updated(&app, &common, updates_history);
     if let Ok(result) = &result {
         if let Some(target) = result.pending_message.clone() {
-            app.state::<ai::AiState>().enqueue(&app, job_worktree, target);
+            app.state::<ai::AiState>().enqueue(&app, window.label(), job_worktree, target);
         }
         if let Some(path) = removed_path {
             state.close_path(&app, &path);
@@ -330,6 +333,7 @@ async fn open_external(
             let path = argument.as_deref().ok_or("パスを選択してください")?;
             return local_path::open_changed_path(&repo, path, kind == "reveal");
         }
+        network::require_enabled()?;
         let base = github::remote_url(&repo)?.ok_or("GitHub のリモートが見つかりません")?;
         let url = match kind.as_str() {
             "repo" => base,
@@ -361,6 +365,7 @@ async fn open_external(
 
 #[tauri::command]
 fn open_web_link(url: String) -> Result<()> {
+    network::require_enabled()?;
     let url = tauri::Url::parse(&url).map_err(|error| error.to_string())?;
     if !matches!(url.scheme(), "https" | "http") || url.host().is_none() {
         return Err("HTTP または HTTPS のリンクを指定してください".into());
@@ -445,6 +450,12 @@ fn app_menu(app: &tauri::App) -> tauri::Result<()> {
         ai_menu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
     }
     menu.append(&ai_menu)?;
+    let communication = CheckMenuItem::with_id(
+        app, network::TOGGLE_ID, "外部通信を許可", true, network::communication_enabled(), None::<&str>,
+    )?;
+    let communication_menu = Submenu::with_id(app, network::MENU_ID, "通信設定", true)?;
+    communication_menu.append(&communication)?;
+    menu.append(&communication_menu)?;
     app.set_menu(menu)?;
     Ok(())
 }
@@ -526,6 +537,7 @@ fn main() {
         .manage(AppState::default())
         .manage(ai::AiState::default())
         .setup(|app| {
+            network::load(app.handle());
             app_menu(app)?;
             app.state::<ai::AiState>().load(app.handle());
             let state = app.state::<AppState>();
@@ -549,6 +561,10 @@ fn main() {
             Ok(())
         })
         .on_menu_event(|app, event| {
+            if event.id().as_ref() == network::TOGGLE_ID {
+                network::toggle(app);
+                return;
+            }
             if event.id().as_ref() == "workspace-new" {
                 let app = app.clone();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -581,7 +597,7 @@ fn main() {
             history_search::close_history_search,
             history_search::update_history_search,
             github::github_account,
-            github::github_avatars,
+            network::communication_enabled,
             github::github_pull_request_page,
             github::publish_github,
             open_web_link,
@@ -601,6 +617,8 @@ fn main() {
             ai::ai_preferences,
             ai::save_ai_settings,
             ai::ai_jobs,
+            ai::answer_ai_prompt,
+            ai::forget_ai_repository,
             ai::cancel_ai_job,
             open_external,
             benchmark_ready

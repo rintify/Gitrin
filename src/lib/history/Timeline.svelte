@@ -6,7 +6,6 @@
   import { askConfirm, commitDialog } from '../ui/dialog'
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Avatar from '../ui/Avatar.svelte'
-  import { createCommitAvatars } from '../commits/commitAvatars.svelte'
   import Icon from '../ui/Icon.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
@@ -14,8 +13,8 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, search, historyStartRequest, aiOids, githubLogin, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
-    visible: boolean; search: Search; historyStartRequest: number; githubLogin: string | null
+  let { visible, search, historyStartRequest, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
+    visible: boolean; search: Search; historyStartRequest: number
     aiOids: Set<string>
     onsearch: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void
     onsearchpath: (path: string) => void; onclearsearch: () => void
@@ -44,7 +43,6 @@
   let filterKey = ''
   let handledStartRequest = 0
   const crossfade = createViewCrossfade()
-  const avatars = createCommitAvatars()
   let now = $state(Date.now())
   const rowHeight = 44
   const first = $derived(Math.max(0, Math.floor(scroll / rowHeight) - 6))
@@ -92,10 +90,6 @@
       if (active) unpushed = new Set(oids)
     }).catch(error => { if (active) report(error) })
     return () => { active = false }
-  })
-
-  $effect(() => {
-    if (visible) avatars.load(snapshot.remotes.length ? githubLogin : null, items.slice(first, end))
   })
 
   $effect(() => {
@@ -358,7 +352,7 @@
                   else choose(index, event.shiftKey)
                 }} oncontextmenu={event => toggleMenu(event, index)}
                 onkeydown={event => rowKeys(event, index)} oncopy={event => copyText(commit.oid, 'SHA', event)}>
-                <Avatar name={commit.author} url={avatars.url(commit)} />
+                <Avatar name={commit.author} />
                 <span class="commit-description">
                   <span class="truncate">{message}</span>
                   <small class="truncate" title={commit.date}>{commit.author.replace(/ <[^<>]*>$/, '')} · {relativeTime(commit.date)}</small>

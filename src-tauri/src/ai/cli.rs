@@ -1,18 +1,14 @@
 use super::{Harness, Settings};
-use gitrin_core::{
-    git::{stop_child, Result},
-    model::Draft,
-    repository::CommitMessageInput,
-};
+use crate::process;
+use gitrin_core::{git::Result, model::Draft, repository::CommitMessageInput};
 use serde::Deserialize;
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::atomic::{AtomicBool, Ordering},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"],"additionalProperties":false}"#;
@@ -82,6 +78,7 @@ pub(super) fn generate(
     settings: &Settings,
     input: CommitMessageInput,
     cancel: &AtomicBool,
+    ticket: u64,
 ) -> Result<Draft> {
     let temp = tempfile::tempdir().map_err(io_error)?;
     let schema = temp.path().join("message.json");
@@ -157,11 +154,25 @@ pub(super) fn generate(
             ]);
         }
     }
-    let stdout = run(command, &prompt, cancel, settings.harness.command())?;
+    let label = settings.harness.command();
+    let result = process::run(
+        command,
+        label,
+        Some(&prompt),
+        ticket,
+        || cancel.load(Ordering::Acquire),
+        Duration::from_secs(120),
+        OUTPUT_LIMIT,
+    )?;
+    if !result.status.success() {
+        return Err(format!("{label} の実行に失敗しました ({})\nCLI のログイン状態とモデルの利用可否を確認してください", result.status));
+    }
+    let stdout = result.stdout;
     let message = match settings.harness {
         Harness::Codex => {
             let result = File::open(output).map_err(io_error)?;
-            serde_json::from_slice(&read_output(result).map_err(io_error)?).ok()
+            serde_json::from_slice(&process::read_output(result, OUTPUT_LIMIT).map_err(io_error)?)
+                .ok()
         }
         Harness::Claude => serde_json::from_slice::<ClaudeResponse>(&stdout)
             .ok()
@@ -186,69 +197,4 @@ pub(super) fn generate(
 
 fn io_error(error: io::Error) -> String {
     error.to_string()
-}
-
-fn read_output(mut stream: impl Read) -> io::Result<Vec<u8>> {
-    let mut output = Vec::new();
-    stream
-        .by_ref()
-        .take(OUTPUT_LIMIT + 1)
-        .read_to_end(&mut output)?;
-    io::copy(&mut stream, &mut io::sink())?;
-    Ok(output)
-}
-
-fn run(mut command: Command, prompt: &[u8], cancel: &AtomicBool, label: &str) -> Result<Vec<u8>> {
-    if cancel.load(Ordering::Acquire) {
-        return Err("AI の生成を中断しました".into());
-    }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{label} を起動できませんでした\n{error}"))?;
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
-    thread::scope(|scope| {
-        scope.spawn(move || {
-            let _ = stdin.write_all(prompt);
-        });
-        let output = scope.spawn(move || read_output(stdout));
-        let start = Instant::now();
-        let status = loop {
-            if cancel.load(Ordering::Acquire) || start.elapsed() >= Duration::from_secs(120) {
-                stop_child(&mut child);
-                let _ = child.wait();
-                return Err(if cancel.load(Ordering::Acquire) {
-                    "AI の生成を中断しました".into()
-                } else {
-                    "AI の生成がタイムアウトしました".into()
-                });
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => thread::sleep(Duration::from_millis(30)),
-                Err(error) => {
-                    stop_child(&mut child);
-                    let _ = child.wait();
-                    return Err(error.to_string());
-                }
-            }
-        };
-        if !status.success() {
-            return Err(format!("{label} の実行に失敗しました ({status})\nCLI のログイン状態とモデルの利用可否を確認してください"));
-        }
-        let output = output.join().unwrap().map_err(io_error)?;
-        if output.len() as u64 > OUTPUT_LIMIT {
-            return Err("AI の応答が大きすぎます".into());
-        }
-        Ok(output)
-    })
 }

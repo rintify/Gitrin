@@ -9,6 +9,7 @@
   import { editedResolutionPaths, isEmptyPick } from './lib/changes/conflictState'
   import Timeline from './lib/history/Timeline.svelte'
   import { jobs, type Job } from './lib/ai/api'
+  import AiPrompt from './lib/ai/AiPrompt.svelte'
   import Graph from './lib/graph/Graph.svelte'
   import WorktreeMenu from './lib/worktrees/WorktreeMenu.svelte'
   import SelectMenu from './lib/ui/SelectMenu.svelte'
@@ -31,6 +32,7 @@
   let snapshot = $state.raw<Snapshot | null>(null)
   let aiJobs = $state.raw<Job[]>([])
   let aiVersion = 0
+  const aiPrompt = $derived(aiJobs.find((job): job is Job & { prompt: NonNullable<Job['prompt']> } => job.prompt !== null))
   const aiOids = $derived.by(() => {
     if (!snapshot) return new Set<string>()
     const roots = new Set([snapshot.root, ...snapshot.worktrees.map(tree => tree.path)])
@@ -44,6 +46,8 @@
   let historySearch = $state.raw<Search>({ kind: 'text', query: '' })
   let searchRequested = false
   let searchTask = Promise.resolve()
+  let communication = $state(false)
+  let communicationVersion = 0
   let github = $state.raw<GithubAccount | null>(null)
   let githubOpen = $state(false)
   let githubChecking = $state(false)
@@ -103,7 +107,7 @@
     return snapshot.ahead === null || snapshot.ahead > 0 ? 'push' : null
   })
   const githubPublish = $derived(!!snapshot && !snapshot.remotes.length)
-  const canPublishGithub = $derived(githubPublish && !!snapshot?.branch && !!snapshot.head && !snapshot.operation
+  const canPublishGithub = $derived(communication && githubPublish && !!snapshot?.branch && !!snapshot.head && !snapshot.operation
     && !snapshot.changes.some(file => file.conflict) && !busy && !staging)
   const historySync = $derived(activeSync && activeSync.kind !== 'fetch'
     ? activeSync.kind : !busy && !staging ? availableSync : null)
@@ -208,7 +212,7 @@
           break
         }
         case 'workspace-open': if (!busy) workspace('open'); break
-        case 'workspace-clone': if (!busy) workspace('clone'); break
+        case 'workspace-clone': if (!busy) { if (communication) workspace('clone'); else report(offlineMessage) } break
         case 'workspace-init': if (!busy) workspace('init'); break
         case 'repo-github': if (snapshot) void api.external('repo').catch(report); break
         case 'repo-pr': if (snapshot) void api.external('pr').catch(report); break
@@ -219,12 +223,22 @@
     subscribe<Search>('history-search-updated', search => {
       if (page === 'History' && searchRequested) historySearch = search
     })
-    void refreshGithub(true)
+    subscribe<boolean>('network-changed', enabled => {
+      communicationVersion++
+      communication = enabled
+      if (!enabled) {
+        githubError = ''
+        publishOpen = false
+      }
+    }, () => {
+      const version = communicationVersion
+      void api.communicationEnabled().then(enabled => {
+        if (!destroyed && version === communicationVersion) communication = enabled
+      }).catch(report)
+    })
+    subscribe<string>('network-error', report)
     subscribe('show-conflicts', async () => { await refresh(); logOpen = false; showChanges(true) })
-    const focus = () => {
-      schedule()
-      if (!document.hidden) void refreshGithub()
-    }
+    const focus = () => schedule()
     window.addEventListener('focus', focus)
     document.addEventListener('visibilitychange', focus)
     void refresh()
@@ -248,16 +262,18 @@
     githubError = ''
   }
 
-  async function refreshGithub(guide = false) {
-    if (githubChecking) return
+  const offlineMessage = '通信はオフです\nメニューバーの通信設定からオンにできます'
+
+  async function refreshGithub(force = false) {
+    if (!communication || githubChecking || (!force && github?.account)) return
+    const version = communicationVersion
     githubChecking = true
     githubError = ''
     try {
       const status = await api.githubAccount()
-      updateGithub(status)
-      if (guide && status.guidance) githubOpen = true
+      if (version === communicationVersion) updateGithub(status)
     }
-    catch (error) { github = null; githubError = String(error) }
+    catch (error) { if (version === communicationVersion) { github = null; githubError = String(error) } }
     finally { githubChecking = false }
   }
 
@@ -595,14 +611,14 @@
     publishPrivate = true
     publishError = ''
     publishOpen = true
-    void refreshGithub()
+    void refreshGithub(true)
   }
 
   async function publish() {
     const login = github?.account?.login
     const branch = snapshot?.branch
     const head = snapshot?.head
-    if (busy || staging || !branch || !head || !login || !publishNameValid || snapshot?.remotes.length) return
+    if (!communication || busy || staging || !branch || !head || !login || !publishNameValid || snapshot?.remotes.length) return
     busy = true
     publishError = ''
     actionLabel = 'GitHub への公開'
@@ -676,14 +692,14 @@
         <span class="header-value" title={snapshot.branch ?? snapshot.head ?? branchName}><Icon name="branch" size={14} /><span class="truncate">{branchName}</span></span>
       </div>
       <div class="sync" transition:fadeView>
-        <SyncButton kind="fetch" label="Fetch" disabled={busy || !snapshot.remotes.length}
+        <SyncButton kind="fetch" label="Fetch" disabled={!communication || busy || !snapshot.remotes.length}
           progress={activeSync?.kind === 'fetch' ? activeSync.progress : undefined} onclick={() => run({ kind: 'fetch' })} />
       </div>
     {:else}
       <div class="spacer" data-tauri-drag-region></div>
     {/if}
     <button type="button" class="icon quiet" aria-label="GitHub アカウント" title={github?.account?.login ?? 'GitHub アカウント'} onclick={showGithub}>
-      {#if github?.account}<Avatar name={github.account.login} url={github.account.avatar} size={22} />
+      {#if github?.account}<Avatar name={github.account.login} size={22} />
       {:else}<Icon name="user" size={16} />{/if}
     </button>
     <button class="icon quiet log-trigger" class:working={busy} aria-label="Git 操作ログ"
@@ -705,7 +721,7 @@
       <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}><Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} /></div>
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
-        <Timeline {historyStartRequest} {aiOids} visible={page === 'History'} search={historySearch} githubLogin={github?.account?.login ?? null} onsearch={openSearch}
+        <Timeline {historyStartRequest} {aiOids} visible={page === 'History'} search={historySearch} onsearch={openSearch}
           onsearchpath={query => setHistorySearch({ kind: 'path', query })}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
         {#if githubPublish}
@@ -724,12 +740,12 @@
             {/if}
             <SyncButton {kind} label={kind === 'pull' ? 'Pull' : local?.upstream ? 'Push' : 'Publish'}
               count={(kind === 'pull' ? snapshot.behind : snapshot.ahead) ?? 0}
-              title={remoteLabel} disabled={busy || staging || availableSync !== kind}
+              title={remoteLabel} disabled={!communication || busy || staging || availableSync !== kind}
               progress={activeSync?.kind === kind ? activeSync.progress : undefined} onclick={() => sync(kind)} />
           </div>
         {/if}
       </div>
-      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} githubLogin={github?.account?.login ?? null} githubGuidance={github?.guidance ?? githubError} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showChanges} {copyText} onready={graphReady} /></div>
+      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showChanges} {copyText} onready={graphReady} /></div>
       </div>
       {/key}
     {:else if initial}
@@ -775,7 +791,7 @@
       <div class="path-entry"><input id="workspace-path" class="grow" bind:value={path} /><button type="button" disabled={busy || picking} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
       <div class="dialog-buttons">
         <button type="button" class="quiet" disabled={busy} onclick={() => workspaceOpen = false}>キャンセル</button>
-        <button class="primary" class:tone-add={mode !== 'open'} disabled={busy || !path.trim() || (mode === 'clone' && !url.trim())}>{mode === 'clone' ? 'Clone' : mode === 'init' ? 'Init' : '開く'}</button>
+        <button class="primary" class:tone-add={mode !== 'open'} disabled={busy || !path.trim() || (mode === 'clone' && (!communication || !url.trim()))}>{mode === 'clone' ? 'Clone' : mode === 'init' ? 'Init' : '開く'}</button>
       </div>
     </form>
   </Modal>
@@ -786,8 +802,8 @@
 {/if}
 
 {#if githubOpen}
-  <GithubDialog status={github} checking={githubChecking} checkError={githubError}
-    refresh={() => refreshGithub()} close={() => githubOpen = false} />
+  <GithubDialog status={github} checking={githubChecking} checkError={githubError} {communication}
+    refresh={() => refreshGithub(true)} close={() => githubOpen = false} />
 {/if}
 
 {#if publishOpen && !githubOpen}
@@ -809,7 +825,7 @@
       {#if publishError || githubError}<p class="publish-error tone-remove copyable" role="alert" transition:slideView>{publishError || githubError}</p>{/if}
       <div class="dialog-buttons">
         <button type="button" class="quiet" disabled={busy} onclick={() => publishOpen = false}>{snapshot?.remotes.length ? '閉じる' : 'キャンセル'}</button>
-        <button class="primary" disabled={busy || githubChecking || !github?.account || !publishNameValid || !!snapshot?.remotes.length}>
+        <button class="primary" disabled={!communication || busy || githubChecking || !github?.account || !publishNameValid || !!snapshot?.remotes.length}>
           <LoadingSpinner pending={busy} label="GitHub に公開中" inline />作成して Push
         </button>
       </div>
@@ -863,6 +879,11 @@
   </Modal>
 {/if}
 <Dialogs />
+{#if communication && aiPrompt}
+  {#key [aiPrompt.id, aiPrompt.prompt.kind].join(':')}
+    <AiPrompt job={aiPrompt} />
+  {/key}
+{/if}
 
 <style>
   .tab-badge { flex: 0 0 29px; width: 29px; padding: 1px 0; border-radius: 10px; background: #333; color: var(--text); font-size: 10px; font-variant-numeric: tabular-nums; text-align: center; transition: opacity .15s; }

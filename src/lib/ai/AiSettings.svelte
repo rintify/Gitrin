@@ -10,6 +10,7 @@
   let efforts = $derived(selectable.find(model => model.id === settings?.model)?.efforts ?? [])
   let error = $state('')
   let lastError = $state<string | null>(null)
+  let repositories = $state.raw<[string, boolean][]>([])
   let saving = $state(false)
 
   async function close() {
@@ -22,6 +23,7 @@
       models = result.models
       settings = result.settings
       lastError = result.last_error
+      repositories = Object.entries(result.repositories)
     }).catch(reason => { error = String(reason) })
   })
 
@@ -32,6 +34,20 @@
     settings = {
       ...settings, harness, model: model.id,
       effort: model.efforts.includes(settings.effort) ? settings.effort : model.efforts[0],
+    }
+  }
+
+  async function forget(path: string) {
+    if (saving) return
+    saving = true
+    error = ''
+    try {
+      await ai.forgetRepository(path)
+      repositories = repositories.filter(([repository]) => repository !== path)
+    } catch (reason) {
+      error = String(reason)
+    } finally {
+      saving = false
     }
   }
 
@@ -55,7 +71,7 @@
   <div class="settings-content">
     {#if settings}
       <label class="toggle"><input type="checkbox" bind:checked={settings.enabled} disabled={saving} />空欄コミットのメッセージを自動生成</label>
-      <p class="hint">選択したサービスにコミットのテキスト差分、バイナリのファイル名、直近のコミットメッセージを送信します</p>
+      <p class="hint">許可したリポジトリの差分、ファイル名、直近のコミットメッセージを送信します</p>
       <div class="choices">
         <label>ハーネス
           <select value={settings.harness} onchange={event => selectModel(event.currentTarget.value as Harness)} disabled={saving}>
@@ -80,6 +96,17 @@
         </label>
       </div>
     {/if}
+    {#if repositories.length}
+      <section class="permissions" aria-label="送信の許可">
+        {#each repositories as [path, allowed] (path)}
+          <div class="permission">
+            <span class="truncate" title={path}>{path.replace(/[\\/]\.git$/, '')}</span>
+            <small>{allowed ? '許可' : '拒否'}</small>
+            <button class="quiet" disabled={saving} onclick={() => forget(path)} title="次回の生成時に確認する">解除</button>
+          </div>
+        {/each}
+      </section>
+    {/if}
     {#if lastError}<p class="hint diagnostic">直近のエラー<br />{lastError}</p>{/if}
     {#if error}<p class="tone-remove diagnostic" role="alert">{error}</p>{/if}
     <div class="dialog-buttons">
@@ -95,6 +122,9 @@
   .dialog-buttons { margin-top: auto; padding-top: 8px; }
   .toggle { display: flex; align-items: center; gap: 8px; }
   .hint { margin: 0; font-size: .85em; color: var(--muted); }
+  .permissions { display: grid; gap: 4px; }
+  .permission { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+  .permission small { color: var(--muted); }
   .choices { display: flex; flex-wrap: wrap; gap: 10px; }
   .choices label { display: grid; flex: 1; gap: 5px; }
   select { padding: 6px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }

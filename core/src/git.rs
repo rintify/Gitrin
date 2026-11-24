@@ -3,7 +3,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{ChildStdout, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -19,6 +19,34 @@ pub(crate) enum PushResult {
 }
 
 pub static NETWORK_AUTH: std::sync::OnceLock<fn() -> Vec<String>> = std::sync::OnceLock::new();
+pub const NETWORK_DISABLED: &str = "通信はオフです\nメニューバーの通信設定からオンにできます";
+static NETWORK_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn network_enabled() -> bool {
+    NETWORK_GENERATION.load(Ordering::Acquire) % 2 == 0
+}
+
+pub fn set_network_enabled(enabled: bool) {
+    let mut generation = NETWORK_GENERATION.load(Ordering::Acquire);
+    while enabled != (generation % 2 == 0) {
+        match NETWORK_GENERATION.compare_exchange_weak(
+            generation, generation.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire,
+        ) {
+            Ok(_) => return,
+            Err(current) => generation = current,
+        }
+    }
+}
+
+pub fn network_ticket() -> Result<u64> {
+    let generation = NETWORK_GENERATION.load(Ordering::Acquire);
+    if generation % 2 == 0 { Ok(generation) } else { Err(NETWORK_DISABLED.into()) }
+}
+
+pub fn network_active(ticket: u64) -> bool {
+    NETWORK_GENERATION.load(Ordering::Acquire) == ticket
+}
+
 const STDERR_LIMIT: usize = 256 * 1024;
 
 struct Execution<'a> {
@@ -28,6 +56,7 @@ struct Execution<'a> {
     accepted: &'a [i32],
     cancel: Option<&'a AtomicBool>,
     progress: Option<ProgressReporter<'a>>,
+    network: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -63,7 +92,7 @@ impl Git {
     ) -> Result<(Vec<u8>, bool)> {
         self.collect(
             args,
-            Execution { input: None, env: &[], read_only: true, accepted: &[0], cancel: Some(cancel), progress: None },
+            Execution { input: None, env: &[], read_only: true, accepted: &[0], cancel: Some(cancel), progress: None, network: None },
             move |stdout| {
                 let mut bytes = Vec::new();
                 stdout.take((limit + 1) as u64).read_to_end(&mut bytes)?;
@@ -85,7 +114,7 @@ impl Git {
         }
         self.output(args, Execution {
             input: None, env: &[], read_only: false, accepted: &[0],
-            cancel: Some(cancel), progress: None,
+            cancel: Some(cancel), progress: None, network: None,
         })
     }
 
@@ -101,7 +130,7 @@ impl Git {
     ) -> Result<Vec<u8>> {
         self.output(
             args,
-            Execution { input: Some(input), env, read_only: false, accepted: &[0], cancel: None, progress: None },
+            Execution { input: Some(input), env, read_only: false, accepted: &[0], cancel: None, progress: None, network: None },
         )
     }
 
@@ -125,6 +154,7 @@ impl Git {
                 accepted: &[0],
                 cancel: None,
                 progress: None,
+                network: None,
             },
             |mut stdout| {
                 let mut output = Vec::new();
@@ -187,6 +217,7 @@ impl Git {
         if cancel.load(Ordering::Relaxed) {
             return Err("Git 操作をキャンセルしました".into());
         }
+        let ticket = network_ticket()?;
         let options = NETWORK_AUTH.get().map(|options| options()).unwrap_or_default();
         let mut command: Vec<&str> = options.iter().map(String::as_str).collect();
         command.extend_from_slice(subcommand);
@@ -203,6 +234,7 @@ impl Git {
                 accepted: &[0],
                 cancel: Some(cancel),
                 progress,
+                network: Some(ticket),
             },
             on_failure,
         )
@@ -224,6 +256,7 @@ impl Git {
                 accepted,
                 cancel: None,
                 progress: None,
+                network: None,
             },
         )
     }
@@ -263,6 +296,7 @@ impl Git {
                 accepted: &[0],
                 cancel: None,
                 progress: None,
+                network: None,
             },
             move |stdout| {
                 let mut reader = BufReader::new(stdout);
@@ -307,6 +341,7 @@ impl Git {
             accepted,
             cancel,
             progress,
+            network,
         } = execution;
         let mut command = Command::new(executable());
         command
@@ -348,6 +383,15 @@ impl Git {
             command.env("GIT_INDEX_FILE", index);
         }
         command.envs(env.iter().map(|(key, value)| (key, value)));
+        if !network_enabled() {
+            command
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .env("GIT_ALLOW_PROTOCOL", "file")
+                .env("GIT_LFS_SKIP_SMUDGE", "1");
+        }
+        if network.is_some_and(|ticket| !network_active(ticket)) {
+            return Err(NETWORK_DISABLED.into());
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -384,10 +428,13 @@ impl Git {
                 if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
                     break status;
                 }
-                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                let offline = network.is_some_and(|ticket| !network_active(ticket));
+                if offline || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
                     || started.elapsed() > timeout
                 {
-                    stopped = Some(if started.elapsed() > timeout {
+                    stopped = Some(if offline {
+                        "通信設定の変更により Git 操作を中断しました"
+                    } else if started.elapsed() > timeout {
                         "Git 操作がタイムアウトしました"
                     } else {
                         "Git 操作をキャンセルしました"

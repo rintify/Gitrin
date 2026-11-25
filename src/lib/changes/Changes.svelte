@@ -112,6 +112,12 @@
       include: [...plannedPaths], partial, ready: !staging && !planSyncError, save_branch: null }
   }
 
+  export async function animateCommittedFiles(next: Snapshot) {
+    if (visible && fileTree) {
+      await fileTree.swipeRemovedFiles(new Set([...next.changes.map(file => file.path), ...next.resolvedConflicts]))
+    }
+  }
+
   export function focusPath(name: string) {
     const entry = files.find(entry => entry.file.path === name)
     if (entry) select(entry.file, entry.key)

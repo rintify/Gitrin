@@ -25,6 +25,7 @@
   const windowTop = $derived(visible[0]?.top ?? 0)
   const windowHeight = $derived((visible.at(-1)?.bottom ?? 0) - windowTop)
   const crossfade = createViewCrossfade()
+  let swipedLayout: typeof layout | undefined
   let previous: typeof layout | undefined
   let activeGuide = $state.raw<{ path: string; depth: number }>()
   let pendingFocus: { top: number; focus: () => void } | undefined
@@ -65,7 +66,7 @@
 
   $effect.pre(() => {
     const next = layout
-    if (previous) {
+    if (previous && previous !== swipedLayout) {
       const before = previous
       untrack(() => {
         const a = visibleFileTreeRows(before, top, height)
@@ -76,8 +77,30 @@
         }
       })
     }
+    swipedLayout = undefined
     previous = next
   })
+
+  export async function swipeRemovedFiles(remaining: ReadonlySet<string>) {
+    if (!scroller || !content || reducedMotion()) return
+    const viewport = scroller.getBoundingClientRect()
+    const removed = Array.from(content.querySelectorAll<HTMLElement>('[data-file-path]')).filter(node => {
+      if (remaining.has(node.dataset.filePath!)) return false
+      const bounds = node.getBoundingClientRect()
+      return bounds.bottom > viewport.top && bounds.top < viewport.bottom
+    }).reverse()
+    if (!removed.length) return
+
+    swipedLayout = layout
+    const stagger = Math.min(35, 120 / Math.max(1, removed.length - 1))
+    const duration = 300 - stagger * (removed.length - 1)
+    const animations = removed.map((node, index) => node.animate([
+      { transform: 'translateX(0)', opacity: 1 },
+      { transform: 'translateX(100%)', opacity: 0 },
+    ], { duration, delay: index * stagger, easing: 'ease-in', fill: 'forwards' }))
+    await Promise.allSettled(animations.map(animation => animation.finished))
+    for (const animation of animations) animation.cancel()
+  }
 
   export async function focusFile(key: string, selector: string, smooth = false) {
     const position = layout.files.get('file:' + key)
@@ -115,7 +138,7 @@
   <div class="tree-window" bind:this={content} style:top={windowTop + 'px'} style:height={windowHeight + 'px'}>
     {#each visible as { row: entry, top: offset, key } (key)}
       {@const guideDepth = activeGuide && entry.path.startsWith(activeGuide.path) ? activeGuide.depth : entry.depth}
-      <div role="listitem" class="tree-row" style:top={offset - windowTop + 'px'} style:--gutter={entry.depth * fileTreeIndent + 'px'}
+      <div role="listitem" class="tree-row" data-file-path={entry.kind === 'file' ? entry.path : undefined} style:top={offset - windowTop + 'px'} style:--gutter={entry.depth * fileTreeIndent + 'px'}
         style:--highlight={guideDepth < entry.depth ? guideDepth * fileTreeIndent + 'px' : undefined}
         onpointerenter={() => activeGuide = entry.kind === 'directory' ? { path: entry.path, depth: entry.depth }
           : entry.parentPath ? { path: entry.parentPath, depth: entry.depth - 1 } : undefined}>
@@ -143,7 +166,7 @@
 </div>
 
 <style>
-  .tree-window { position: absolute; inset-inline: 0; }
+  .tree-window { overflow-x: clip; position: absolute; inset-inline: 0; }
   .tree-row { position: absolute; inset-inline: 0; padding-inline-start: var(--gutter); }
   .tree-row::before {
     --guide-offset: 4px;

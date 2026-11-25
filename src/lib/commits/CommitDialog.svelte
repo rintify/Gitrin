@@ -28,7 +28,7 @@
     if (missingTitle || missingBranch || submitting) return
     submitting = true
     try {
-      if (await request.submit({ title, body }, branchName.trim())) commitDialog.set(null)
+      if (await request.submit({ title, body }, branchName.trim()) && $commitDialog === request) commitDialog.set(null)
     } finally {
       submitting = false
     }

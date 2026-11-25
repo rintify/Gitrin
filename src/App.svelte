@@ -311,11 +311,14 @@
     refreshTimer = setTimeout(() => { if (!busy && !staging && !document.hidden && document.hasFocus()) void refresh() }, 140)
   }
 
-  async function refresh() {
+  async function refresh(committedRoot?: string) {
     const token = ++request
     try {
       const next = await api.snapshot()
       const paths = next ? [] : await api.recentWorktrees()
+      if (token === request && committedRoot && next?.root === committedRoot && snapshot?.root === committedRoot) {
+        await changesPanel?.animateCommittedFiles(next)
+      }
       if (token === request) {
         const opened = next && next.root !== snapshot?.root
         if (opened || resetWorkspace) {
@@ -447,6 +450,7 @@
       actionLabel = label
     }
     if (action.kind !== 'discard_all') log(label + ' を開始')
+    let committedRoot: string | undefined
     let createdCommit = false
 
     try {
@@ -505,6 +509,10 @@
         log(guidance.reason + '\n' + guidance.paths.join('\n'))
       }
       if (result.notice) log(result.notice)
+      if ((action.kind === 'commit' && !action.amend) || action.kind === 'commit_new_branch') {
+        committedRoot = root
+        commitDialog.set(null)
+      }
       if (action.kind === 'commit_new_branch' && root) {
         branchCommitResult = { name: action.name, root, head: action.head, branch: action.branch, notice: result.notice }
       }
@@ -515,7 +523,7 @@
       report(failure)
       return false
     } finally {
-      await refresh()
+      await refresh(committedRoot)
       if (createdCommit) historyStartRequest++
       if (stage) staging = false
       else {
@@ -867,7 +875,7 @@
   </Modal>
 {/if}
 
-{#if branchCommitResult && !$commitDialog && snapshot?.root === branchCommitResult.root}
+{#if branchCommitResult && !busy && !$commitDialog && snapshot?.root === branchCommitResult.root}
   {@const result = branchCommitResult}
   {@const notice = result.notice ?? (snapshot.changes.length
     ? `「${result.name}」にコミットしました\n残りの変更は現在の Changes で編集できます` : null)}

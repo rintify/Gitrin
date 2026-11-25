@@ -5,6 +5,9 @@ import type { DefaultBranchTips } from '../api.ts'
 export interface TopologyNode { oid: string; parents: string[] }
 export interface GraphNode { oid: string | null; x: number; y: number; color: number; remote: boolean; remoteOnly: boolean; parents: number; githubOnly?: boolean; incomingLeft?: boolean; incomingRight?: boolean }
 export interface GraphStroke {
+  id: string
+  /** Fraction of the merge drawing phase occupied by this connector. */
+  reveal?: [number, number]
   x1: number; y1: number; x2: number; y2: number
   color: number; dimmed?: boolean; fromColor?: number; arrow?: boolean; doubleArrow?: boolean; dashed?: boolean; controls?: [Point, Point]
   removing?: boolean
@@ -500,7 +503,16 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
 
   const connectors: GraphStroke[] = []
   const vertical: GraphStroke[][] = Array.from({ length: laneCount }, () => [])
-  function upright(lane: number, x: number, a: number, b: number, color: number, solidTop: number, coloredTop = -Infinity,
+  // Use ancestry rather than row, lane or display color to identify moving edges.
+  // A shared rail may be split into several spans of the same style.
+  const segmentCounts = new Map<string, number>()
+  function segmentId(owner: string, dashed: boolean, gray: boolean, removed: boolean) {
+    const key = owner + ':' + Number(dashed) + Number(gray) + Number(removed)
+    const index = segmentCounts.get(key) ?? 0
+    segmentCounts.set(key, index + 1)
+    return key + ':' + index
+  }
+  function upright(id: string, lane: number, x: number, a: number, b: number, color: number, solidTop: number, coloredTop = -Infinity,
     removal: boolean | [number, number][] = false) {
     const top = Math.min(a, b)
     const bottom = Math.max(a, b)
@@ -512,7 +524,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       const strokeColor = edgeColor(color, end <= coloredTop)
       const dashed = end <= solidTop
       function segment(from: number, to: number, disappearing: boolean) {
-        if (from < to) vertical[lane].push({ x1: x, y1: from, x2: x, y2: to, color: strokeColor,
+        if (from < to) vertical[lane].push({ id: segmentId(id, dashed, strokeColor === remoteOnlyColor, disappearing), x1: x, y1: from, x2: x, y2: to, color: strokeColor,
           ...(dashed ? { dashed } : {}), ...(disappearing ? { removing: true } : {}) })
       }
       if (typeof removal === 'boolean') segment(start, end, removal)
@@ -532,8 +544,8 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       start = end
     }
   }
-  function sideways(x1: number, x2: number, y: number, color: number, dashed?: boolean, disappearing?: boolean) {
-    if (x1 !== x2) connectors.push({ x1, y1: y, x2, y2: y, color, dashed, ...(disappearing ? { removing: true } : {}) })
+  function sideways(id: string, x1: number, x2: number, y: number, color: number, dashed?: boolean, disappearing?: boolean) {
+    if (x1 !== x2) connectors.push({ id: segmentId(id, !!dashed, color === remoteOnlyColor, !!disappearing), x1, y1: y, x2, y2: y, color, dashed, ...(disappearing ? { removing: true } : {}) })
   }
 
   const railTop = tracks.map(track => nodes[track.top].y)
@@ -576,8 +588,8 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       extendRail(base, node.y + radius, node.oid === null, node.remoteOnly, !!removing?.[route.child])
     }
   }
-  function curve(from: Point, a: Point, b: Point, to: Point, color: number, fromColor?: number, dimmed?: boolean, dashed?: boolean, disappearing?: boolean) {
-    connectors.push({ x1: from.x, y1: from.y, x2: to.x, y2: to.y, controls: [a, b], color, fromColor, dimmed, dashed,
+  function curve(id: string, from: Point, a: Point, b: Point, to: Point, color: number, fromColor?: number, dimmed?: boolean, dashed?: boolean, disappearing?: boolean, reveal?: [number, number]) {
+    connectors.push({ id, reveal, x1: from.x, y1: from.y, x2: to.x, y2: to.y, controls: [a, b], color, fromColor, dimmed, dashed,
       ...(disappearing ? { removing: true } : {}) })
   }
   const routeDashed = (route: Route) => nodes[route.child].oid === null
@@ -587,6 +599,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
     for (const { routes, level } of groups) {
       const base = nodes[routes[0].parent]
       const direction = Math.sign(nodes[routes[0].child].x - base.x)
+      const fork = 'fork:' + base.oid + ':' + direction
       const channel = y[row] - gap - level * lineSpacing
       const splitY = channel + radius
       const dashed = routes.every(routeDashed)
@@ -594,7 +607,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       const disappearing = !!removing && routes.every(route => removing[route.child])
       extendRail(base, splitY, dashed, remoteOnly, disappearing)
       const run = base.x + direction * radius
-      curve({ x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
+      curve(fork, { x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
         { x: run - direction * tangent, y: channel }, { x: run, y: channel }, edgeColor(base.color, remoteOnly), undefined, undefined, dashed, disappearing)
       let farthest = run
       let solidEnd = run
@@ -615,13 +628,14 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
         const removingRoute = !!removing?.[route.child]
         if (!removingRoute && (start - keptEnd) * direction > 0) keptEnd = start
         const end = channel - radius
-        curve({ x: start, y: channel }, { x: start + direction * tangent, y: channel },
+        const leg = 'leg:' + base.oid + ':' + node.oid
+        curve(leg, { x: start, y: channel }, { x: start + direction * tangent, y: channel },
           { x, y: end + tangent }, { x, y: end }, edgeColor(color, remoteOnly), edgeColor(base.color, remoteOnly), undefined, dashed, removingRoute)
-        upright(lane, x, top, end, color, solidTop, coloredTop, removingRoute)
+        upright(leg, lane, x, top, end, color, solidTop, coloredTop, removingRoute)
       }
       let start = run
       for (const end of [solidEnd, coloredEnd, farthest, ...(removing ? [keptEnd] : [])].sort((a, b) => direction * (a - b))) {
-        sideways(start, end, channel, edgeColor(base.color, direction * (end - coloredEnd) > 0),
+        sideways(fork, start, end, channel, edgeColor(base.color, direction * (end - coloredEnd) > 0),
           direction * (end - solidEnd) > 0, direction * (end - keptEnd) > 0)
         start = end
       }
@@ -643,16 +657,20 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       const dimmed = railTop[base.color] < splitY
       const color = edgeColor(base.color, node.remoteOnly)
       const x = base.x + direction * radius
-      curve({ x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
-        { x: x - direction * tangent, y: node.y }, { x, y: node.y }, color, undefined, dimmed, dashed, disappearing)
-      return { x, color: base.color, dimmed }
+      const id = 'merge:' + base.oid + ':' + node.oid
+      curve(id, { x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
+        { x: x - direction * tangent, y: node.y }, { x, y: node.y }, color, undefined, dimmed, dashed, disappearing, [0, .18])
+      return { id, x, color: base.color, dimmed }
     }).sort((a, b) => direction * (a.x - b.x))
+    const tip = node.x - direction * 10
+    const distance = tip - entries[0].x
+    const progressAt = (x: number) => .18 + .82 * (x - entries[0].x) / distance
     let dimmed = true
     for (const [index, entry] of entries.entries()) {
       dimmed &&= entry.dimmed
       const next = entries[index + 1]
-      const end = next?.x ?? node.x - direction * 10
-      if (entry.x !== end) connectors.push({ x1: entry.x, x2: end, y1: node.y, y2: node.y,
+      const end = next?.x ?? tip
+      if (entry.x !== end) connectors.push({ id: entry.id + ':shaft', reveal: [progressAt(entry.x), progressAt(end)], x1: entry.x, x2: end, y1: node.y, y2: node.y,
         color: edgeColor(index ? node.color : entry.color, node.remoteOnly), dimmed, arrow: !next, dashed,
         ...(!next && squashArrival ? { doubleArrow: true } : {}),
         ...(disappearing ? { removing: true } : {}) })
@@ -675,8 +693,9 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       }
       if (start < bottom) disappearing.push([start, bottom])
     }
+    const railId = 'rail:' + nodes[track.bottom].oid
     const rail = (from: number, to: number, color: number) =>
-      upright(track.lane, x, from, to, color, solidTop, -Infinity, disappearing.length ? disappearing : false)
+      upright(railId, track.lane, x, from, to, color, solidTop, -Infinity, disappearing.length ? disappearing : false)
     if (hasRemoteOnly) {
       // First-parent edges take their child's color. Merge any overlaps with the
       // colored portions of connectors sharing this rail.

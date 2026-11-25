@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { graphColor, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphStroke, type TopologyNode } from './graph.ts'
+import { graphTransition } from './graphMotion.ts'
 import { graphOrigin, panelPanOffset, rowPitch, zoomCamera } from './graphViewport.ts'
 import { parseDiff } from '../diff/diff.ts'
 
@@ -38,8 +39,8 @@ test('deletion highlights the merge arrow and stops the rails at the surviving p
 })
 
 function strokeGeometry(strokes: GraphStroke[]) {
-  const geometry: GraphStroke[] = []
-  for (const { dashed: _, ...stroke } of strokes) {
+  const geometry: Omit<GraphStroke, 'id'>[] = []
+  for (const { dashed: _, id: _id, ...stroke } of strokes) {
     const previous = geometry.at(-1)
     if (previous && stroke.color === previous.color && !stroke.controls && !previous.controls
       && stroke.arrow === undefined && previous.arrow === undefined
@@ -53,6 +54,30 @@ function strokeGeometry(strokes: GraphStroke[]) {
   }
   return geometry
 }
+
+test('a merge moves shared nodes and rails before drawing its curve and arrow', () => {
+  const rows = parseTopology('main root\nside root\nroot\n')
+  const before = layoutGraph(rows, ['main', 'side'], [], 'main').view(all)
+  const after = layoutGraph([commit('merge', 'main', 'side'), ...rows], ['merge', 'side'], [], 'merge').view(all)
+  const sample = graphTransition(before, after)!
+  const midway = sample(after, .21)
+  const y = (nodes: typeof before.nodes) => nodes.find(node => node.oid === 'main')!.y
+  assert.ok(y(before.nodes) < y(midway.nodes) && y(midway.nodes) < y(after.nodes))
+  const side = midway.nodes.find(node => node.oid === 'side')!
+  assert.ok(midway.strokes.some(stroke => stroke.x1 === side.x && stroke.x2 === side.x && stroke.y2 === side.y))
+  assert.equal(midway.strokes.find(stroke => stroke.arrow)!.drawn, 0)
+  const bend = sample(after, .53).strokes.find(stroke => stroke.controls && stroke.reveal)!
+  assert.ok(bend.drawn! > 0 && bend.drawn! < 1)
+  const drawing = sample(after, .8)
+  const arrow = drawing.strokes.find(stroke => stroke.arrow)!
+  assert.ok(arrow.drawn! > 0 && arrow.drawn! < 1)
+  // A newer layout starts with the exact length already on screen.
+  const interrupted = graphTransition(drawing, before)!(before, 0)
+  assert.equal(interrupted.strokes.find(stroke => stroke.arrow)?.drawn, arrow.drawn)
+  assert.equal(interrupted.nodes.find(node => node.oid === 'merge')?.leaving, true)
+  assert.equal(sample(after, 1), after)
+  assert.equal(graphTransition(after, structuredClone(after)), undefined)
+})
 
 test('the worktree uses the same vertices and edges as a new merge commit', () => {
   const rows = parseTopology('head root\nside root\nroot\n')

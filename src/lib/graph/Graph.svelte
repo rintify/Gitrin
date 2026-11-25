@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
+  import { crossfade } from 'svelte/transition'
   import * as api from '../api'
   import type { Action, Branch, BranchDeletionPreview, GraphLabel, Selection, Snapshot } from '../api'
   import { graphColor, type GraphBounds, type GraphRequest, type GraphResponse, type GraphView } from './graph'
+  import { graphTransition, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
   import { drawGraphEdges } from './drawGraphEdges'
   import { initialCamera, midpoint, panelPanOffset, zoomCamera, type Camera, type Point } from './graphViewport'
@@ -19,7 +21,7 @@
   import Dropdown from '../ui/Dropdown.svelte'
   import Manage from '../worktrees/Manage.svelte'
   import Modal from '../ui/Modal.svelte'
-  import { createViewCrossfade, fadeView, flyView, reducedMotion, slideView } from '../ui/motion'
+  import { fadeView, flyView, reducedMotion, slideView } from '../ui/motion'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
@@ -37,12 +39,15 @@
   let width = $state(0)
   let height = $state(0)
   let viewport = $state<HTMLDivElement>()
-  let graphRegion = $state<HTMLDivElement>()
-  const crossfade = createViewCrossfade()
   let canvas = $state<HTMLCanvasElement>()
   let dimmedCanvas = $state<HTMLCanvasElement>()
   let deletionCanvas = $state<HTMLCanvasElement>()
   let graph = $state.raw<GraphView>({ nodes: [], strokes: [] })
+  let frame = $state.raw<GraphFrame>({ nodes: [], strokes: [] })
+  let animationFrame = 0
+  let hasLayout = false
+  let transition: ReturnType<typeof graphTransition>
+  let progress = 0
   let size = $state.raw<Point>({ x: 0, y: 0 })
   let layoutReady = $state(false)
   let empty = $state(false)
@@ -87,9 +92,11 @@
   const comparison = $derived(choice.length === 2 ? [choice[0], choice[1]] as [Selection, Selection] : null)
   const branches = $derived(new Map(snapshot.branches.map(branch => [branch.reference, branch])))
   const selectedBranch = $derived(!comparison && single?.kind === 'branch' ? branches.get(single.reference) : undefined)
+  const [sendRef, receiveRef] = crossfade({ duration: () => reducedMotion() ? 0 : 280 })
+  let shownRefs = $state.raw<Pick<Snapshot, 'head' | 'branches'>>({ head: null, branches: [] })
   const tips = $derived.by(() => {
     const grouped = new Map<string, Branch[]>()
-    for (const branch of snapshot.branches) {
+    for (const branch of shownRefs.branches) {
       const leaves = grouped.get(branch.oid) ?? []
       leaves.push(branch)
       grouped.set(branch.oid, leaves)
@@ -211,6 +218,7 @@
     const instance = worker
     worker = undefined
     instance?.terminate()
+    cancelAnimationFrame(animationFrame)
     pulls.clear()
     cancelAnimationFrame(cameraFrame)
   })
@@ -228,7 +236,7 @@
     }
   })
   $effect(() => {
-    if (!visible) untrack(() => { closeDeletion(); contextMenu.close() })
+    if (!visible) untrack(() => { finishTransition(); closeDeletion(); contextMenu.close() })
   })
   $effect(() => {
     if (!visible || !locate || locate.stamp === handled) return
@@ -256,6 +264,38 @@
   })
   function send(message: GraphRequest) { worker?.postMessage(message) }
 
+  function finishTransition() {
+    cancelAnimationFrame(animationFrame)
+    transition = undefined
+    frame = graph
+  }
+
+  function applyGraph(view: GraphView, layout: boolean) {
+    graph = view
+    if (!layout) {
+      frame = transition?.(view, progress) ?? view
+      return
+    }
+    shownRefs = { head: snapshot.head, branches: snapshot.branches }
+    cancelAnimationFrame(animationFrame)
+    transition = hasLayout && visible && !reducedMotion() ? graphTransition(frame, view) : undefined
+    hasLayout = true
+    if (!transition) {
+      frame = view
+      return
+    }
+    const start = performance.now()
+    function advance(now: number) {
+      progress = Math.min(1, (now - start) / 560)
+      if (progress === 1) finishTransition()
+      else {
+        frame = transition!(graph, progress)
+        animationFrame = requestAnimationFrame(advance)
+      }
+    }
+    advance(start)
+  }
+
   function reset(current: Snapshot, initial: boolean, showWorktree: boolean) {
     closeDeletion()
     worker?.terminate()
@@ -277,11 +317,9 @@
         size = data.size
         layoutReady = true
         if (data.empty) {
-          crossfade(graphRegion, viewport, () => {
-            empty = true
-            graph = { nodes: [], strokes: [] }
-            loading = false
-          })
+          empty = true
+          loading = false
+          applyGraph({ nodes: [], strokes: [] }, true)
           markReady()
         } else {
           const { x, y, scale } = camera
@@ -296,14 +334,10 @@
       } else if (data.kind === 'view') {
         if (data.id <= appliedView || (layoutView && data.id < layoutView)) return
         appliedView = data.id
-        if (layoutView) {
-          layoutView = 0
-          crossfade(graphRegion, viewport, () => {
-            empty = false
-            loading = false
-            graph = data.view
-          })
-        } else graph = data.view
+        empty = false
+        loading = false
+        applyGraph(data.view, layoutView !== 0)
+        layoutView = 0
         if (!data.view.nodes.length || data.view.nodes.some(node => node.oid === null ? !current.head : node.githubOnly || labels.has(node.oid))) markReady()
       } else if (data.kind === 'deletion') {
         if (deletion?.id !== data.id) return
@@ -732,7 +766,7 @@
 
   $effect(() => {
     if (visible && canvas && dimmedCanvas && width && height) {
-      drawGraphEdges(canvas, dimmedCanvas, deletionCanvas, graph.strokes, width, height, camera)
+      drawGraphEdges(canvas, dimmedCanvas, deletionCanvas, frame.strokes, width, height, camera)
     }
   })
 </script>
@@ -746,7 +780,7 @@
 }} />
 
 <div class="graph">
-  <div class="graph-canvas-region motion-region" bind:this={graphRegion}>
+  <div class="graph-canvas-region">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="graph-viewport" role="region" aria-label="コミットグラフ、矢印キーまたはドラッグでパン、+/− またはピンチで拡大縮小" tabindex="0"
     bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height}
@@ -764,19 +798,17 @@
       <canvas class="deletion-edges" transition:fadeView bind:this={deletionCanvas} aria-hidden="true"></canvas>
     {/if}
     <div class="world" class:overview style:--unit={camera.scale + 'px'}>
-      {#each graph.nodes as commit (commit.oid)}
+      {#each frame.nodes as commit (commit.oid)}
         {@const point = screenPoint(commit)}
-        <div class="vertex" class:incoming-right={commit.incomingRight} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(commit.color, commit.remoteOnly)}>
+        <div class="vertex" inert={commit.leaving || commit.opacity === 0} style:opacity={commit.opacity} class:incoming-right={commit.incomingRight} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(commit.color, commit.remoteOnly)}>
           {#if commit.oid === null}
-            {#if showWorktree}
-              <button class="node worktree-node" class:conflicted={conflicts > 0} disabled={!!mergeSource}
-                title={worktreeTitle + ' · Changes を開く'} onclick={() => showChanges(conflicts > 0)}>
-                <span class="node-dot" aria-hidden="true">
-                  {#if conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
-                </span>
-                <span class="node-label">{worktreeTitle}</span>
-              </button>
-            {/if}
+            <button class="node worktree-node" class:conflicted={conflicts > 0} disabled={!!mergeSource}
+              title={worktreeTitle + ' · Changes を開く'} onclick={() => showChanges(conflicts > 0)}>
+              <span class="node-dot" aria-hidden="true">
+                {#if conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
+              </span>
+              <span class="node-label">{worktreeTitle}</span>
+            </button>
           {:else}
             {@const selection = { kind: 'commit' as const, oid: commit.oid }}
             {@const selected = selectionIndex(selection)}
@@ -787,16 +819,16 @@
             {@const count = pulls.envelopes.get(commit.oid)?.reduce((sum, entry) => sum + entry.messages.length, 0) ?? 0}
             {@const description = (label?.title || api.shortOid(commit.oid)) + ' · ' + api.shortOid(commit.oid)}
             <div class="commit-row">
-              <button class="node" data-anchor={'commit:' + selection.oid} class:heads={commit.oid === snapshot.head} class:selected={selected !== -1} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
+              <button class="node" data-anchor={'commit:' + selection.oid} class:heads={commit.oid === shownRefs.head} class:selected={selected !== -1} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
                 class:remote-only={commit.remoteOnly}
                 class:merge-node={commit.parents > 1}
                 class:removing={deletingOids.has(commit.oid)}
-                title={description} aria-label={description + (commit.oid === snapshot.head ? ' · HEAD' : '')}
+                title={description} aria-label={description + (commit.oid === shownRefs.head ? ' · HEAD' : '')}
                 aria-haspopup="menu" aria-pressed={selected !== -1} disabled={!!mergeSource}
                 onclick={event => clickNode(event, selection)}
                 oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
-                {#if commit.oid === snapshot.head}
-                  <span class="head-arrow" class:above={point.x < 77 || commit.incomingLeft} aria-hidden="true">HEAD</span>
+                {#if commit.oid === shownRefs.head}
+                  <span class="head-arrow" in:receiveRef|global={{ key: 'HEAD' }} out:sendRef|global={{ key: 'HEAD' }} class:above={point.x < 77 || commit.incomingLeft} aria-hidden="true">HEAD</span>
                 {/if}
                 <span class="node-dot" aria-hidden="true"></span>
                 <span class="node-label">
@@ -819,7 +851,7 @@
                   {#each tips.get(commit.oid) ?? [] as branch (branch.reference)}
                     {@const leaf = { kind: 'branch' as const, reference: branch.reference }}
                     {@const picked = selectionIndex(leaf)}
-                    <button class="leaf" data-anchor={'branch:' + branch.reference} class:remote={branch.remote} class:current={snapshot.branch === branch.reference}
+                    <button class="leaf" in:receiveRef|global={{ key: branch.reference }} out:sendRef|global={{ key: branch.reference }} data-anchor={'branch:' + branch.reference} class:remote={branch.remote} class:current={snapshot.branch === branch.reference}
                       class:selected={picked !== -1} class:target={!!mergeSource && !branch.remote && !same(leaf, mergeSource)}
                       class:removing={deletion?.ready && branch.reference === deletion.branch.reference}
                       disabled={!!mergeSource && (branch.remote || same(leaf, mergeSource))}

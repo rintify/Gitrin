@@ -1,8 +1,9 @@
-import { graphColor, mergeArrowHalfHeight, type GraphStroke } from './graph'
+import { graphColor, mergeArrowHalfHeight } from './graph'
+import { mixPoint, type RenderedStroke } from './graphMotion'
 import type { Camera } from './graphViewport'
 
 export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanvasElement,
-  deletionCanvas: HTMLCanvasElement | undefined, strokes: GraphStroke[], width: number, height: number, camera: Camera) {
+  deletionCanvas: HTMLCanvasElement | undefined, strokes: RenderedStroke[], width: number, height: number, camera: Camera) {
   const normal = canvas.getContext('2d')
   const dimmed = dimmedCanvas.getContext('2d')
   const highlight = deletionCanvas?.getContext('2d')
@@ -22,8 +23,8 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
   }
   const removalColor = highlight && deletionCanvas
     ? getComputedStyle(deletionCanvas).getPropertyValue('--deletion-color').trim() : ''
-  const contextFor = (stroke: GraphStroke) => stroke.removing && highlight ? highlight : stroke.dimmed ? dimmed : normal
-  const vertical = strokes.filter(stroke => stroke.x1 === stroke.x2 && stroke.arrow === undefined)
+  const contextFor = (stroke: RenderedStroke) => stroke.removing && highlight ? highlight : stroke.dimmed ? dimmed : normal
+  const vertical = strokes.filter(stroke => stroke.x1 === stroke.x2 && !stroke.controls && stroke.arrow === undefined && stroke.opacity !== 0)
   const dashedLine = [4, 4]
   const solidLine: number[] = []
   const gap = 3.6
@@ -35,14 +36,18 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
   }
   for (const stroke of vertical) {
     const context = contextFor(stroke)
+    context.globalAlpha = stroke.opacity ?? 1
     context.setLineDash(stroke.dashed ? dashedLine : solidLine)
     context.strokeStyle = context === highlight ? removalColor : graphColor(stroke.color)
     line(context, stroke.x1, stroke.y1, stroke.x2, stroke.y2)
   }
   for (const stroke of strokes) {
-    const { x1, y1, x2, y2, color, fromColor, arrow, doubleArrow, controls } = stroke
-    if (x1 === x2 && arrow === undefined) continue
+    const { x1, y1, y2, color, fromColor, arrow, doubleArrow, controls } = stroke
+    const drawn = stroke.drawn ?? 1
+    if (drawn <= 0 || stroke.opacity === 0 || (x1 === stroke.x2 && !controls && arrow === undefined)) continue
+    const x2 = x1 + (stroke.x2 - x1) * drawn
     const context = contextFor(stroke)
+    context.globalAlpha = stroke.opacity ?? 1
     context.setLineDash(stroke.dashed ? dashedLine : solidLine)
     const strokeColor = context === highlight ? removalColor : graphColor(color)
     context.strokeStyle = strokeColor
@@ -56,13 +61,23 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
       const [a, b] = controls
       context.beginPath()
       context.moveTo(x1, y1)
-      context.bezierCurveTo(a.x, a.y, b.x, b.y, x2, y2)
+      if (drawn === 1) context.bezierCurveTo(a.x, a.y, b.x, b.y, x2, y2)
+      else {
+        // Split the cubic at the moving tip, preserving the original curve.
+        const first = mixPoint({ x: x1, y: y1 }, a, drawn)
+        const middle = mixPoint(a, b, drawn)
+        const last = mixPoint(b, { x: stroke.x2, y: y2 }, drawn)
+        const second = mixPoint(first, middle, drawn)
+        const tip = mixPoint(second, mixPoint(middle, last, drawn), drawn)
+        context.bezierCurveTo(first.x, first.y, second.x, second.y, tip.x, tip.y)
+      }
       context.stroke()
       continue
     }
     const direction = Math.sign(x2 - x1)
-    const arrowSpacing = doubleArrow ? 12 : 0
-    const shaftEnd = arrow ? x2 - direction * (6 + arrowSpacing) : x2
+    const arrowScale = drawn === 1 ? 1 : Math.min(1, Math.abs(x2 - x1) / (doubleArrow ? 25 : 13))
+    const arrowSpacing = doubleArrow ? 12 * arrowScale : 0
+    const shaftEnd = arrow ? x2 - direction * (6 * arrowScale + arrowSpacing) : x2
     const left = Math.min(x1, shaftEnd)
     const right = Math.max(x1, shaftEnd)
     const crossings = vertical.filter(stroke => stroke.x1 > left + gap && stroke.x1 < right - gap
@@ -77,12 +92,12 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
       context.fillStyle = strokeColor
       for (const offset of doubleArrow ? [arrowSpacing, 0] : [0]) {
         const tip = x2 - direction * offset
-        const tail = tip - direction * 13
+        const tail = tip - direction * 13 * arrowScale
         context.beginPath()
         context.moveTo(tip, y2)
-        context.lineTo(tail, y2 - mergeArrowHalfHeight)
-        context.lineTo(tip - direction * 9, y2)
-        context.lineTo(tail, y2 + mergeArrowHalfHeight)
+        context.lineTo(tail, y2 - mergeArrowHalfHeight * arrowScale)
+        context.lineTo(tip - direction * 9 * arrowScale, y2)
+        context.lineTo(tail, y2 + mergeArrowHalfHeight * arrowScale)
         context.closePath()
         context.fill()
       }

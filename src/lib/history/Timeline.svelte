@@ -14,8 +14,8 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, communication, search, historyStartRequest, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
-    visible: boolean; communication: boolean; search: Search; historyStartRequest: number
+  let { visible, pushing, communication, search, historyStartRequest, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
+    visible: boolean; pushing: boolean; communication: boolean; search: Search; historyStartRequest: number
     aiOids: Set<string>
     onsearch: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void
     onsearchpath: (path: string) => void; onclearsearch: () => void
@@ -358,6 +358,8 @@
             {@const chosen = index >= lower && index <= upper}
             {@const message = commit.title || 'メッセージなし'}
             {@const isLocal = isUnpushed(commit.oid)}
+            {@const spinning = isLocal && pushing}
+            {@const markLabel = isLocal ? spinning ? 'Push 中' : 'ローカルコミット' : undefined}
             <div class="commit-row" class:active={chosen} class:current={cursor === index} style:height={rowHeight + 'px'}>
               <button type="button" class="commit-main quiet"
                 aria-pressed={chosen} aria-haspopup="menu" aria-expanded={menu?.item.oid === commit.oid}
@@ -379,9 +381,11 @@
                     <Icon name="ai" size={14} />
                   </span>
                 {/if}
-                <span class="local-icon" class:local={isLocal} title={isLocal ? 'ローカルコミット' : undefined}
+                <span class="local-icon" class:local={isLocal} class:spinning title={markLabel}
                   style:opacity={!isLocal && fadingMarks.has(commit.oid) ? markOpacity.current : undefined}
-                  aria-hidden={!isLocal} aria-label={isLocal ? 'ローカルコミット' : undefined}><Icon name="local" size={12} /></span>
+                  role="img" aria-hidden={!isLocal} aria-label={markLabel}>
+                  {#if spinning}<span class="spinner" transition:fadeView></span>{:else}<Icon name="local" size={12} />{/if}
+                </span>
               </button>
             </div>
           {/each}
@@ -423,6 +427,8 @@
     border-radius: 50%; background: var(--accent); color: var(--accent-ink);
     opacity: 0;
   }
+  .local-icon > :global(*) { grid-area: 1 / 1; }
+  .local-icon.spinning { background: transparent; }
   .local-icon.local { opacity: 1; transition: opacity var(--view-duration); }
   .history-search-actions { display: flex; align-items: center; gap: 4px; }
   .search-chip { min-height: 23px; padding: 2px 6px; border-radius: 12px; font-size: 11px;

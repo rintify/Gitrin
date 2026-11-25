@@ -592,17 +592,17 @@
 
   async function sync(kind: 'pull' | 'push') {
     if (availableSync !== kind || busy || staging) return
-    if (kind === 'pull') return run({ kind, remote: remoteName, reference: remoteRef })
+    const target = { remote: remoteName, reference: remoteRef }
+    if (kind === 'pull') return run({ kind, ...target })
+    if (local?.upstream) return run({ kind, ...target, publish: false })
 
     const shown = snapshot
     if (!shown) return
-    const target = { remote: remoteName, reference: remoteRef }
-    const publish = !local?.upstream
     const autosave = shown.changes.length ? '\nリモートの取り込みが必要な場合は、Pull と同じ手順でコミット予定の変更を保存します' : ''
-    if (!await askConfirm(remoteLabel + (publish ? ' へ Push し、upstream に設定しますか？' : ' に Push しますか？') + autosave)) return
+    if (!await askConfirm(remoteLabel + ' へ Push し、upstream に設定しますか？' + autosave)) return
     if (availableSync !== 'push' || snapshot?.root !== shown.root || snapshot.branch !== shown.branch || snapshot.head !== shown.head
-      || remoteName !== target.remote || remoteRef !== target.reference || publish !== !local?.upstream) return
-    return run({ kind, ...target, publish })
+      || remoteName !== target.remote || remoteRef !== target.reference || local?.upstream) return
+    return run({ kind, ...target, publish: true })
   }
 
   function showPublish() {
@@ -721,12 +721,12 @@
       <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}><Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} /></div>
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
-        <Timeline {historyStartRequest} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
+        <Timeline pushing={activeSync?.kind === 'push' || (publishOpen && busy)} {historyStartRequest} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
           onsearchpath={query => setHistorySearch({ kind: 'path', query })}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
         {#if githubPublish}
           <div class="history-sync" transition:fadeView>
-            <SyncButton kind="push" label="Publish" disabled={!canPublishGithub}
+            <SyncButton kind="push" label="Publish" disabled={!canPublishGithub} progress={publishOpen && busy ? null : undefined}
               title={snapshot.head ? 'GitHub に公開' : '最初のコミットを作成してください'} onclick={showPublish} />
           </div>
         {:else if historySync}

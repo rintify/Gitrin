@@ -15,7 +15,7 @@ export interface Job {
   harness: Harness
   model: string
   phase: 'queued' | 'running' | 'confirming' | 'cancelling' | 'applying'
-  prompt: { kind: PromptKind; findings: string[] } | null
+  prompt: { kind: PromptKind; findings: { kind: string; location: string; parts: { text: string; matched: boolean }[] }[] } | null
 }
 
 export const harnessNames = { codex: 'Codex', claude: 'Claude Code' }

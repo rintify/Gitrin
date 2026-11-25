@@ -200,7 +200,7 @@ pub enum Decision {
 #[derive(Clone, Serialize)]
 struct Prompt {
     kind: PromptKind,
-    findings: Vec<&'static str>,
+    findings: Vec<secrets::Finding>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

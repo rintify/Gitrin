@@ -15,3 +15,13 @@ export function zoomCamera(camera: Camera, from: Point, to: Point, factor: numbe
 export function midpoint(a: Point, b: Point): Point {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
 }
+
+/** Fit a graph control within the padded strip beside the detail panel. */
+export function panelPanOffset(left: number, controlWidth: number, availableWidth: number): number {
+  const padding = 16
+  const center = availableWidth / 2
+  const radius = Math.max(0, availableWidth * .125 - padding)
+  const firstLeft = center - radius
+  const lastLeft = Math.max(firstLeft, center + radius - controlWidth)
+  return Math.max(firstLeft, Math.min(lastLeft, left)) - left
+}

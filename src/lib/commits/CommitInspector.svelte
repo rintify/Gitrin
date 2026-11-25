@@ -12,19 +12,19 @@
   import { filePathActions } from '../files/fileActions'
   import { copyCommand } from '../ui/shortcuts'
   import Icon from '../ui/Icon.svelte'
+  import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitMarkdown from './CommitMarkdown.svelte'
-  import SelectMenu from '../ui/SelectMenu.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import { createViewCrossfade } from '../ui/motion'
   import MenuPanel from '../ui/MenuPanel.svelte'
 
   let { visible, oid, comparison = null, comparisonVersion, historyRange = null, selectionCount = 0, parent = $bindable(0),
-    splitFiles = false, waiting = false, label, swap, clear, close, actions, copyText, report, onsearchpath }: {
+    waiting = false, subject, label, swap, clear, graphLayout = false, actions, copyText, report, onsearchpath }: {
     visible: boolean; oid: string | null; comparison?: [Selection, Selection] | null; comparisonVersion?: string; parent?: number
     historyRange?: { oldest: string; newest: string } | null; selectionCount?: number; copyText?: CopyText
-    splitFiles?: boolean; waiting?: boolean; report?: (error: unknown) => void
+    subject?: string; waiting?: boolean; report?: (error: unknown) => void
     onsearchpath?: (path: string) => void
-    label?: (selection: Selection) => string; swap?: () => void; clear?: () => void; close?: () => void
+    label?: (selection: Selection) => string; swap?: () => void; clear?: () => void; graphLayout?: boolean
     actions?: Snippet<[Commit]>
   } = $props()
   const inspectorId = $props.id()
@@ -78,6 +78,9 @@
   const shownSource = $derived(presented?.source ?? null)
   const shownComparison = $derived(shownSource?.kind === 'compare' ? [shownSource.before, shownSource.after] as const : null)
   const details = $derived(presented?.details ?? null)
+  const headerOid = $derived(shownSource?.kind === 'commit' ? shownSource.oid : !presented && !comparison ? oid : null)
+  const headerSubject = $derived(shownComparison || (!presented && comparison) ? '変更を比較'
+    : details?.title || (headerOid === oid && subject) || 'メッセージなし')
   const changes = $derived(presented?.changes ?? [])
   const presentedRangeCount = $derived(presented?.count ?? 0)
   const selectedFile = $derived(presented?.file?.path ?? '')
@@ -118,9 +121,8 @@
           : { value: loaded?.changes ?? [], error: loaded?.filesError ?? '' },
       ])
       const retained = commit && previous?.source?.kind === 'commit' && previous.source.oid === commit ? previous.file?.path : undefined
-      const path = requested ?? retained ?? (!splitFiles || current?.kind === 'history_range' ? list.value[0]?.path : undefined)
-      const file = list.value.find(file => file.path === path) ??
-        ((!splitFiles || current?.kind === 'history_range') ? list.value[0] : undefined)
+      const firstFile = current?.kind === 'history_range' || current?.kind === 'compare' ? list.value[0] : undefined
+      const file = list.value.find(file => file.path === (requested ?? retained)) ?? firstFile
       const diff = current && file && active
         ? await readPart(api.diff(current, file), '')
         : { value: '', error: '' }
@@ -131,8 +133,8 @@
     void inspect().then(next => {
       if (!active) return
       const show = () => { presented = next; loading = false }
-      if (previous?.key !== key) crossfade(region, content, show)
-      else if (splitFiles && Boolean(previous.file) !== Boolean(next.file)) crossfadeDetail(detailRegion, detailContent, show)
+      if (previous?.key !== key) crossfade(region, content, show, true)
+      else if (Boolean(previous.file) !== Boolean(next.file)) crossfadeDetail(detailRegion, detailContent, show, true)
       else show()
     })
     return () => { active = false }
@@ -161,10 +163,14 @@
 <div class="inspection-region motion-region loading-region" bind:this={region} aria-busy={loading || waiting}>
   <LoadingSpinner pending={loading || waiting} label="詳細を読み込み中" />
   <div class="inspection-content" bind:this={content} inert={sourcePending}>
-{#if splitFiles}<div class="history-inspection">
-  <aside class="side changed-files" aria-labelledby="history-files-title">
+  {#if graphLayout}
+    <InspectorHeader kind={headerOid ? 'commit' : 'compare'} subject={headerSubject} />
+  {/if}
+  {#if shownComparison}{@render summary()}{/if}
+<div class="history-inspection" class:graph-layout={graphLayout}>
+  <aside class="side changed-files" aria-labelledby={inspectorId + '-files'}>
     <header class="panel-title">
-      <h2 id="history-files-title">変更されたファイル</h2>
+      <h2 id={inspectorId + '-files'}>変更されたファイル</h2>
     </header>
     {#if shownSource?.kind === 'history_range'}
       <div class="history-parent range-label">{presentedRangeCount} 件のコミットの差分</div>
@@ -187,7 +193,7 @@
                   data-copy-value={pathCopy['data-copy-value']} data-copy-label={pathCopy['data-copy-label']}
                   onclick={event => {
                     event.currentTarget.focus({ preventScroll: true })
-                    selectFile(selectedFile === file.path && shownSource?.kind !== 'history_range' ? '' : file.path)
+                    selectFile(selectedFile === file.path && shownSource?.kind === 'commit' ? '' : file.path)
                   }}
                   oncontextmenu={event => toggleFileMenu(event, file.path)}
                   oncopy={pathCopy.oncopy}
@@ -222,25 +228,6 @@
     </div>
   </section>
 </div>
-{:else}
-<section class="inspection" aria-label={shownComparison ? '2 点の比較結果' : 'コミットの詳細'}>
-  {#if close}
-    <header class="inspector-bar">
-      <strong><Icon name={shownComparison ? 'compare' : 'commit'} />{shownComparison ? '変更を比較' : 'コミット'}</strong>
-      <button class="icon quiet" aria-label="詳細を閉じる" onclick={close}><Icon name="close" /></button>
-    </header>
-  {/if}
-  {@render summary()}
-  {#if shownSource && changes.length}
-    <div class="panel-title inspect-files">
-      <SelectMenu label="変更ファイル" icon="file" bind:value={() => selectedFile, selectFile} options={changes.map(file => ({ value: file.path, label: file.path }))} />
-      <span>{changes.length} ファイル</span>
-      <DiffExpandButton view={diffView} />
-    </div>
-  {/if}
-  {@render diffBody()}
-</section>
-{/if}
   </div>
 </div>
 
@@ -298,14 +285,12 @@
           </dd>
         </div>
       </dl>
-      {#if !splitFiles && details.parents.length > 1}{@render compareParent(details)}{/if}
       {#if details.body}
         <div class="commit-description">
-          {#if splitFiles}<CommitMarkdown body={details.body} />
-          {:else}<pre class="description copyable">{details.body}</pre>{/if}
+          <CommitMarkdown body={details.body} />
         </div>
       {/if}
-      {#if !splitFiles && actions}
+      {#if actions}
         <div class="button-row">
           {@render actions(details)}
         </div>
@@ -337,7 +322,7 @@
 {#snippet diffBody()}
   <div class="loading-body loading-region">
     {#if presented}
-      {@const error = presented.diffError || presented.filesError || (!splitFiles && presented.detailsError)}
+      {@const error = presented.diffError || presented.filesError}
       {#if error}
         <div class="empty compact" role="alert">{error}</div>
       {:else if presented.file && shownSource}
@@ -357,6 +342,9 @@
 <style>
   .inspection-region, .inspection-content, .inspection { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
   .history-inspection { flex: 1; display: grid; grid-template-columns: clamp(155px, 31%, 270px) minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .graph-layout { grid-template-columns: minmax(0, 1fr) clamp(155px, 31%, 270px); }
+  .graph-layout .changed-files { grid-column: 2; grid-row: 1; border-right: 0; border-left: 1px solid var(--line); }
+  .graph-layout .inspection { grid-column: 1; grid-row: 1; }
   .changed-files .file-list { scrollbar-gutter: stable; }
   .history-parent { padding: 9px 12px; border-bottom: 1px solid var(--line); }
   .range-label { color: var(--muted); padding-inline: 13px; font-size: 11px; }
@@ -364,12 +352,8 @@
   .history-file { width: 100%; height: 28px; min-height: 28px; border-radius: 0; padding: 0 10px 0 14px; gap: 7px; text-align: left; font-weight: 400; }
   .history-file.active:hover { background: var(--selection-strong); }
   .history-file-path { flex: 1; }
-  .inspector-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
-  .inspector-bar strong { display: flex; align-items: center; gap: 8px; }
   .inspect-files { justify-content: flex-start; }
-  .inspect-files > :global(svg), .inspect-files > span { flex: none; }
-  .inspect-files > :global(.dropdown-trigger) { min-width: 0; }
-  .inspect-files > span { white-space: nowrap; font-size: 11px; color: var(--muted); }
+  .inspect-files > :global(svg) { flex: none; }
   .inspect-title { padding: 20px 17px 14px; }
   .inspect-title h2 { margin: 0; font-size: 18px; line-height: 1.4; overflow-wrap: anywhere; }
   .metadata { display: flex; flex-wrap: wrap; gap: 9px 18px; margin: 12px 0; font-size: 12px; overflow-wrap: anywhere; }
@@ -391,7 +375,6 @@
   .merge-parent-text .truncate { color: var(--muted); }
   .inspect-title .merge-comparison { margin: 10px 0 6px; }
   .commit-description { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
-  .description { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 115px; overflow: auto; margin: 0 0 10px; color: #ddd; font: 12px/1.6 var(--mono); }
   .comparison-direction { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; }
   .comparison-direction > div { display: grid; gap: 4px; background: #191919; padding: 9px; border-radius: 2px; }
   .comparison-direction span { color: var(--muted); font-size: 10px; }

@@ -12,44 +12,201 @@ static DETECTORS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     ].into_iter().map(|(name, pattern)| (name, Regex::new(pattern).expect("valid secret detector"))).collect()
 });
 
-pub fn detect(input: &CommitMessageInput) -> Vec<&'static str> {
-    find(input.text_parts())
+#[derive(Clone, serde::Serialize)]
+pub struct Finding {
+    kind: &'static str,
+    location: String,
+    parts: Vec<LinePart>,
 }
 
-fn find<'a>(parts: impl Iterator<Item = &'a str> + Clone) -> Vec<&'static str> {
-    DETECTORS
-        .iter()
-        .filter_map(|(name, pattern)| {
-            parts
-                .clone()
-                .any(|text| pattern.is_match(text))
-                .then_some(*name)
-        })
-        .collect()
+#[derive(Clone, serde::Serialize)]
+struct LinePart {
+    text: String,
+    matched: bool,
+}
+
+fn safe_path(path: &str) -> String {
+    let mut safe = std::borrow::Cow::Borrowed(path);
+    for (_, pattern) in DETECTORS.iter() {
+        if pattern.is_match(&safe) {
+            safe = std::borrow::Cow::Owned(pattern.replace_all(&safe, "［伏字］").into_owned());
+        }
+    }
+    safe.into_owned()
+}
+
+fn scan(text: &str, location: impl Fn() -> String, findings: &mut Vec<Finding>) {
+    for (kind, pattern) in DETECTORS.iter() {
+        let mut matches = pattern.find_iter(text).peekable();
+        if matches.peek().is_none() {
+            continue;
+        }
+        let mut parts = Vec::new();
+        let mut end = 0;
+        for hit in matches {
+            if end < hit.start() {
+                parts.push(LinePart {
+                    text: text[end..hit.start()].to_owned(),
+                    matched: false,
+                });
+            }
+            parts.push(LinePart {
+                text: hit.as_str().to_owned(),
+                matched: true,
+            });
+            end = hit.end();
+        }
+        if end < text.len() {
+            parts.push(LinePart {
+                text: text[end..].to_owned(),
+                matched: false,
+            });
+        }
+        findings.push(Finding {
+            kind,
+            location: location(),
+            parts,
+        });
+    }
+}
+
+fn hunk_start(range: &str, prefix: char) -> Option<usize> {
+    range.strip_prefix(prefix)?.split(',').next()?.parse().ok()
+}
+
+fn scan_patch(patch: &str, old: &str, new: &str, findings: &mut Vec<Finding>) {
+    let mut cursor = None;
+    for (index, text) in patch.lines().enumerate() {
+        if let Some(header) = text.strip_prefix("@@ ") {
+            let mut ranges = header.split_whitespace();
+            cursor = ranges
+                .next()
+                .and_then(|r| hunk_start(r, '-'))
+                .zip(ranges.next().and_then(|r| hunk_start(r, '+')));
+        }
+        let mut position = None;
+        if let Some((before, after)) = &mut cursor {
+            match text.as_bytes().first() {
+                Some(b'-') => {
+                    position = Some((old, *before, "変更前"));
+                    *before += 1;
+                }
+                Some(b'+') => {
+                    position = Some((new, *after, "変更後"));
+                    *after += 1;
+                }
+                Some(b' ') => {
+                    position = Some((new, *after, "共通行"));
+                    *before += 1;
+                    *after += 1;
+                }
+                _ => {}
+            }
+        }
+        scan(
+            text,
+            || match position {
+                Some((path, line, side)) => format!("{} · {side} {line} 行目", safe_path(path)),
+                None => format!("{} · 差分ヘッダー {} 行目", safe_path(new), index + 1),
+            },
+            findings,
+        );
+    }
+}
+
+pub fn detect(input: &CommitMessageInput) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (patch, old, new) in input.patches() {
+        scan_patch(patch, old, new, &mut findings);
+    }
+    for (name, path) in input.filenames() {
+        scan(
+            name,
+            || format!("{} · ファイル名", safe_path(path)),
+            &mut findings,
+        );
+    }
+    for (message, id) in input.messages() {
+        for (index, text) in message.lines().enumerate() {
+            scan(
+                text,
+                || {
+                    format!(
+                        "コミット {} のメッセージ · {} 行目",
+                        id.chars().take(8).collect::<String>(),
+                        index + 1
+                    )
+                },
+                &mut findings,
+            );
+        }
+    }
+    findings
 }
 
 #[cfg(test)]
 mod tests {
-    use super::find;
+    use super::*;
 
     #[test]
-    fn matches_added_removed_and_previous_text_without_returning_secret_values() {
-        let samples = [
-            String::from("+-----BEGIN OPENSSH PRIVATE KEY-----"),
-            format!("-OLD=ghp_{}", "0".repeat(36)),
-            String::from("+Authorization: Bearer sample.test.value"),
-            String::from("Previous message referenced https://test:sample-value@example.test"),
-            String::from("+export SERVICE_PASSWORD='sample-value'"),
-        ];
-        assert_eq!(find(samples.iter().map(String::as_str)).len(), 5);
-        assert!(find(
+    fn reports_source_lines_and_matches_across_hunks() {
+        let patch = format!("@@ -7,2 +9,2 @@\n context\n-OLD=ghp_{}\n+Authorization: Bearer sample.test.value\n@@ -40 +51 @@\n-----BEGIN OPENSSH PRIVATE KEY-----\n+export SERVICE_PASSWORD='sample-value'", "0".repeat(36));
+        let mut found = Vec::new();
+        scan_patch(&patch, "old/file", "new/file", &mut found);
+        assert_eq!(
+            found
+                .iter()
+                .map(|f| f.location.as_str())
+                .collect::<Vec<_>>(),
             [
-                "+const tokens = parser.read()",
-                "+API_TOKEN=$API_TOKEN",
-                "Update tests"
+                "old/file · 変更前 8 行目",
+                "new/file · 変更後 10 行目",
+                "old/file · 変更前 40 行目",
+                "new/file · 変更後 51 行目"
             ]
-            .into_iter()
-        )
-        .is_empty());
+        );
+        scan(
+            "Previous message referenced https://test:sample-value@example.test",
+            || "message".into(),
+            &mut found,
+        );
+        assert_eq!(found.len(), 5);
+        let source: String = found[3]
+            .parts
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect();
+        assert_eq!(source, "+export SERVICE_PASSWORD='sample-value'");
+        assert_eq!(
+            found[1]
+                .parts
+                .iter()
+                .find(|part| part.matched)
+                .unwrap()
+                .text,
+            "Bearer sample.test.value"
+        );
+        assert_eq!(safe_path("a/password=sample-value"), "a/［伏字］");
+        scan("+API_TOKEN=$API_TOKEN", String::new, &mut found);
+        assert_eq!(found.len(), 5);
+    }
+    #[test]
+    fn preserves_unicode_and_highlights_each_occurrence() {
+        let line = "  🧪 設定 password=demo-one と password=demo-two // 保持";
+        let mut findings = Vec::new();
+        scan(line, || "test".to_owned(), &mut findings);
+        let parts = &findings[0].parts;
+        assert_eq!(
+            parts.iter().map(|p| p.text.as_str()).collect::<String>(),
+            line
+        );
+        assert_eq!(
+            parts
+                .iter()
+                .filter(|p| p.matched)
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>(),
+            ["password=demo-one", "password=demo-two"]
+        );
     }
 }

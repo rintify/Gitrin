@@ -87,7 +87,7 @@
             scroll = scroller.scrollTop
           })
         }
-        if (changed && followAnchor) crossfade(viewport, content, present)
+        if (changed && followAnchor) crossfade(viewport, content, present, changedFile)
         else present()
       } else if (data.id === readyId) {
         if (data.kind === 'view') slice = data.slice

@@ -5,12 +5,13 @@
   import { graphColor, type GraphBounds, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import GraphWorker from './graph.worker?worker'
   import { drawGraphEdges } from './drawGraphEdges'
-  import { initialCamera, midpoint, zoomCamera, type Camera, type Point } from './graphViewport'
+  import { initialCamera, midpoint, panelPanOffset, zoomCamera, type Camera, type Point } from './graphViewport'
   import { askConfirm, askText } from '../ui/dialog'
   import type { CopyText } from '../clipboard'
   import { createPullRequestGraph } from '../github/pullRequestGraph.svelte'
   import { pullState, type PullGraphData, type PullRequest } from '../github/pullRequests'
   import PullRequestPanel from '../github/PullRequestPanel.svelte'
+  import BranchInspector from './BranchInspector.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Icon from '../ui/Icon.svelte'
   import Avatar from '../ui/Avatar.svelte'
@@ -22,10 +23,11 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, snapshot, communication, busy, run, report, locate, onready, openWorktree, showChanges, copyText }: {
+  let { visible, snapshot, communication, busy, run, report, locate, onready, openWorktree, showChanges, onsearchpath, copyText }: {
     visible: boolean; snapshot: Snapshot; communication: boolean; busy: boolean; run: (action: Action) => Promise<boolean>
     openWorktree: (path: string, newWindow: boolean) => Promise<boolean>
     showChanges: (selectConflict: boolean) => void
+    onsearchpath: (path: string) => void
     copyText: CopyText
     report: (error: unknown) => void; locate: { oid: string; stamp: number } | null; onready?: (root: string) => void
   } = $props()
@@ -84,6 +86,7 @@
   const single = $derived(choice.at(-1))
   const comparison = $derived(choice.length === 2 ? [choice[0], choice[1]] as [Selection, Selection] : null)
   const branches = $derived(new Map(snapshot.branches.map(branch => [branch.reference, branch])))
+  const selectedBranch = $derived(!comparison && single?.kind === 'branch' ? branches.get(single.reference) : undefined)
   const tips = $derived.by(() => {
     const grouped = new Map<string, Branch[]>()
     for (const branch of snapshot.branches) {
@@ -97,11 +100,58 @@
   const pulls = createPullRequestGraph()
   let sentPulls = $state.raw<PullGraphData>()
   const retainedByPull = $derived(new Set(sentPulls?.commits.map(commit => commit.oid)))
-  let pullPanel = $state.raw<{ number: number } | { oid: string; details: boolean } | null>(null)
+  let pullPanel = $state.raw<{ number: number; anchorKey: string } | { oid: string; details: boolean } | null>(null)
   let pullContext = ''
   const selectedNumber = $derived(pullPanel && 'number' in pullPanel ? pullPanel.number : undefined)
   const selectedPull = $derived(pulls.requests.find(pull => pull.summary.number === selectedNumber))
   const panelOid = $derived(pullPanel && 'oid' in pullPanel ? pullPanel.oid : undefined)
+  const anchorKey = $derived.by(() => {
+    if (deletion || mergeSource) return null
+    if (pullPanel && 'number' in pullPanel) return pullPanel.anchorKey
+    if (pullPanel) return (pullPanel.details ? 'commit:' : 'mail:') + pullPanel.oid
+    if (!single) return null
+    return single.kind === 'commit' ? 'commit:' + single.oid : 'branch:' + single.reference
+  })
+
+  const panelTarget = $derived(inspector || pullPanel ? anchorKey : null)
+  const selectedTitle = $derived(panelTarget?.startsWith('commit:') ? labels.get(panelTarget.slice(7))?.title : undefined)
+  const detailWidth = $derived(width * .55)
+  const panelWidth = $derived(selectedBranch && !pullPanel ? Math.min(320, detailWidth) : detailWidth)
+  let lastAnchor: { key: string; left: number; width: number } | undefined
+
+  // Wait for a located node to enter the virtualized view before measuring its rendered label.
+  $effect(() => {
+    if (!visible || !anchorKey || !viewport || !width || !height) return
+    const key = anchorKey
+    // Re-selecting the same item after a manual pan must also reveal it.
+    if (!pullPanel) void choice
+    // Labels are loaded asynchronously and can change the measured width.
+    void selectedTitle
+    const element = viewport.querySelector<HTMLElement>('[data-anchor="' + CSS.escape(key) + '"]')
+    const viewLeft = viewport.getBoundingClientRect().left
+    const availableWidth = panelTarget ? width - panelWidth : width
+    const current = untrack(() => camera)
+    if (element && element.getClientRects().length) {
+      const rect = element.getBoundingClientRect()
+      lastAnchor = { key, left: (rect.left - viewLeft - current.x) / current.scale, width: rect.width / current.scale }
+    } else if (lastAnchor?.key !== key) {
+      void graph
+      return
+    }
+    const shift = panelPanOffset(lastAnchor.left * current.scale + current.x, lastAnchor.width * current.scale, availableWidth)
+    untrack(() => {
+      cancelAnimationFrame(cameraFrame)
+      if (shift) moveCamera({ ...current, x: current.x + shift }, 200)
+    })
+  })
+
+  function closePanel() {
+    inspector = false
+    pullPanel = null
+    cancelAnimationFrame(cameraFrame)
+    viewport?.focus({ preventScroll: true })
+  }
+
   const conversationPulls = $derived.by(() => {
     if (selectedPull) return [selectedPull]
     if (!pullPanel || !('oid' in pullPanel) || pullPanel.details) return []
@@ -146,11 +196,13 @@
       () => visible && communication && conversationPulls.some(item => item.summary.number === pull.summary.number)) })
   })
 
-  function openPull(number: number) {
+  function openPull(number: number, oid?: string) {
     if (deletion || mergeSource) return
+    const anchorKey = oid ? 'pull:' + number + ':' + oid : panelTarget
+    if (!anchorKey) return
     inspector = false
     comparing = false
-    pullPanel = { number }
+    pullPanel = { number, anchorKey }
   }
 
   onDestroy(() => {
@@ -264,11 +316,13 @@
         const pending = pendingSeek
         cancelSeek()
         if (!visible || !data.point) return
-        focusNode(data.point)
         if (pending.select) {
           mergeSource = null
-          void choose({ kind: 'commit', oid: pending.oid })
-        }
+          const point = screenPoint(data.point)
+          if (point.y < 16 || point.y > height - 16 || !graph.nodes.some(node => node.oid === pending.oid)) {
+            focusNode(data.point, () => choose({ kind: 'commit', oid: pending.oid }))
+          } else void choose({ kind: 'commit', oid: pending.oid })
+        } else focusNode(data.point)
       }
     }
     const failed = (error: unknown) => {
@@ -339,10 +393,11 @@
     }
   }
 
-  function moveCamera(target: Camera, duration: number) {
+  function moveCamera(target: Camera, duration: number, done?: () => void) {
     cancelAnimationFrame(cameraFrame)
     if (!duration || reducedMotion()) {
       camera = target
+      done?.()
       return
     }
     const start = camera
@@ -353,13 +408,14 @@
       camera = { x: start.x + (target.x - start.x) * ease, y: start.y + (target.y - start.y) * ease,
         scale: start.scale + (target.scale - start.scale) * ease }
       if (progress < 1) cameraFrame = requestAnimationFrame(animate)
+      else done?.()
     }
     cameraFrame = requestAnimationFrame(animate)
   }
 
-  function focusNode(point: Point) {
+  function focusNode(point: Point, done?: () => void) {
     moveCamera({ scale: camera.scale, x: Math.min(150, width * .18) - point.x * camera.scale,
-      y: Math.max(115, height * .4) - point.y * camera.scale }, 280)
+      y: Math.max(115, height * .4) - point.y * camera.scale }, 280, done)
   }
 
   function seek(oid: string, select = false) {
@@ -666,6 +722,7 @@
 </script>
 
 <svelte:window onkeydown={event => {
+  if (event.key === 'Escape' && visible && panelTarget && !menu && !document.querySelector('[role=menu], dialog[open]')) closePanel()
   if (event.key === 'Escape' && visible && deletion && !busy) {
     event.preventDefault()
     closeDeletion(true)
@@ -681,7 +738,10 @@
     onpointerdown={pointerDown} onpointermove={pointerMove} onpointerup={pointerEnd} onlostpointercapture={event => { if (event.target === viewport) pointerEnd(event) }} onpointercancel={pointerEnd}
     onpointerleave={event => { if (!viewport?.hasPointerCapture(event.pointerId)) pointerEnd(event) }}
     onkeydown={keyboardPan} oncontextmenu={event => event.preventDefault()}
-    onclickcapture={event => { if (moved && event.detail) { event.stopPropagation(); moved = false } }}>
+    onclickcapture={event => {
+      if (moved && event.detail) { event.stopPropagation(); moved = false }
+      else if (panelTarget && event.target === viewport) closePanel()
+    }}>
     <canvas class="dimmed-edges" bind:this={dimmedCanvas} aria-hidden="true"></canvas>
     <canvas class="commit-edges" bind:this={canvas} aria-hidden="true"></canvas>
     {#if deletion?.ready}
@@ -711,7 +771,7 @@
             {@const count = pulls.envelopes.get(commit.oid)?.reduce((sum, entry) => sum + entry.messages.length, 0) ?? 0}
             {@const description = (label?.title || api.shortOid(commit.oid)) + ' · ' + api.shortOid(commit.oid)}
             <div class="commit-row">
-              <button class="node" class:heads={commit.oid === snapshot.head} class:selected={selected !== -1} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
+              <button class="node" data-anchor={'commit:' + selection.oid} class:heads={commit.oid === snapshot.head} class:selected={selected !== -1} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
                 class:remote-only={commit.remoteOnly}
                 class:merge-node={commit.parents > 1}
                 class:removing={deletingOids.has(commit.oid)}
@@ -731,7 +791,7 @@
                 {#if selected !== -1 && (comparison || comparing)}<sup>{selected + 1}</sup>{/if}
               </button>
               {#if count > 0}
-                <button class="pr-mail quiet" data-pr-control title={count + ' 件の PR メッセージ'}
+                <button class="pr-mail quiet" data-anchor={'mail:' + selection.oid} data-pr-control title={count + ' 件の PR メッセージ'}
                   aria-label={description + ' · ' + count + ' 件の PR メッセージ'} disabled={!!mergeSource || !!deletion}
                   onclick={() => { inspector = false; comparing = false; pullPanel = { oid: selection.oid, details: false } }}>
                   <Icon name="mail" size={Math.max(10, 13 * camera.scale)} />{count}
@@ -743,7 +803,7 @@
                   {#each tips.get(commit.oid) ?? [] as branch (branch.reference)}
                     {@const leaf = { kind: 'branch' as const, reference: branch.reference }}
                     {@const picked = selectionIndex(leaf)}
-                    <button class="leaf" class:remote={branch.remote} class:current={snapshot.branch === branch.reference}
+                    <button class="leaf" data-anchor={'branch:' + branch.reference} class:remote={branch.remote} class:current={snapshot.branch === branch.reference}
                       class:selected={picked !== -1} class:target={!!mergeSource && !branch.remote && !same(leaf, mergeSource)}
                       class:removing={deletion?.ready && branch.reference === deletion.branch.reference}
                       disabled={!!mergeSource && (branch.remote || same(leaf, mergeSource))}
@@ -757,11 +817,11 @@
                   {#each pullsAt.get(commit.oid) ?? [] as pull (pull.summary.number)}
                     {@const status = pullState(pull.summary)}
                     {@const atHead = commit.oid === pull.anchor}
-                    <button class="leaf pr-badge" data-pr-control class:active={selectedPull?.summary.number === pull.summary.number}
+                    <button class="leaf pr-badge" data-anchor={'pull:' + pull.summary.number + ':' + commit.oid} data-pr-control class:active={selectedPull?.summary.number === pull.summary.number}
                       style:--pr-color={status.color} disabled={!!deletion || !!mergeSource}
                       title={status.label + ' · #' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName}
                       aria-label={status.label + ' · PR #' + pull.summary.number + ' ' + pull.summary.title}
-                      onclick={() => openPull(pull.summary.number)}>
+                      onclick={() => openPull(pull.summary.number, commit.oid!)}>
                       <Icon name={status.icon} size={Math.max(10, 12 * camera.scale)} />
                       <span class="truncate">{atHead ? '#' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName : 'PR #' + pull.summary.number}</span>
                     </button>
@@ -849,31 +909,34 @@
     </aside>
   {/if}
 
-  {#if pullPanel && !deletion && !mergeSource}
-    <div class="graph-inspector" transition:flyView={{ x: 12 }}>
-      <PullRequestPanel pull={selectedPull} oid={panelOid}
-        commit={pullPanel && 'oid' in pullPanel && pullPanel.details ? pulls.labels.get(pullPanel.oid) : undefined}
-        entries={selectedPull ? pulls.entries.filter(entry => entry.number === selectedPull?.summary.number)
-          : panelOid ? pulls.envelopes.get(panelOid) ?? [] : []}
-        loading={conversationPulls.some(pull => pulls.reading === pull.summary.number)}
-        error={failedConversation && pulls.errors.get(failedConversation.summary.number)}
-        retry={() => failedConversation && pulls.retry(failedConversation.summary.number)}
-        close={() => { pullPanel = null; viewport?.focus({ preventScroll: true }) }}
-        showPull={openPull} {seek} {report} />
-    </div>
-  {/if}
-  {#if inspector && single && !pullPanel}
-    <div class="graph-inspector" transition:flyView={{ x: 12 }}>
-      <CommitInspector {visible} oid={selectionOid(single)} {comparison}
-        comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {label} {copyText}
-        close={() => inspector = false} swap={() => choice = [...choice].reverse()} clear={() => choice = choice.slice(-1)}>
-        {#snippet actions()}
-          {#if single}
-            <button class="quiet" onclick={() => single && compareFrom(single)}><Icon name="compare" />ここから比較</button>
-            <button class="quiet" disabled={busy} onclick={() => single && move(single)}><Icon name="move" />移動</button>
-          {/if}
-        {/snippet}
-      </CommitInspector>
+  {#if panelTarget}
+    <div class="graph-inspector" style:width={panelWidth + 'px'} transition:flyView={{ x: panelWidth }}>
+      {#if pullPanel}
+        <PullRequestPanel pull={selectedPull} oid={panelOid}
+          commit={pullPanel && 'oid' in pullPanel && pullPanel.details ? pulls.labels.get(pullPanel.oid) : undefined}
+          entries={selectedPull ? pulls.entries.filter(entry => entry.number === selectedPull?.summary.number)
+            : panelOid ? pulls.envelopes.get(panelOid) ?? [] : []}
+          loading={conversationPulls.some(pull => pulls.reading === pull.summary.number)}
+          error={failedConversation && pulls.errors.get(failedConversation.summary.number)}
+          retry={() => failedConversation && pulls.retry(failedConversation.summary.number)}
+          showPull={openPull} {seek} {report} />
+      {:else if selectedBranch && single}
+        {#key selectedBranch.reference}
+          <BranchInspector branch={selectedBranch} {snapshot} {visible} {communication} {copyText} {report} onlocate={oid => seek(oid, true)} {busy}
+            compare={() => single && compareFrom(single)} move={() => single && move(single)} />
+        {/key}
+      {:else if single}
+        <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
+          comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {label} {copyText}
+          graphLayout {report} {onsearchpath} swap={() => choice = [...choice].reverse()} clear={() => choice = choice.slice(-1)}>
+          {#snippet actions()}
+            {#if single}
+              <button class="quiet" onclick={() => single && compareFrom(single)}><Icon name="compare" />ここから比較</button>
+              <button class="quiet" disabled={busy} onclick={() => single && move(single)}><Icon name="move" />移動</button>
+            {/if}
+          {/snippet}
+        </CommitInspector>
+      {/if}
     </div>
   {/if}
   {#if menu}
@@ -987,7 +1050,7 @@
   .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }
   .graph-hint { padding: 4px 7px; border-radius: 2px; background: #080808e8; color: #ababab; font-size: 11px; }
   .graph-empty { position: absolute; inset: 0; pointer-events: none; }
-  .graph-inspector { display: flex; flex-direction: column; position: absolute; top: 13px; bottom: 13px; right: 13px; width: min(390px, 41%); background: #080808; border: 1px solid #363636; border-radius: 2px; box-shadow: 0 8px 32px #000d; }
+  .graph-inspector { display: flex; flex-direction: column; position: absolute; inset: 0 0 0 auto; transition: width var(--view-duration) ease-out; background: #080808; border-left: 1px solid var(--line); }
   .deletion-panel {
     position: absolute; top: 15px; right: 14px; width: min(290px, 39%); padding: 14px;
     background: #151515; border: 1px solid #49363b; border-radius: 3px; box-shadow: 0 8px 26px #000c;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { graphColor, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphStroke, type TopologyNode } from './graph.ts'
-import { graphOrigin, rowPitch, zoomCamera } from './graphViewport.ts'
+import { graphOrigin, panelPanOffset, rowPitch, zoomCamera } from './graphViewport.ts'
 import { parseDiff } from '../diff/diff.ts'
 
 const commit = (oid: string, ...parents: string[]): TopologyNode => ({ oid, parents })
@@ -364,4 +364,12 @@ test('a deep graph viewport returns only nearby nodes and keeps its continuous t
   assert.equal(strokes.length, 1)
   assert.equal(strokes[0].x1, center.x)
   assert.equal(strokes[0].y2, graph.locate('99999')!.y)
+})
+
+test('selection stays inside the middle quarter of the visible graph with 16px padding', () => {
+  assert.equal(panelPanOffset(400, 120, 1000), 0)
+  assert.equal(panelPanOffset(200, 120, 1000), 191)
+  assert.equal(panelPanOffset(700, 120, 1000), -211)
+  assert.equal(panelPanOffset(110, 30, 250), 0)
+  assert.equal(panelPanOffset(16, 300, 250), 93.75)
 })

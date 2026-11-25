@@ -2,18 +2,18 @@
   import { slideView } from '../ui/motion'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import Icon from '../ui/Icon.svelte'
+  import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitMarkdown from '../commits/CommitMarkdown.svelte'
   import { openWebLink } from '../api'
   import { pullState, type PullCommit, type PullConversation, type PullRequest } from './pullRequests'
 
-  let { pull, commit, oid, entries, loading, error, close, retry, showPull, seek, report }: {
+  let { pull, commit, oid, entries, loading, error, retry, showPull, seek, report }: {
     pull?: PullRequest
     commit?: PullCommit
     oid?: string
     entries: PullConversation[]
     loading: boolean
     error?: string
-    close: () => void
     retry: () => void
     showPull: (number: number) => void
     seek: (oid: string) => void
@@ -25,10 +25,13 @@
 </script>
 
 <aside aria-label={summary ? 'PR の会話' : commit ? 'コミットの詳細' : 'コミットの会話'}>
+  {#if commit && !summary}
+    <InspectorHeader subject={commit.messageHeadline || 'メッセージなし'} />
+  {:else}
   <header>
-    <span>{summary ? 'PR #' + summary.number : commit ? 'コミット' : 'コミットの会話'}</span>
-    <button class="icon quiet" aria-label="閉じる" onclick={close}><Icon name="close" /></button>
+    <span>{summary ? 'PR #' + summary.number : 'コミットの会話'}</span>
   </header>
+  {/if}
   <div class="panel-body loading-region" aria-busy={loading}>
     <LoadingSpinner pending={loading} label="会話を読み込み中" />
     {#if summary && status && pull}

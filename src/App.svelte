@@ -296,6 +296,11 @@
     searchTask = searchTask.then(api.closeHistorySearch).catch(report)
   }
 
+  function showFileHistory(query: string) {
+    selectPage('History')
+    setHistorySearch({ kind: 'path', query })
+  }
+
   function setHistorySearch(search: Search) {
     closeSearch()
     historySearch = search
@@ -721,9 +726,11 @@
       <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}><Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} /></div>
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
+        {#key JSON.stringify([historySearch.kind, historySearch.query])}
         <Timeline pushing={activeSync?.kind === 'push' || (publishOpen && busy)} {historyStartRequest} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
-          onsearchpath={query => setHistorySearch({ kind: 'path', query })}
+          onsearchpath={showFileHistory}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
+        {/key}
         {#if githubPublish}
           <div class="history-sync" transition:fadeView>
             <SyncButton kind="push" label="Publish" disabled={!canPublishGithub} progress={publishOpen && busy ? null : undefined}
@@ -745,7 +752,7 @@
           </div>
         {/if}
       </div>
-      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showChanges} {copyText} onready={graphReady} /></div>
+      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} /></div>
       </div>
       {/key}
     {:else if initial}

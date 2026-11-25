@@ -15,7 +15,7 @@ export function createViewCrossfade() {
   let frame: HTMLElement | undefined
   let request = 0
 
-  return (region: HTMLElement | undefined, view: HTMLElement | undefined, update?: () => void) => {
+  return (region: HTMLElement | undefined, view: HTMLElement | undefined, update?: () => void, incomingOnly = false) => {
     const current = ++request
     if (!region || !view || reducedMotion() || !view.getClientRects().length || getComputedStyle(view).visibility === 'hidden') {
       frame?.remove()
@@ -24,6 +24,15 @@ export function createViewCrossfade() {
       return
     }
 
+    if (incomingOnly) {
+      frame?.remove()
+      frame = undefined
+      update?.()
+      void tick().then(() => {
+        if (current === request && view.isConnected) view.animate([{ opacity: 0 }, { opacity: 1 }], { duration: motionDuration, easing: 'ease-out' })
+      })
+      return
+    }
     const previous = view.cloneNode(true) as HTMLElement
     previous.classList.add('motion-frame')
     previous.inert = true
@@ -34,6 +43,8 @@ export function createViewCrossfade() {
     for (const [index, node] of originalNodes.entries()) {
       const copy = copiedNodes[index]
       copy.removeAttribute('id')
+      // A transition frame must not uncheck the live radio button when it enters the document.
+      if (copy instanceof HTMLInputElement && copy.type === 'radio') copy.removeAttribute('name')
       if (node instanceof HTMLCanvasElement && copy instanceof HTMLCanvasElement && node.width && node.height) {
         copy.getContext('2d')?.drawImage(node, 0, 0)
       }

@@ -14,12 +14,25 @@ pub struct CommitMessageInput {
     filenames: Vec<String>,
     previous_messages: Vec<String>,
     truncated: bool,
+    #[serde(skip)]
+    patch_paths: Vec<(String, String)>,
+    #[serde(skip)]
+    filename_paths: Vec<String>,
+    #[serde(skip)]
+    message_ids: Vec<String>,
 }
 
 impl CommitMessageInput {
-    pub fn text_parts(&self) -> impl Iterator<Item = &str> + Clone {
-        self.patches.iter().chain(&self.filenames).chain(&self.previous_messages)
-            .map(String::as_str)
+    pub fn patches(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.patches.iter().zip(&self.patch_paths).map(|(patch, (old, new))| (patch.as_str(), old.as_str(), new.as_str()))
+    }
+
+    pub fn filenames(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.filenames.iter().zip(&self.filename_paths).map(|(name, path)| (name.as_str(), path.as_str()))
+    }
+
+    pub fn messages(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.previous_messages.iter().zip(&self.message_ids).map(|(message, id)| (message.as_str(), id.as_str()))
     }
 }
 
@@ -43,6 +56,9 @@ impl Repository {
         let (listed, truncated) = self.git.read_prefix(&args, 4 * DIFF_LIMIT, cancel)?;
         let mut fields = listed.split(|byte| *byte == 0);
         let mut context = CommitMessageInput {
+            patch_paths: Vec::new(),
+            filename_paths: Vec::new(),
+            message_ids: Vec::new(),
             patches: Vec::new(),
             filenames: Vec::new(),
             previous_messages: Vec::new(),
@@ -116,6 +132,7 @@ impl Repository {
                                 })
                             {
                                 remaining -= patch.len();
+                                context.patch_paths.push((old_path.to_owned(), path.to_owned()));
                                 context.patches.push(patch);
                                 continue;
                             }
@@ -125,6 +142,7 @@ impl Repository {
                 }
             }
             remaining -= filename.len() + 1;
+            context.filename_paths.push(decode(path));
             context.filenames.push(filename);
         }
         if let Some(parent) = commit.parents.first() {
@@ -134,23 +152,22 @@ impl Repository {
                     "--first-parent",
                     "-5",
                     "-z",
-                    "--format=%B",
+                    "--format=%H%x00%B",
                     parent,
                     "--",
                 ],
                 5 * 64 * 1024,
                 cancel,
             )?;
-            context.previous_messages = messages
-                .split(|b| *b == 0)
-                .filter(|message| !message.is_empty())
-                .map(|message| {
-                    decode(&message[..message.len().min(HISTORY_LIMIT)])
-                        .trim()
-                        .to_owned()
-                })
-                .filter(|message| message.lines().next() != Some(TEMPORARY_TITLE))
-                .collect();
+            let mut parts = messages.split(|b| *b == 0);
+            while let (Some(id), Some(raw)) = (parts.next(), parts.next()) {
+                if raw.is_empty() { continue; }
+                let message = decode(&raw[..raw.len().min(HISTORY_LIMIT)]).trim().to_owned();
+                if message.lines().next() != Some(TEMPORARY_TITLE) {
+                    context.message_ids.push(decode(id));
+                    context.previous_messages.push(message);
+                }
+            }
         }
         Ok(context)
     }

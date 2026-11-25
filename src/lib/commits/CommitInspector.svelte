@@ -2,7 +2,6 @@
   import { untrack } from 'svelte'
   import * as api from '../api'
   import type { Commit, DiffSource, FileDiff, Selection } from '../api'
-  import type { Snippet } from 'svelte'
   import { copyFilePath, copyShortcut, type CopyText } from '../clipboard'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import DiffView from '../diff/DiffView.svelte'
@@ -19,13 +18,12 @@
   import MenuPanel from '../ui/MenuPanel.svelte'
 
   let { visible, oid, comparison = null, comparisonVersion, historyRange = null, selectionCount = 0, parent = $bindable(0),
-    waiting = false, subject, label, swap, clear, graphLayout = false, actions, copyText, report, onsearchpath }: {
+    waiting = false, subject, label, swap, clear, graphLayout = false, compact = false, onexpand, copyText, report, onsearchpath }: {
     visible: boolean; oid: string | null; comparison?: [Selection, Selection] | null; comparisonVersion?: string; parent?: number
     historyRange?: { oldest: string; newest: string } | null; selectionCount?: number; copyText?: CopyText
     subject?: string; waiting?: boolean; report?: (error: unknown) => void
     onsearchpath?: (path: string) => void
-    label?: (selection: Selection) => string; swap?: () => void; clear?: () => void; graphLayout?: boolean
-    actions?: Snippet<[Commit]>
+    label?: (selection: Selection) => string; swap?: () => void; clear?: () => void; graphLayout?: boolean; compact?: boolean; onexpand?: () => void
   } = $props()
   const inspectorId = $props.id()
   type Inspection = {
@@ -167,7 +165,7 @@
     <InspectorHeader kind={headerOid ? 'commit' : 'compare'} subject={headerSubject} />
   {/if}
   {#if shownComparison}{@render summary()}{/if}
-<div class="history-inspection" class:graph-layout={graphLayout}>
+<div class="history-inspection" class:graph-layout={graphLayout} class:compact-layout={compact}>
   <aside class="side changed-files" aria-labelledby={inspectorId + '-files'}>
     <header class="panel-title">
       <h2 id={inspectorId + '-files'}>変更されたファイル</h2>
@@ -193,7 +191,8 @@
                   data-copy-value={pathCopy['data-copy-value']} data-copy-label={pathCopy['data-copy-label']}
                   onclick={event => {
                     event.currentTarget.focus({ preventScroll: true })
-                    selectFile(selectedFile === file.path && shownSource?.kind === 'commit' ? '' : file.path)
+                    if (compact) onexpand?.()
+                    selectFile(!compact && selectedFile === file.path && shownSource?.kind === 'commit' ? '' : file.path)
                   }}
                   oncontextmenu={event => toggleFileMenu(event, file.path)}
                   oncopy={pathCopy.oncopy}
@@ -212,7 +211,7 @@
   </aside>
   <section class="inspection motion-region" bind:this={detailRegion} aria-label={selectedFile ? 'ファイルの差分' : 'コミットの詳細'}>
     <div class="inspection-content" bind:this={detailContent}>
-      {#if selectedFile}
+      {#if selectedFile && !compact}
         <header class="panel-title inspect-files">
           <Icon name="file" /><h2 class="copyable" title={selectedFile}>{selectedFile}</h2>
           <DiffExpandButton view={diffView} />
@@ -222,7 +221,7 @@
         <div class="empty compact" role="alert">{presented.detailsError}</div>
       {:else if details}
         <div class="commit-overview">{@render summary()}</div>
-      {:else if presented && !waiting}
+      {:else if presented && !waiting && !compact}
         {@render diffBody()}
       {/if}
     </div>
@@ -287,12 +286,10 @@
       </dl>
       {#if details.body}
         <div class="commit-description">
-          <CommitMarkdown body={details.body} />
-        </div>
-      {/if}
-      {#if actions}
-        <div class="button-row">
-          {@render actions(details)}
+          <CommitMarkdown body={details.body} onbodyclick={compact ? () => {
+            if (selectedFile) selectFile('')
+            onexpand?.()
+          } : undefined} />
         </div>
       {/if}
     </div>
@@ -345,6 +342,11 @@
   .graph-layout { grid-template-columns: minmax(0, 1fr) clamp(155px, 31%, 270px); }
   .graph-layout .changed-files { grid-column: 2; grid-row: 1; border-right: 0; border-left: 1px solid var(--line); }
   .graph-layout .inspection { grid-column: 1; grid-row: 1; }
+  .compact-layout { display: flex; flex-direction: column; }
+  .compact-layout .inspection { order: -1; flex: 0 1 auto; max-height: 48%; overflow: auto; }
+  .compact-layout .changed-files { flex: 1; border-left: 0; border-top: 1px solid var(--line); }
+  .compact-layout .inspect-title { padding: 10px 12px; }
+  .compact-layout .commit-description { cursor: pointer; max-height: 9rem; overflow: auto; }
   .changed-files .file-list { scrollbar-gutter: stable; }
   .history-parent { padding: 9px 12px; border-bottom: 1px solid var(--line); }
   .range-label { color: var(--muted); padding-inline: 13px; font-size: 11px; }

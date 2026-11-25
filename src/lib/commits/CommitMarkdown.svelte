@@ -4,7 +4,7 @@
   import { on } from 'svelte/events'
   import { openWebLink } from '../api'
 
-  let { body }: { body: string } = $props()
+  let { body, onbodyclick }: { body: string; onbodyclick?: () => void } = $props()
   let content: HTMLDivElement
   const markdown = new Marked({
     renderer: { html: ({ text }) => {
@@ -24,7 +24,10 @@
 
   $effect(() => on(content, 'click', event => {
     const link = event.target instanceof Element && event.target.closest('a[href]')
-    if (!link) return
+    if (!link) {
+      if (!window.getSelection()?.toString()) onbodyclick?.()
+      return
+    }
     event.preventDefault()
     void openWebLink(link.getAttribute('href') ?? '').catch(console.error)
   }))

@@ -116,7 +116,9 @@
   const panelTarget = $derived(inspector || pullPanel ? anchorKey : null)
   const selectedTitle = $derived(panelTarget?.startsWith('commit:') ? labels.get(panelTarget.slice(7))?.title : undefined)
   const detailWidth = $derived(width * .55)
-  const panelWidth = $derived(selectedBranch && !pullPanel ? Math.min(320, detailWidth) : detailWidth)
+  let expanded = $state(false)
+  $effect.pre(() => { if (!panelTarget) expanded = false })
+  const panelWidth = $derived(expanded ? detailWidth : Math.min(320, detailWidth))
   let lastAnchor: { key: string; left: number; width: number } | undefined
 
   // Wait for a located node to enter the virtualized view before measuring its rendered label.
@@ -440,6 +442,16 @@
   }
   function selectionIndex(selection: Selection) { return choice.findIndex(item => same(item, selection)) }
 
+  function clickNode(event: MouseEvent, selection: Selection) {
+    const multiple = event.metaKey || event.ctrlKey || event.shiftKey
+    const remoteDetail = selection.kind === 'commit' && pullPanel && 'oid' in pullPanel
+      && pullPanel.details && pullPanel.oid === selection.oid
+    const selected = inspector && !pullPanel && selectionIndex(selection) !== -1
+    if (!multiple && !comparing && !mergeSource && !deletion && (selected || remoteDetail || menu?.anchor === event.currentTarget)) {
+      contextMenu.toggle(event, selection, { atPointer: false })
+    } else void choose(selection, multiple)
+  }
+
   async function choose(selection: Selection, multiple = false) {
     if (deletion) return
     if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) {
@@ -470,6 +482,7 @@
   }
 
   function compareFrom(selection: Selection) {
+    pullPanel = null
     mergeSource = null
     choice = [selection]
     comparing = true
@@ -568,18 +581,21 @@
   }
 
   function menuItems(selection: Selection): MenuItem[] {
+    const details: MenuItem = { label: '詳細を表示', icon: selection.kind === 'branch' ? 'branch' : 'commit', action: () => choose(selection) }
+    const external: MenuItem = { label: 'GitHub で開く', icon: 'external', action: () => api.external('commit', selectionOid(selection) ?? undefined).catch(report) }
+    if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) return [details, external]
     const items: MenuItem[] = [
-      { label: '詳細を表示', icon: 'commit', action: () => choose(selection) },
+      details,
       { label: 'ここから比較', icon: 'compare', action: () => compareFrom(selection) },
-      { label: 'ここへ移動', icon: 'move', divider: true, disabled: busy, action: () => move(selection) },
-      { label: 'マージ', icon: 'merge', disabled: busy, action: () => { mergeSource = selection; comparing = false; inspector = false } },
-      { label: 'ここからブランチを作成', icon: 'branch', disabled: busy, action: async () => {
+      { label: 'ここへ移動', icon: 'move', tone: 'change', divider: true, disabled: busy, action: () => move(selection) },
+      { label: 'マージ', icon: 'merge', tone: 'change', disabled: busy, action: () => { mergeSource = selection; comparing = false; inspector = false } },
+      { label: 'ここからブランチを作成', icon: 'branch', tone: 'add', disabled: busy, action: async () => {
         const name = await askText('新しいブランチ名')
         if (name) await run({ kind: 'create_branch', name, start: selection })
       } },
-      { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', divider: true, disabled: busy, action: () => pick('cherry_pick', selection) },
-      { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', disabled: busy, action: () => pick('revert', selection) },
-      { label: 'GitHub で開く', icon: 'external', action: () => api.external('commit', selectionOid(selection) ?? undefined).catch(report) },
+      { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', tone: 'change', divider: true, disabled: busy, action: () => pick('cherry_pick', selection) },
+      { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', disabled: busy, action: () => pick('revert', selection) },
+      external,
     ]
     const branch = selection.kind === 'branch' ? branches.get(selection.reference) : undefined
     if (branch && !branch.remote) {
@@ -776,9 +792,9 @@
                 class:merge-node={commit.parents > 1}
                 class:removing={deletingOids.has(commit.oid)}
                 title={description} aria-label={description + (commit.oid === snapshot.head ? ' · HEAD' : '')}
-                aria-haspopup={commit.githubOnly ? undefined : 'menu'} aria-pressed={selected !== -1} disabled={!!mergeSource}
-                onclick={event => choose(selection, event.metaKey || event.ctrlKey || event.shiftKey)}
-                oncontextmenu={event => !commit.githubOnly && showMenu(event, selection)} onkeydown={event => !commit.githubOnly && keyboardMenu(event, selection)}>
+                aria-haspopup="menu" aria-pressed={selected !== -1} disabled={!!mergeSource}
+                onclick={event => clickNode(event, selection)}
+                oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
                 {#if commit.oid === snapshot.head}
                   <span class="head-arrow" class:above={point.x < 77 || commit.incomingLeft} aria-hidden="true">HEAD</span>
                 {/if}
@@ -808,7 +824,7 @@
                       class:removing={deletion?.ready && branch.reference === deletion.branch.reference}
                       disabled={!!mergeSource && (branch.remote || same(leaf, mergeSource))}
                       title={branch.reference} aria-label={branch.name + ' · ブランチ'} aria-haspopup="menu" aria-pressed={picked !== -1}
-                      onclick={event => choose(leaf, event.metaKey || event.ctrlKey || event.shiftKey)}
+                      onclick={event => clickNode(event, leaf)}
                       oncontextmenu={event => showMenu(event, leaf)} onkeydown={event => keyboardMenu(event, leaf)}>
                       <Icon name="branch" size={12 * camera.scale} /><span class="truncate">{branch.name}</span>
                       {#if picked !== -1 && (comparison || comparing)}<b>{picked + 1}</b>{/if}
@@ -911,6 +927,10 @@
 
   {#if panelTarget}
     <div class="graph-inspector" style:width={panelWidth + 'px'} transition:flyView={{ x: panelWidth }}>
+      <button class="resize-panel quiet icon" title={expanded ? 'パネルを狭める' : 'パネルを広げる'}
+        aria-label={expanded ? 'パネルを狭める' : 'パネルを広げる'} aria-expanded={expanded} onclick={() => expanded = !expanded}>
+        <Icon name={expanded ? 'collapse' : 'expand'} size={15} />
+      </button>
       {#if pullPanel}
         <PullRequestPanel pull={selectedPull} oid={panelOid}
           commit={pullPanel && 'oid' in pullPanel && pullPanel.details ? pulls.labels.get(pullPanel.oid) : undefined}
@@ -922,20 +942,12 @@
           showPull={openPull} {seek} {report} />
       {:else if selectedBranch && single}
         {#key selectedBranch.reference}
-          <BranchInspector branch={selectedBranch} {snapshot} {visible} {communication} {copyText} {report} onlocate={oid => seek(oid, true)} {busy}
-            compare={() => single && compareFrom(single)} move={() => single && move(single)} />
+          <BranchInspector branch={selectedBranch} {snapshot} {visible} {communication} {copyText} {report} onlocate={oid => seek(oid, true)} />
         {/key}
       {:else if single}
         <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
           comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {label} {copyText}
-          graphLayout {report} {onsearchpath} swap={() => choice = [...choice].reverse()} clear={() => choice = choice.slice(-1)}>
-          {#snippet actions()}
-            {#if single}
-              <button class="quiet" onclick={() => single && compareFrom(single)}><Icon name="compare" />ここから比較</button>
-              <button class="quiet" disabled={busy} onclick={() => single && move(single)}><Icon name="move" />移動</button>
-            {/if}
-          {/snippet}
-        </CommitInspector>
+          graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => choice = [...choice].reverse()} clear={() => choice = choice.slice(-1)} />
       {/if}
     </div>
   {/if}
@@ -1050,6 +1062,8 @@
   .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }
   .graph-hint { padding: 4px 7px; border-radius: 2px; background: #080808e8; color: #ababab; font-size: 11px; }
   .graph-empty { position: absolute; inset: 0; pointer-events: none; }
+  .resize-panel { position: absolute; top: 2px; right: 5px; z-index: 3; }
+  .graph-inspector :global(.inspector-bar), .graph-inspector :global(aside[aria-label] > header:first-child) { padding-right: 40px; }
   .graph-inspector { display: flex; flex-direction: column; position: absolute; inset: 0 0 0 auto; transition: width var(--view-duration) ease-out; background: #080808; border-left: 1px solid var(--line); }
   .deletion-panel {
     position: absolute; top: 15px; right: 14px; width: min(290px, 39%); padding: 14px;

@@ -71,7 +71,7 @@ export type DiffSource =
   | { kind: 'compare'; before: Selection; after: Selection }
 export type Search = { kind: 'text' | 'path'; query: string }
 export interface Draft { title: string; body: string }
-export interface GithubProfile { login: string }
+export interface GithubProfile { login: string; avatar: string | null }
 export interface GithubAccount { guidance?: string; available: boolean; account: GithubProfile | null }
 export interface HistoryTarget { branch: string; head: string }
 export interface PushAfterPull {

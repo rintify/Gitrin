@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
+  import { Tween } from 'svelte/motion'
   import * as api from '../api'
   import type { Action, Commit, Draft, HistoryTarget, Search, Snapshot } from '../api'
   import { copyMenuItem, copyShortcut, type CopyText } from '../clipboard'
@@ -8,13 +9,13 @@
   import Avatar from '../ui/Avatar.svelte'
   import Icon from '../ui/Icon.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
-  import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
+  import { createViewCrossfade, fadeView, motionDuration, reducedMotion, slideView } from '../ui/motion'
   import { remoteTipKey } from '../repositoryRefs'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, search, historyStartRequest, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
-    visible: boolean; search: Search; historyStartRequest: number
+  let { visible, communication, search, historyStartRequest, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
+    visible: boolean; communication: boolean; search: Search; historyStartRequest: number
     aiOids: Set<string>
     onsearch: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void
     onsearchpath: (path: string) => void; onclearsearch: () => void
@@ -50,7 +51,23 @@
   const tip = $derived(snapshot.head)
   const selected = $derived(items[cursor]?.oid ?? null)
   const remoteTips = $derived(remoteTipKey(snapshot.branches))
-  let unpushed = $state.raw<Set<string> | null>(null)
+  // Without remote refs every commit is local. Until the first result arrives, status is unknown.
+  let unpushed = $state.raw<Set<string> | 'all'>()
+  let fadingMarks = $state.raw(new Set<string>())
+  const markOpacity = new Tween(0, { duration: motionDuration })
+
+  function isUnpushed(oid: string) {
+    return unpushed === 'all' || unpushed?.has(oid) === true
+  }
+
+  function updateUnpushed(next: Set<string>) {
+    const removed = items.slice(first, end).filter(({ oid }) => isUnpushed(oid) && !next.has(oid))
+    unpushed = next
+    if (!removed.length) return
+    fadingMarks = new Set(removed.map(commit => commit.oid))
+    void markOpacity.set(1, { duration: 0 })
+    void markOpacity.set(0, { duration: reducedMotion() ? 0 : motionDuration })
+  }
   const lower = $derived(Math.min(anchor, cursor))
   const upper = $derived(Math.max(anchor, cursor))
   const range = $derived(cursor < 0 ? [] : items.slice(lower, upper + 1))
@@ -84,10 +101,10 @@
     if (!visible) return
     const head = tip
     const refs = remoteTips
-    if (!head || !refs) { unpushed = null; return }
+    if (!head || !refs) { unpushed = head ? 'all' : undefined; return }
     let active = true
     void api.unpushedCommits(head).then(oids => {
-      if (active) unpushed = new Set(oids)
+      if (active) updateUnpushed(new Set(oids))
     }).catch(error => { if (active) report(error) })
     return () => { active = false }
   })
@@ -340,7 +357,7 @@
             {@const index = first + offset}
             {@const chosen = index >= lower && index <= upper}
             {@const message = commit.title || 'メッセージなし'}
-            {@const isLocal = !remoteTips || !!unpushed?.has(commit.oid)}
+            {@const isLocal = isUnpushed(commit.oid)}
             <div class="commit-row" class:active={chosen} class:current={cursor === index} style:height={rowHeight + 'px'}>
               <button type="button" class="commit-main quiet"
                 aria-pressed={chosen} aria-haspopup="menu" aria-expanded={menu?.item.oid === commit.oid}
@@ -352,7 +369,7 @@
                   else choose(index, event.shiftKey)
                 }} oncontextmenu={event => toggleMenu(event, index)}
                 onkeydown={event => rowKeys(event, index)} oncopy={event => copyText(commit.oid, 'SHA', event)}>
-                <Avatar name={commit.author} />
+                <Avatar name={commit.author} online={communication && visible} />
                 <span class="commit-description">
                   <span class="truncate">{message}</span>
                   <small class="truncate" title={commit.date}>{commit.author.replace(/ <[^<>]*>$/, '')} · {relativeTime(commit.date)}</small>
@@ -363,6 +380,7 @@
                   </span>
                 {/if}
                 <span class="local-icon" class:local={isLocal} title={isLocal ? 'ローカルコミット' : undefined}
+                  style:opacity={!isLocal && fadingMarks.has(commit.oid) ? markOpacity.current : undefined}
                   aria-hidden={!isLocal} aria-label={isLocal ? 'ローカルコミット' : undefined}><Icon name="local" size={12} /></span>
               </button>
             </div>
@@ -403,9 +421,9 @@
   .local-icon {
     flex: 0 0 16px; height: 16px; display: grid; place-items: center; margin-left: auto;
     border-radius: 50%; background: var(--accent); color: var(--accent-ink);
-    opacity: 0; transition: opacity .15s;
+    opacity: 0;
   }
-  .local-icon.local { opacity: 1; }
+  .local-icon.local { opacity: 1; transition: opacity var(--view-duration); }
   .history-search-actions { display: flex; align-items: center; gap: 4px; }
   .search-chip { min-height: 23px; padding: 2px 6px; border-radius: 12px; font-size: 11px;
     white-space: nowrap; color: var(--accent-hover); background: var(--selection-strong); }

@@ -699,7 +699,7 @@
       <div class="spacer" data-tauri-drag-region></div>
     {/if}
     <button type="button" class="icon quiet" aria-label="GitHub アカウント" title={github?.account?.login ?? 'GitHub アカウント'} onclick={showGithub}>
-      {#if github?.account}<Avatar name={github.account.login} size={22} />
+      {#if github?.account}<Avatar name={github.account.login} size={22} online={communication} profile={github.account.avatar} />
       {:else}<Icon name="user" size={16} />{/if}
     </button>
     <button class="icon quiet log-trigger" class:working={busy} aria-label="Git 操作ログ"
@@ -721,7 +721,7 @@
       <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}><Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} /></div>
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
-        <Timeline {historyStartRequest} {aiOids} visible={page === 'History'} search={historySearch} onsearch={openSearch}
+        <Timeline {historyStartRequest} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
           onsearchpath={query => setHistorySearch({ kind: 'path', query })}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
         {#if githubPublish}

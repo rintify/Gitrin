@@ -188,7 +188,12 @@ impl Git {
     ) -> Result<PushResult> {
         let mut result = PushResult::Sent;
         self.network_output(
-            &["-c", "push.followTags=false", "push", "--porcelain"], args, cancel, progress,
+            &[
+                "-c", "push.followTags=false",
+                // Keep small GitHub uploads in a single length-delimited HTTP request.
+                "-c", "http.https://github.com/.postBuffer=8m",
+                "push", "--porcelain",
+            ], args, cancel, progress,
             |output, status, stderr| {
                 let needs_pull = status.code() == Some(1) && decode(&output).lines().any(|line| {
                     let mut fields = line.split('\t');

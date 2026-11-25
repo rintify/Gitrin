@@ -21,7 +21,7 @@ fn account() -> Result<Value> {
         .as_str()
         .ok_or("GitHub アカウントを読み取れません")?;
     Ok(
-        json!({"available":true,"account":{"login":login}}),
+        json!({"available":true,"account":{"login":login,"avatar":response["avatar_url"].as_str()}}),
     )
 }
 
@@ -173,7 +173,7 @@ fn pull_request_page(
         .trim_start_matches("https://github.com/")
         .split_once('/')
         .ok_or("GitHub のリモートを読み取れません")?;
-    let fields = "nodes { commit { oid committedDate messageHeadline messageBody author { name } parents(first:100) { nodes { oid } } } } pageInfo { hasNextPage: hasPreviousPage endCursor: startCursor }";
+    let fields = "nodes { commit { oid committedDate messageHeadline messageBody author { name user { avatarUrl(size:48) } } parents(first:100) { nodes { oid } } } } pageInfo { hasNextPage: hasPreviousPage endCursor: startCursor }";
     let message = "id author { login } body createdAt url";
     let line =
         format!("{message} commit {{ oid }} originalCommit {{ oid }} path line originalLine");

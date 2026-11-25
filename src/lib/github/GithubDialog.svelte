@@ -18,7 +18,7 @@
       <LoadingSpinner pending={checking} label="GitHub CLI のアカウントを確認中" />
       {#if !communication}<p class="muted">通信設定から外部通信をオンにできます</p>
       {:else if status?.account}
-        <div class="account" transition:slideView><Avatar name={status.account.login} size={34} />
+        <div class="account" transition:slideView><Avatar name={status.account.login} size={34} online={communication} profile={status.account.avatar} />
           <strong>{status.account.login}</strong>
         </div>
         <p class="muted" transition:slideView>GitHub CLI のアカウントを使用しています</p>

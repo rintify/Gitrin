@@ -14,7 +14,7 @@ export interface PullCommit {
   committedDate: string
   messageHeadline: string
   messageBody: string
-  author: { name: string | null } | null
+  author: { name: string | null; user: { avatarUrl: string } | null } | null
   parents: { nodes: ({ oid: string } | null)[] }
 }
 

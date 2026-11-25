@@ -724,7 +724,8 @@
                 {/if}
                 <span class="node-dot" aria-hidden="true"></span>
                 <span class="node-label">
-                  {#if label}<Avatar name={label.author} size={18 * camera.scale} />{/if}
+                  {#if label}<Avatar name={label.author} size={18 * camera.scale} online={communication && visible}
+                    profile={remoteCommit?.author?.user?.avatarUrl} />{/if}
                   <span class="truncate">{label ? label.title || 'メッセージなし' : api.shortOid(commit.oid)}</span>
                 </span>
                 {#if selected !== -1 && (comparison || comparing)}<sup>{selected + 1}</sup>{/if}

@@ -1,12 +1,14 @@
 <script lang="ts">
   import { fadeView, slideView } from '../ui/motion'
   import * as api from '../api'
-  import { askConfirm, askText } from '../ui/dialog'
+  import { askText } from '../ui/dialog'
   import WorktreeForm from './WorktreeForm.svelte'
+  import { worktreeRemovalState } from './removeWorktree'
   import type { Branch, RunAction, Snapshot } from '../api'
-  let { snapshot, mode, run, busy, close, openWorktree, onDeleteBranch }: {
+  let { snapshot, mode, run, busy, close, openWorktree, onRemoveWorktree, onDeleteBranch }: {
     snapshot: Snapshot; mode: 'trees' | 'branches'
     openWorktree?: (path: string, newWindow: boolean) => Promise<boolean>
+    onRemoveWorktree: (path: string) => Promise<void>
     onDeleteBranch?: (branch: Branch) => void
     run: RunAction; busy: boolean; close: () => void
   } = $props()
@@ -17,17 +19,17 @@
 <div class="manage">
   {#if mode === 'trees'}
     <div class="manage-list">
-      {#each snapshot.worktrees as tree, index (tree.path)}
+      {#each snapshot.worktrees as tree (tree.path)}
+        {@const removalState = worktreeRemovalState(snapshot, tree)}
         <div class="manage-row" transition:slideView>
           <div class="grow"><strong>{api.shortRef(tree.branch) || 'detached HEAD'}</strong><small>{tree.path}</small></div>
           <button disabled={busy || tree.path === snapshot.root || tree.bare || tree.prunable}
             onclick={async () => { if (await openWorktree?.(tree.path, false)) close() }}>
             {tree.path === snapshot.root ? '現在地' : '開く'}
           </button>
-          {#if index && tree.path !== snapshot.root}
-            <button class="danger" transition:fadeView disabled={busy || tree.locked || tree.prunable} onclick={async () => {
-              if (await askConfirm(tree.path + ' を削除しますか？')) await run({ kind: 'remove_worktree', path: tree.path })
-            }}>削除</button>
+          {#if removalState !== 'hidden'}
+            <button class="danger" transition:fadeView disabled={busy || removalState === 'disabled'}
+              onclick={() => onRemoveWorktree(tree.path)}>ワークツリーを削除</button>
           {/if}
         </div>
       {/each}

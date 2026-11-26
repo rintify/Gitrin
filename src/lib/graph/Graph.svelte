@@ -24,6 +24,7 @@
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import Dropdown from '../ui/Dropdown.svelte'
   import Manage from '../worktrees/Manage.svelte'
+  import { worktreeRemovalState } from '../worktrees/removeWorktree'
   import WorktreeForm from '../worktrees/WorktreeForm.svelte'
   import Modal from '../ui/Modal.svelte'
   import { fadeView, flyView, reducedMotion, slideView } from '../ui/motion'
@@ -371,6 +372,9 @@
       const remaining = choice.filter(node => node.kind === 'commit' || branches.has(node.reference))
       if (remaining.length !== choice.length) setNodes(remaining)
       if (!remaining.length) inspector = false
+    } else if (selectedWorktree && !worktreesByPath.has(selectedWorktree)) {
+      selection = null
+      inspector = false
     }
     let layoutView = 0
     const instance = new GraphWorker()
@@ -807,14 +811,32 @@
     moveCamera(target, 360)
   }
 
+  async function removeWorktree(path: string) {
+    const root = snapshot.root
+    const canRemove = () => visible && !busy && snapshot.root === root &&
+      worktreeRemovalState(snapshot, snapshot.worktrees.find(tree => tree.path === path)) === 'enabled'
+    if (canRemove() && await askConfirm(path + '\nこのワークツリーを削除しますか？') && canRemove()) {
+      await run({ kind: 'remove_worktree', path })
+    }
+  }
+
   function menuItems(selection: MenuTarget): MenuItem[] {
     if (selection.kind === 'worktree') {
       const { path } = selection
-      return [{
+      const tree = worktreesByPath.get(path)
+      const items: MenuItem[] = [{
         label: 'ワークツリーに移動', icon: 'move', tone: 'change',
-        disabled: busy || path === snapshot.root || !worktreesByPath.has(path),
+        disabled: busy || path === snapshot.root || !tree,
         action: () => openWorktree(path, false),
       }]
+      const removalState = worktreeRemovalState(snapshot, tree)
+      if (removalState !== 'hidden') {
+        items.push({
+          label: 'ワークツリーを削除', icon: 'trash', tone: 'remove', divider: true,
+          disabled: busy || removalState === 'disabled', action: () => removeWorktree(path),
+        })
+      }
+      return items
     }
     const details: MenuItem = { label: '詳細を表示', icon: selection.kind === 'branch' ? 'branch' : 'commit', action: () => choose(selection) }
     const external: MenuItem = { label: 'GitHub で開く', icon: 'external', action: () => api.external('commit', selectionOid(selection) ?? undefined).catch(report) }
@@ -1238,7 +1260,7 @@
 {#if manage && visible}
   <Modal title={manage === 'trees' ? 'ワークツリー' : 'ローカルブランチ'}
     icon={manage === 'trees' ? 'worktree' : 'branch'} wide onclose={() => manage = null}>
-    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
+    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} onRemoveWorktree={removeWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
   </Modal>
 {/if}
 {#if worktreeSource && visible}

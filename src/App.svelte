@@ -431,6 +431,7 @@
       reword: 'コミットメッセージの変更',
       delete_branch: 'ブランチを削除',
       add_worktree: 'ワークツリーを作成',
+      remove_worktree: 'ワークツリーを削除',
       revert_through: 'ここまで Revert',
       discard_all: '変更を破棄', move: '移動', merge: 'マージ', resolve: '競合を解決',
       stage_all_changes: action.kind === 'stage_all_changes' && action.unstage ? '競合を含めてすべて Unstage' : '競合を含めてすべて Stage',

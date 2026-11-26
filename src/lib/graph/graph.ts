@@ -1,9 +1,32 @@
 import { graphOrigin, lanePitch, rowPitch, type Point } from './graphViewport.ts'
 import type { PullGraphData, PullMerge } from '../github/pullRequests.ts'
-import type { DefaultBranchTips } from '../api.ts'
+import type { Branch, DefaultBranchTips } from '../api.ts'
 
 export interface TopologyNode { oid: string; parents: string[] }
-export interface GraphNode { oid: string | null; x: number; y: number; color: number; remote: boolean; remoteOnly: boolean; parents: number; githubOnly?: boolean; incomingLeft?: boolean; incomingRight?: boolean }
+export type GraphBranch = Pick<Branch, 'reference' | 'oid' | 'name' | 'remote'>
+export type GraphNode = {
+  x: number; y: number; color: number; remote: boolean; remoteOnly: boolean; parents: number
+  githubOnly?: boolean; incomingLeft?: boolean; incomingRight?: boolean
+} & ({ oid: string | null; branch?: undefined } | { oid: null; branch: GraphBranch })
+
+export const branchNodeKey = (reference: string) => 'branch:' + reference
+export const graphNodeKey = ({ oid, branch }: GraphNode) => branch ? branchNodeKey(branch.reference) : oid ?? ''
+
+export function checkoutNodeKey(branch: string | null, head: string | null, refs: ReadonlyMap<string, GraphBranch>) {
+  return branch && head && refs.get(branch)?.oid === head ? branchNodeKey(branch) : head
+}
+
+interface WorkspaceRefs {
+  branches: GraphBranch[]
+  headReference: string | null
+  removedReference?: string
+}
+
+interface VirtualNodes {
+  branches: GraphBranch[]
+  changes?: string[]
+  removedReference?: string
+}
 export interface GraphStroke {
   id: string
   /** Fraction of the merge drawing phase occupied by this connector. */
@@ -16,11 +39,11 @@ export interface GraphBounds { left: number; top: number; right: number; bottom:
 export interface GraphView { nodes: GraphNode[]; strokes: GraphStroke[] }
 
 export type GraphRequest =
-  | { kind: 'layout'; data: ArrayBuffer; local: string[]; remote: string[]; head: string | null; defaultBranchTips: DefaultBranchTips | null; changesParents?: string[] }
+  | { kind: 'layout'; data: ArrayBuffer; branches: GraphBranch[]; worktreeHeads: string[]; head: string | null; headReference: string | null; defaultBranchTips: DefaultBranchTips | null; changesParents?: string[] }
   | { kind: 'pulls'; data: PullGraphData }
   | { kind: 'view'; id: number; bounds: GraphBounds }
-  | { kind: 'locate'; id: number; oid: string }
-  | { kind: 'deletion'; id: number; oid: string; removed: string[] }
+  | { kind: 'locate'; id: number; key: string }
+  | { kind: 'deletion'; id: number; reference: string; removed: string[] }
   | { kind: 'clear_deletion' }
 
 export type GraphResponse =
@@ -150,7 +173,7 @@ const radius = 22
 const tangent = radius * 0.552285 // cubic approximation of a quarter circle
 const laneX = (lane: number) => graphOrigin.x + lane * lanePitch
 
-function placeRows(parents: number[][], trackOf: Int32Array, changesIndex: number | undefined) {
+function placeRows(parents: number[][], trackOf: Int32Array, synthetic: Set<number>) {
   const depth = new Uint32Array(parents.length)
   let maxDepth = 0
   // Place a merge between its source and the next commit on an established
@@ -162,7 +185,7 @@ function placeRows(parents: number[][], trackOf: Int32Array, changesIndex: numbe
     parents[child].forEach((parent, order) => {
       if (parent < 0) return
       childCount[parent]++
-      if (order === 0 && trackOf[child] === trackOf[parent]) continuation[parent] = child
+      if (order === 0 && !synthetic.has(child) && trackOf[child] === trackOf[parent]) continuation[parent] = child
       if (order > 0 || integrated[child] || trackOf[child] === 0) integrated[parent] = 1
     })
   }
@@ -172,7 +195,7 @@ function placeRows(parents: number[][], trackOf: Int32Array, changesIndex: numbe
   for (let merge = 0; merge < parents.length; merge++) {
     for (const parent of parents[merge].slice(1)) {
       const next = continuation[parent]
-      if (next === undefined || next < 0 || next === changesIndex) continue
+      if (next === undefined || next < 0) continue
       // New work off a previously merged side branch should visibly fork.
       if (trackOf[next] !== 0 && !integrated[next]) continue
       const merges = mergesBelow.get(next) ?? []
@@ -288,27 +311,36 @@ function withPullMerges(topology: TopologyNode[], merges: PullMerge[]) {
 }
 
 export function layoutWorkspaceGraph(topology: TopologyNode[], localTips: string[], remoteTips: string[],
-  head: string | null, defaultBranchTips: DefaultBranchTips | null, changesParents?: string[], removed?: Set<string>, pullMerges?: PullMerge[]) {
-  const records = changesParents ? [{ oid: '', parents: changesParents }, ...topology] : topology
-  return layoutGraph(records, localTips, remoteTips, head, defaultBranchTips, removed, pullMerges)
+  head: string | null, defaultBranchTips: DefaultBranchTips | null, changesParents?: string[], removed?: Set<string>,
+  pullMerges?: PullMerge[], refs?: WorkspaceRefs) {
+  const commits = refs?.branches.length ? new Set(topology.map(node => node.oid)) : undefined
+  const branches = new Map(refs?.branches.filter(branch => commits?.has(branch.oid)).map(branch => [branch.reference, branch]))
+  const headKey = checkoutNodeKey(refs?.headReference ?? null, head, branches)
+  const changes = changesParents?.map((oid, index) => index === 0 && oid === head ? headKey ?? oid : oid)
+  return layoutGraph(topology, localTips, remoteTips, head, defaultBranchTips, removed, pullMerges,
+    { branches: [...branches.values()], changes, removedReference: refs?.removedReference })
 }
 
 export function layoutGraph(topology: TopologyNode[], localTips: string[], remoteTips: string[], head: string | null,
-  defaultBranchTips: DefaultBranchTips | null = null, removed?: Set<string>, pullMerges?: PullMerge[]) {
+  defaultBranchTips: DefaultBranchTips | null = null, removed?: Set<string>, pullMerges?: PullMerge[], virtual?: VirtualNodes) {
   const combined = pullMerges?.length ? withPullMerges(topology, pullMerges) : undefined
-  const input = combined?.topology ?? topology
+  const branchByKey = new Map(virtual?.branches.map(branch => [branchNodeKey(branch.reference), branch]))
+  const input = virtual?.changes ? [{ oid: '', parents: virtual.changes }] : []
+  for (const [key, branch] of branchByKey) input.push({ oid: key, parents: [branch.oid] })
+  const records = input.concat(combined?.topology ?? topology)
   // A commit always sorts before its parents. Use the OID to break ties independently of rev-list's roots.
   const generation = new Map<string, number>()
-  for (let index = input.length - 1; index >= 0; index--) {
-    const { oid, parents } = input[index]
+  for (let index = records.length - 1; index >= 0; index--) {
+    const { oid, parents } = records[index]
     let height = 0
     for (const parent of parents) height = Math.max(height, generation.get(parent) ?? 0)
     generation.set(oid, height + 1)
   }
-  const records = [...input].sort((a, b) =>
+  records.sort((a, b) =>
     generation.get(b.oid)! - generation.get(a.oid)! || (a.oid < b.oid ? -1 : Number(a.oid > b.oid)))
   const byOid = new Map(records.map(({ oid }, index) => [oid, index]))
-  const removing = removed?.size ? records.map(({ oid }) => removed.has(oid)) : undefined
+  const removedKey = virtual?.removedReference && branchNodeKey(virtual.removedReference)
+  const removing = removed?.size || removedKey ? records.map(({ oid }) => oid === removedKey || !!removed?.has(oid)) : undefined
   const parents = records.map(record => record.parents
     .map(oid => byOid.get(oid) ?? -1))
   const published = new Uint8Array(records.length)
@@ -355,18 +387,22 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
   if (defaultIndex !== undefined) follow(defaultIndex)
 
   const changesIndex = byOid.get('')
+  const branchIndexes = records.flatMap(({ oid }, index) => branchByKey.has(oid) ? [index] : [])
+  const synthetic = new Set(branchIndexes)
+  if (changesIndex !== undefined) synthetic.add(changesIndex)
   for (let index = 0; index < records.length; index++) {
-    if (index !== changesIndex) follow(index)
+    if (!synthetic.has(index)) follow(index)
   }
-  if (changesIndex !== undefined) {
-    const parent = parents[changesIndex][0]
+  // Virtual children can extend a free track without taking it from a commit.
+  for (const index of synthetic) {
+    const parent = parents[index][0]
     const track = tracks[trackOf[parent]]
     if (track && track.top === parent) {
-      trackOf[changesIndex] = track.color
-      track.top = changesIndex
-    } else follow(changesIndex)
+      trackOf[index] = track.color
+      track.top = index
+    } else follow(index)
   }
-  const { depth, maxDepth } = placeRows(parents, trackOf, changesIndex)
+  const { depth, maxDepth } = placeRows(parents, trackOf, synthetic)
   // Reserve the source column up to the highest merge that reads from it.
   // Split the first-parent chain only if another commit would land on that line.
   const firstMergeRow = new Uint32Array(records.length).fill(maxDepth + 1)
@@ -494,8 +530,11 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
   const byLane: GraphNode[][] = Array.from({ length: laneCount }, () => [])
   const nodes: GraphNode[] = records.map(({ oid, parents }, index) => {
     const { lane, color } = tracks[trackOf[index]]
-    const node = { oid: oid || null, x: laneX(lane), y: y[depth[index]] + offsets[index], color,
-      remote: !!published[index], remoteOnly: !!published[index] && !local[index], parents: combined?.gitParents.get(oid)?.length ?? parents.length }
+    const branch = branchByKey.get(oid)
+    const position = { x: laneX(lane), y: y[depth[index]] + offsets[index], color,
+      remote: branch?.remote ?? !!published[index], remoteOnly: branch?.remote ?? (!!published[index] && !local[index]),
+      parents: combined?.gitParents.get(oid)?.length ?? parents.length }
+    const node = branch ? { ...position, oid: null, branch } : { ...position, oid: oid || null }
     byLane[lane].push(node)
     return node
   })
@@ -566,7 +605,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
   }
   // Shared segments stay solid wherever a committed edge still uses them.
   const solidRailTop = tracks.map(track => {
-    if (nodes[track.top].oid !== null) return nodes[track.top].y
+    if (track.top !== changesIndex) return nodes[track.top].y
     const parent = parents[track.top][0]
     return trackOf[parent] === track.color ? nodes[parent].y : Infinity
   })
@@ -585,21 +624,21 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       const side = arrivals.get(key) ?? []
       side.push(route)
       arrivals.set(key, side)
-      extendRail(base, node.y + radius, node.oid === null, node.remoteOnly, !!removing?.[route.child])
+      extendRail(base, node.y + radius, route.child === changesIndex, node.remoteOnly, !!removing?.[route.child])
     }
   }
   function curve(id: string, from: Point, a: Point, b: Point, to: Point, color: number, fromColor?: number, dimmed?: boolean, dashed?: boolean, disappearing?: boolean, reveal?: [number, number]) {
     connectors.push({ id, reveal, x1: from.x, y1: from.y, x2: to.x, y2: to.y, controls: [a, b], color, fromColor, dimmed, dashed,
       ...(disappearing ? { removing: true } : {}) })
   }
-  const routeDashed = (route: Route) => nodes[route.child].oid === null
+  const routeDashed = (route: Route) => route.child === changesIndex
   const routeRemoteOnly = (route: Route) => nodes[route.child].remoteOnly
   for (const [row, { groups }] of forkRows) {
     const gap = mergeBands.has(row) ? lineSpacing : forkOffset
     for (const { routes, level } of groups) {
       const base = nodes[routes[0].parent]
       const direction = Math.sign(nodes[routes[0].child].x - base.x)
-      const fork = 'fork:' + base.oid + ':' + direction
+      const fork = 'fork:' + graphNodeKey(base) + ':' + direction
       const channel = y[row] - gap - level * lineSpacing
       const splitY = channel + radius
       const dashed = routes.every(routeDashed)
@@ -628,7 +667,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
         const removingRoute = !!removing?.[route.child]
         if (!removingRoute && (start - keptEnd) * direction > 0) keptEnd = start
         const end = channel - radius
-        const leg = 'leg:' + base.oid + ':' + node.oid
+        const leg = 'leg:' + graphNodeKey(base) + ':' + graphNodeKey(node)
         curve(leg, { x: start, y: channel }, { x: start + direction * tangent, y: channel },
           { x, y: end + tangent }, { x, y: end }, edgeColor(color, remoteOnly), edgeColor(base.color, remoteOnly), undefined, dashed, removingRoute)
         upright(leg, lane, x, top, end, color, solidTop, coloredTop, removingRoute)
@@ -645,7 +684,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
   for (const [key, routes] of arrivals) {
     const node = nodes[routes[0].child]
     const disappearing = !!removing?.[routes[0].child]
-    const dashed = node.oid === null
+    const dashed = routes[0].child === changesIndex
     const squashArrival = node.parents === 1 && node.oid !== null && combined?.gitParents.has(node.oid)
     const direction = key % 2 ? 1 : -1
     if (direction > 0) node.incomingLeft = true
@@ -657,7 +696,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       const dimmed = railTop[base.color] < splitY
       const color = edgeColor(base.color, node.remoteOnly)
       const x = base.x + direction * radius
-      const id = 'merge:' + base.oid + ':' + node.oid
+      const id = 'merge:' + graphNodeKey(base) + ':' + graphNodeKey(node)
       curve(id, { x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
         { x: x - direction * tangent, y: node.y }, { x, y: node.y }, color, undefined, dimmed, dashed, disappearing, [0, .18])
       return { id, x, color: base.color, dimmed }
@@ -693,7 +732,7 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
       }
       if (start < bottom) disappearing.push([start, bottom])
     }
-    const railId = 'rail:' + nodes[track.bottom].oid
+    const railId = 'rail:' + graphNodeKey(nodes[track.bottom])
     const rail = (from: number, to: number, color: number) =>
       upright(railId, track.lane, x, from, to, color, solidTop, -Infinity, disappearing.length ? disappearing : false)
     if (hasRemoteOnly) {
@@ -766,9 +805,9 @@ export function layoutGraph(topology: TopologyNode[], localTips: string[], remot
     return { nodes: visibleNodes, strokes }
   }
 
-  function locate(oid: string) { return oid ? nodes[byOid.get(oid) ?? -1] : undefined }
-  function deletionBounds(oid: string): (GraphBounds & { tip: Point }) | undefined {
-    const tip = locate(oid)
+  function locate(key: string) { return key ? nodes[byOid.get(key) ?? -1] : undefined }
+  function deletionBounds(key: string): (GraphBounds & { tip: Point }) | undefined {
+    const tip = locate(key)
     if (!tip) return
     const bounds = { left: tip.x, right: tip.x, top: tip.y, bottom: tip.y, tip: { x: tip.x, y: tip.y } }
     function include(left: number, right: number, top: number, bottom: number) {

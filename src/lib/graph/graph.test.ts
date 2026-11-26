@@ -1,12 +1,74 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { graphColor, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphStroke, type TopologyNode } from './graph.ts'
+import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeKey, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphBranch, type GraphStroke, type TopologyNode } from './graph.ts'
 import { graphTransition } from './graphMotion.ts'
 import { graphOrigin, revealOffset, rowPitch, zoomCamera } from './graphViewport.ts'
 import { parseDiff } from '../diff/diff.ts'
 
 const commit = (oid: string, ...parents: string[]): TopologyNode => ({ oid, parents })
 const all = { left: 0, top: 0, right: 2000, bottom: 2000 }
+const branch = (name: string, oid: string, remote = false): GraphBranch =>
+  ({ name, oid, remote, reference: (remote ? 'refs/remotes/' : 'refs/heads/') + name })
+
+test('branch refs at the same commit have their own nodes and removal previews', () => {
+  const rows = parseTopology('newer shared\nshared root\nroot\n')
+  const branches = [branch('main', 'shared'), branch('topic', 'shared'), branch('origin/main', 'shared', true)]
+  const layout = (removedReference?: string) => layoutWorkspaceGraph(rows, ['shared', 'newer'], ['shared'], 'shared',
+    null, undefined, undefined, undefined, { branches, headReference: branches[0].reference, removedReference })
+  const graph = layout()
+  const shared = graph.locate('shared')!
+  const tips = branches.map(ref => graph.locate(branchNodeKey(ref.reference))!)
+  assert.equal(new Set(tips.map(node => node.x + ',' + node.y)).size, branches.length)
+  const { nodes, strokes } = graph.view(all)
+  for (const tip of tips) {
+    assert.ok(nodes.includes(tip))
+    assert.ok(tip.y < shared.y)
+    assert.ok(strokes.some(stroke => !stroke.dashed && stroke.x1 === tip.x && stroke.y1 === tip.y))
+  }
+  assert.equal(tips[2].remoteOnly, true)
+  const ref = branches[1].reference
+  const key = branchNodeKey(ref)
+  const preview = layout(ref)
+  assert.deepEqual(preview.deletionBounds(key)?.tip, { x: tips[1].x, y: tips[1].y })
+  const removing = preview.view(all).strokes.filter(stroke => stroke.removing)
+  assert.ok(removing.some(stroke => stroke.x1 === tips[1].x && stroke.y1 === tips[1].y))
+  assert.ok(!removing.some(stroke => stroke.x1 === tips[0].x && stroke.y1 === tips[0].y))
+})
+
+test('Changes follows the checked out ref across same-commit switches and detach', () => {
+  const rows = parseTopology('head root\nside root\nroot\n')
+  const branches = [branch('main', 'head'), branch('topic', 'head')]
+  const refs = new Map(branches.map(ref => [ref.reference, ref]))
+  for (const reference of [branches[0].reference, branches[1].reference, null]) {
+    const graph = layoutWorkspaceGraph(rows, ['head', 'side'], [], 'head', null, ['head', 'side'],
+      undefined, undefined, { branches, headReference: reference })
+    const key = checkoutNodeKey(reference, 'head', refs)!
+    assert.equal(key, reference ? branchNodeKey(reference) : 'head')
+    const tip = graph.locate(key)!
+    const { nodes, strokes } = graph.view(all)
+    const changes = nodes.find(node => graphNodeKey(node) === '')!
+    assert.ok(strokes.some(stroke => stroke.dashed && (reference
+      ? stroke.x2 === tip.x && stroke.y2 === tip.y
+      : stroke.id.startsWith('leg:head:'))))
+    assert.ok(strokes.some(stroke => stroke.dashed && stroke.arrow && stroke.y2 === changes.y))
+  }
+})
+
+test('moving a ref keeps a single animated branch node', () => {
+  const rows = parseTopology('main root\nside root\nroot\n')
+  function view(oid: string) {
+    const refs = [branch('main', 'main'), branch('topic', oid)]
+    return layoutWorkspaceGraph(rows, ['main', 'side'], [], 'main', null, undefined,
+      undefined, undefined, { branches: refs, headReference: refs[0].reference }).view(all)
+  }
+  const [before, after] = [view('root'), view('side')]
+  const key = branchNodeKey('refs/heads/topic')
+  const position = (nodes: typeof before.nodes) => nodes.find(node => graphNodeKey(node) === key)!
+  const midway = graphTransition(before, after)!(after, .5)
+  assert.equal(midway.nodes.filter(node => graphNodeKey(node) === key).length, 1)
+  assert.equal(position(midway.nodes).x, (position(before.nodes).x + position(after.nodes).x) / 2)
+  assert.equal(position(midway.nodes).y, (position(before.nodes).y + position(after.nodes).y) / 2)
+})
 
 test('deletion highlights only the unshared part of a fork', () => {
   const rows = [commit('main', 'root'), commit('near', 'root'), commit('right', 'root'), commit('root')]

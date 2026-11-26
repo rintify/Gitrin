@@ -1,4 +1,4 @@
-import type { GraphNode, GraphStroke, GraphView } from './graph.ts'
+import { graphNodeKey, type GraphNode, type GraphStroke, type GraphView } from './graph.ts'
 import type { Point } from './graphViewport.ts'
 
 export type RenderedNode = GraphNode & { opacity?: number; leaving?: boolean }
@@ -34,7 +34,7 @@ function strokeChanged(old: RenderedStroke, next: GraphStroke) {
 
 /** Match only the worker's buffered viewport. A pan can replace that slice during a transition. */
 export function graphTransition(from: GraphFrame, to: GraphView) {
-  const nodeChanges = matchItems<RenderedNode, GraphNode['oid']>(from.nodes, to.nodes, node => node.oid,
+  const nodeChanges = matchItems<RenderedNode, string>(from.nodes, to.nodes, graphNodeKey,
     (old, next) => shifted(old, next) || (old.opacity ?? 1) !== 1)
   const edgeChanges = matchItems<RenderedStroke, string>(from.strokes, to.strokes, stroke => stroke.id, strokeChanged)
   if (!nodeChanges.size && !edgeChanges.size) return
@@ -44,7 +44,7 @@ export function graphTransition(from: GraphFrame, to: GraphView) {
   // A new vertical span grows upwards from the branch, even while the parent itself moves.
   const origins = new Map<string, Point>()
   for (const node of to.nodes) {
-    const old = nodeChanges.moving.get(node.oid)
+    const old = nodeChanges.moving.get(graphNodeKey(node))
     if (old) origins.set(node.x + ',' + node.y, old)
   }
   const layoutPhase = drawingMerge ? .42 : 1
@@ -53,9 +53,10 @@ export function graphTransition(from: GraphFrame, to: GraphView) {
     const movement = ease(clamp(progress / layoutPhase))
     const drawing = drawingMerge ? ease(clamp((progress - layoutPhase) / (1 - layoutPhase))) : 1
     const nodes: RenderedNode[] = view.nodes.map(node => {
-      const old = nodeChanges.moving.get(node.oid)
+      const key = graphNodeKey(node)
+      const old = nodeChanges.moving.get(key)
       if (old) return { ...node, ...mixPoint(old, node, movement), opacity: mix(old.opacity ?? 1, 1, movement) }
-      return nodeChanges.entering.has(node.oid) ? { ...node, opacity: movement } : node
+      return nodeChanges.entering.has(key) ? { ...node, opacity: movement } : node
     })
     const strokes: RenderedStroke[] = view.strokes.map(stroke => {
       const old = edgeChanges.moving.get(stroke.id)

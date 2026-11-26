@@ -313,19 +313,10 @@ impl Repository {
                 path,
                 branch,
                 create,
+                source,
+                ..
             } => {
-                if !Path::new(&path).is_absolute() {
-                    return Err("追加先には絶対パスを指定してください".into());
-                }
-                self.check_branch_name(&branch)?;
-                let mut args = vec!["worktree", "add"];
-                if create {
-                    args.extend(["-b", &branch, "--", &path]);
-                } else {
-                    self.local_branch(&format!("refs/heads/{branch}"))?;
-                    args.extend(["--", &path, &branch]);
-                }
-                self.git.write(&args)?;
+                self.add_worktree(&path, &branch, create, source.as_deref())?;
                 out.worktree = Some(path);
             }
             Action::RemoveWorktree { path } => {
@@ -638,6 +629,53 @@ impl Repository {
         self.git
             .read(&["check-ref-format", &format!("refs/heads/{name}")])?;
         Ok(())
+    }
+
+    fn add_worktree(&self, path: &str, branch: &str, create: bool, source: Option<&str>) -> Result<()> {
+        let target = Path::new(path);
+        if !target.is_absolute() {
+            return Err("作成先には絶対パスを指定してください".into());
+        }
+        match fs::read_dir(target) {
+            Ok(mut entries) => {
+                if entries.next().is_some() {
+                    return Err("作成先には空のフォルダか、まだ存在しないパスを指定してください".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("作成先を確認できません\n{error}")),
+        }
+        self.check_branch_name(branch)?;
+        let reference = format!("refs/heads/{branch}");
+        if !create {
+            self.local_branch(&reference)?;
+            self.git.write(&["worktree", "add", "--", path, branch])?;
+            return Ok(());
+        }
+        let start = source.map(|reference| self.find_branch(reference)).transpose()?;
+        if self.git.read(&["show-ref", "--verify", "--quiet", &reference]).is_ok() {
+            return Err(format!("ブランチ「{branch}」はすでにあります"));
+        }
+        let mut args = vec!["worktree", "add", "-b", branch];
+        if let Some(start) = &start {
+            args.push(if start.remote { "--track" } else { "--no-track" });
+        }
+        args.extend(["--", path]);
+        if let Some(start) = &start {
+            args.push(if start.remote { &start.reference } else { &start.oid });
+        }
+        self.git.write(&args).map(|_| ()).map_err(|error| {
+            // Git can create the branch before checkout fails. Leave any existing ref intact.
+            if self.git.read(&["show-ref", "--verify", "--quiet", &reference]).is_err() {
+                return error;
+            }
+            if let Some(tree) = self.worktrees().ok().into_iter().flatten()
+                .find(|tree| tree.branch.as_deref() == Some(reference.as_str()))
+            {
+                return format!("{error}\nブランチ「{branch}」は {} で使用中です", tree.path);
+            }
+            format!("{error}\nブランチ「{branch}」が存在します。確認後、このブランチからワークツリーを作成できます")
+        })
     }
 
     pub(crate) fn find_stash(&self, oid: &str) -> Result<Stash> {

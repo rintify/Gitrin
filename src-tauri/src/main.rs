@@ -285,6 +285,7 @@ async fn operation(
         Action::RemoveWorktree { path } => Some(PathBuf::from(path)),
         _ => None,
     };
+    let open_result_worktree = !matches!(action, Action::AddWorktree { open_in_new_window: Some(false), .. });
     let origin = window.label().to_string();
     let job_worktree = OpenWorktree { repo: repo.clone(), shared: shared.clone() };
     let result = worker(move || {
@@ -302,7 +303,7 @@ async fn operation(
         if let Some(path) = removed_path {
             state.close_path(&app, &path);
         }
-        if let Some(path) = &result.worktree {
+        if let Some(path) = result.worktree.as_ref().filter(|_| open_result_worktree) {
             let path = PathBuf::from(path);
             let target = worker(move || Repository::open(&path)).await?;
             let label = show_repository(&app, target, WindowTarget::New).await?;

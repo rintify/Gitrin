@@ -2,7 +2,7 @@
   import Icon from './Icon.svelte'
 
   let { kind = 'commit', subject }: {
-    kind?: 'commit' | 'branch' | 'compare'; subject: string
+    kind?: 'commit' | 'branch' | 'compare' | 'worktree'; subject: string
   } = $props()
 </script>
 

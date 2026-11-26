@@ -418,7 +418,7 @@
     await run({ kind: 'move_after_branch_commit', name: result.name, head: result.head, branch: result.branch })
   }
 
-  async function run(action: Action) {
+  async function run(action: Action, onError?: (error: string) => void) {
     if (busy || staging) return false
     const root = snapshot?.root
     const stage = action.kind === 'stage' || action.kind === 'stage_files'
@@ -431,6 +431,7 @@
       move_after_branch_commit: '新規ブランチへ移動',
       reword: 'コミットメッセージの変更',
       delete_branch: 'ブランチを削除',
+      add_worktree: 'ワークツリーを作成',
       revert_through: 'ここまで Revert',
       discard_all: '変更を破棄', move: '移動', merge: 'マージ', resolve: '競合を解決',
       stage_all_changes: action.kind === 'stage_all_changes' && action.unstage ? '競合を含めてすべて Unstage' : '競合を含めてすべて Stage',
@@ -520,7 +521,10 @@
       log(label + ' が完了')
       return true
     } catch (failure) {
-      report(failure)
+      if (onError) {
+        log(String(failure), true)
+        onError(String(failure))
+      } else report(failure)
       return false
     } finally {
       await refresh(committedRoot)

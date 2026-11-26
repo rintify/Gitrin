@@ -115,7 +115,7 @@ export type Action =
   | { kind: 'create_branch'; name: string; start: Selection | null }
   | { kind: 'rename_branch'; branch: string; name: string }
   | { kind: 'delete_branch'; branch: string; preview: string }
-  | { kind: 'add_worktree'; path: string; branch: string; create: boolean }
+  | { kind: 'add_worktree'; path: string; branch: string; create: boolean; source?: string; open_in_new_window?: boolean }
   | { kind: 'remove_worktree'; path: string }
   | { kind: 'discard_all'; head: string | null; branch: string | null; expected_changes: string; directory?: string; path?: string }
   | { kind: 'stage_all_changes'; files: Change[]; head: string | null; unstage: boolean }
@@ -128,6 +128,8 @@ export type Action =
   | { kind: 'conflict_file'; file: Change; head: string | null; action: ConflictFileAction; expected_changes?: string }
   | { kind: 'accept_all_conflicts'; head: string | null; expected_changes: string; incoming: boolean; directory?: string }
   | { kind: 'reopen_conflict'; path: string; head: string | null }
+
+export type RunAction = (action: Action, onError?: (error: string) => void) => Promise<boolean>
 
 export const openedWorktrees = () => invoke<string[]>('opened_worktrees')
 export const recentWorktrees = () => invoke<string[]>('recent_worktrees')

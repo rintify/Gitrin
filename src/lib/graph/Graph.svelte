@@ -2,32 +2,36 @@
   import { onDestroy, tick, untrack } from 'svelte'
   import { crossfade } from 'svelte/transition'
   import * as api from '../api'
-  import type { Action, Branch, BranchDeletionPreview, GraphLabel, Selection, Snapshot } from '../api'
+  import type { Branch, BranchDeletionPreview, GraphLabel, RunAction, Selection, Snapshot } from '../api'
   import { graphColor, type GraphBounds, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import { graphTransition, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
   import { drawGraphEdges } from './drawGraphEdges'
-  import { initialCamera, midpoint, panelPanOffset, zoomCamera, type Camera, type Point } from './graphViewport'
+  import { initialCamera, midpoint, revealOffset, zoomCamera, type Camera, type Point } from './graphViewport'
   import { askConfirm, askText } from '../ui/dialog'
   import type { CopyText } from '../clipboard'
   import { createPullRequestGraph } from '../github/pullRequestGraph.svelte'
   import { pullState, type PullGraphData, type PullRequest } from '../github/pullRequests'
   import PullRequestPanel from '../github/PullRequestPanel.svelte'
   import GraphOperationBar from './GraphOperationBar.svelte'
+  import GraphJump from './GraphJump.svelte'
+  import { extraWorktreeHeads, graphWorktrees, type GraphTarget, type GraphWorktree } from './graphTargets'
   import BranchInspector from './BranchInspector.svelte'
+  import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Icon from '../ui/Icon.svelte'
   import Avatar from '../ui/Avatar.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import Dropdown from '../ui/Dropdown.svelte'
   import Manage from '../worktrees/Manage.svelte'
+  import WorktreeForm from '../worktrees/WorktreeForm.svelte'
   import Modal from '../ui/Modal.svelte'
   import { fadeView, flyView, reducedMotion, slideView } from '../ui/motion'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
   let { visible, snapshot, communication, busy, run, report, locate, onready, openWorktree, showChanges, onsearchpath, copyText }: {
-    visible: boolean; snapshot: Snapshot; communication: boolean; busy: boolean; run: (action: Action) => Promise<boolean>
+    visible: boolean; snapshot: Snapshot; communication: boolean; busy: boolean; run: RunAction
     openWorktree: (path: string, newWindow: boolean) => Promise<boolean>
     showChanges: (selectConflict: boolean) => void
     onsearchpath: (path: string) => void
@@ -36,10 +40,12 @@
   } = $props()
 
   let manage = $state<'branches' | 'trees' | null>(null)
+  let worktreeSource = $state.raw<Branch | null>(null)
   let camera = $state.raw<Camera>(initialCamera)
   let width = $state(0)
   let height = $state(0)
   let viewport = $state<HTMLDivElement>()
+  let bottomControls = $state<HTMLDivElement>()
   let canvas = $state<HTMLCanvasElement>()
   let dimmedCanvas = $state<HTMLCanvasElement>()
   let deletionCanvas = $state<HTMLCanvasElement>()
@@ -59,7 +65,12 @@
   let inspector = $state(false)
   let operation = $state.raw<{ kind: 'compare' | 'merge'; source: Selection; target?: string } | null>(null)
   const mergeSource = $derived(operation?.kind === 'merge' ? operation.source : null)
-  let choice = $state.raw<Selection[]>([])
+  type PullTarget = { number: number; anchorKey: string } | { oid: string; details: boolean }
+  type GraphSelection = { kind: 'nodes'; nodes: Selection[] } | { kind: 'worktree'; path: string } | { kind: 'pull'; target: PullTarget }
+  let selection = $state.raw<GraphSelection | null>(null)
+  const choice = $derived(selection?.kind === 'nodes' ? selection.nodes : [])
+  const selectedWorktree = $derived(selection?.kind === 'worktree' ? selection.path : null)
+  const pullPanel = $derived(selection?.kind === 'pull' ? selection.target : null)
   const contextMenu = createContextMenu<Selection>()
   const menu = $derived(contextMenu.current)
   let deletion = $state.raw<{ id: number; branch: Branch; plan?: BranchDeletionPreview; ready?: boolean } | null>(null)
@@ -77,7 +88,9 @@
   let appliedView = 0
   let bounds: (GraphBounds & { preview: number }) | undefined
   let seekId = 0
-  let pendingSeek: { id: number; oid: string; select: boolean } | undefined
+  type Seek = { id: number; oid: string; select: boolean; target?: GraphTarget }
+  let pendingSeek = $state.raw<Seek>()
+  let arrived = $state.raw<Seek>()
   let handled = 0
   let fingerprint = ''
   let measured = false
@@ -92,6 +105,20 @@
   const single = $derived(choice.at(-1))
   const comparison = $derived(choice.length === 2 ? [choice[0], choice[1]] as [Selection, Selection] : null)
   const branches = $derived(new Map(snapshot.branches.map(branch => [branch.reference, branch])))
+  const worktrees = $derived(graphWorktrees(snapshot))
+  const worktreesByPath = $derived(new Map(worktrees.map(tree => [tree.path, tree])))
+  const inspectedWorktree = $derived(selectedWorktree ? worktreesByPath.get(selectedWorktree) : undefined)
+  const worktreeHeads = $derived(extraWorktreeHeads(worktrees, snapshot))
+  const worktreesAt = $derived.by(() => {
+    const grouped = new Map<string, GraphWorktree[]>()
+    for (const tree of worktrees) {
+      if (tree.path === snapshot.root) continue
+      const group = grouped.get(tree.head)
+      if (group) group.push(tree)
+      else grouped.set(tree.head, [tree])
+    }
+    return grouped
+  })
   const mergeTarget = $derived(operation?.target ? branches.get(operation.target) : undefined)
   const candidates = $derived(mergeSource ? snapshot.branches.filter(branch => canMergeInto(branch)) : [])
   const selectedBranch = $derived(!comparison && single?.kind === 'branch' ? branches.get(single.reference) : undefined)
@@ -110,7 +137,6 @@
   const pulls = createPullRequestGraph()
   let sentPulls = $state.raw<PullGraphData>()
   const retainedByPull = $derived(new Set(sentPulls?.commits.map(commit => commit.oid)))
-  let pullPanel = $state.raw<{ number: number; anchorKey: string } | { oid: string; details: boolean } | null>(null)
   let pullContext = ''
   const selectedNumber = $derived(pullPanel && 'number' in pullPanel ? pullPanel.number : undefined)
   const selectedPull = $derived(pulls.requests.find(pull => pull.summary.number === selectedNumber))
@@ -119,6 +145,7 @@
     if (deletion || operation) return null
     if (pullPanel && 'number' in pullPanel) return pullPanel.anchorKey
     if (pullPanel) return (pullPanel.details ? 'commit:' : 'mail:') + pullPanel.oid
+    if (inspectedWorktree) return worktreeAnchor(inspectedWorktree)
     if (!single) return null
     return single.kind === 'commit' ? 'commit:' + single.oid : 'branch:' + single.reference
   })
@@ -129,37 +156,30 @@
   let expanded = $state(false)
   $effect.pre(() => { if (!panelTarget) expanded = false })
   const panelWidth = $derived(expanded ? detailWidth : Math.min(320, detailWidth))
-  let lastAnchor: { key: string; left: number; width: number } | undefined
 
   // Wait for a located node to enter the virtualized view before measuring its rendered label.
   $effect(() => {
-    if (!visible || !panelTarget || !viewport || !width || !height) return
+    if (!visible || pendingSeek || !panelTarget || !viewport || !width || !height) return
     const key = panelTarget
     // Re-selecting the same item after a manual pan must also reveal it.
     if (!pullPanel) void choice
     // Labels are loaded asynchronously and can change the measured width.
     void selectedTitle
-    const element = viewport.querySelector<HTMLElement>('[data-anchor="' + CSS.escape(key) + '"]')
-    const viewLeft = viewport.getBoundingClientRect().left
-    const availableWidth = width - panelWidth
-    const current = untrack(() => camera)
-    if (element && element.getClientRects().length) {
-      const rect = element.getBoundingClientRect()
-      lastAnchor = { key, left: (rect.left - viewLeft - current.x) / current.scale, width: rect.width / current.scale }
-    } else if (lastAnchor?.key !== key) {
+    const rect = anchorRect(key)
+    if (!rect) {
       void graph
       return
     }
-    const shift = panelPanOffset(lastAnchor.left * current.scale + current.x, lastAnchor.width * current.scale, availableWidth)
     untrack(() => {
-      cancelAnimationFrame(cameraFrame)
+      const shift = revealOffset(rect.left, rect.width, 16, width - panelWidth - 16)
+      const current = camera
       if (shift) moveCamera({ ...current, x: current.x + shift }, 200)
     })
   })
 
   function closePanel() {
     inspector = false
-    pullPanel = null
+    if (selection?.kind === 'pull') selection = null
     cancelAnimationFrame(cameraFrame)
     viewport?.focus({ preventScroll: true })
   }
@@ -190,7 +210,7 @@
     if (context !== pullContext) {
       pullContext = context
       pulls.clear(snapshot.root)
-      pullPanel = null
+      untrack(() => { if (selection?.kind === 'pull') selection = null })
     }
   })
 
@@ -212,8 +232,13 @@
     if (deletion || operation) return
     const anchorKey = oid ? 'pull:' + number + ':' + oid : panelTarget
     if (!anchorKey) return
+    selectPullTarget({ number, anchorKey })
+  }
+
+  function selectPullTarget(target: PullTarget) {
+    cancelSeek()
     inspector = false
-    pullPanel = { number, anchorKey }
+    selection = { kind: 'pull', target }
   }
 
   onDestroy(() => {
@@ -228,23 +253,48 @@
   $effect(() => {
     if (!visible) return
     const current = snapshot
-    const incoming = current.mergeHeads
+    const extraHeads = worktreeHeads
     const updated = JSON.stringify([current.root, current.head, current.defaultBranchTips,
-      current.branches.map(branch => [branch.reference, branch.oid]), incoming, showWorktree])
+      current.branches.map(branch => [branch.reference, branch.oid]), current.mergeHeads, extraHeads, showWorktree])
     if (updated !== fingerprint) {
       const initial = !fingerprint
       fingerprint = updated
-      untrack(() => reset(current, initial, showWorktree))
+      untrack(() => reset(current, initial, showWorktree, extraHeads))
     }
   })
   $effect(() => {
-    if (!visible) untrack(() => { finishTransition(); closeDeletion(); operation = null; contextMenu.close() })
+    if (!visible) untrack(() => { cancelSeek(); finishTransition(); closeDeletion(); operation = null; contextMenu.close(); worktreeSource = null })
   })
   $effect(() => {
     if (!visible || !locate || locate.stamp === handled) return
     handled = locate.stamp
     const oid = locate.oid
     untrack(() => seek(oid, true))
+  })
+  $effect(() => {
+    if (selectedWorktree !== null && !inspectedWorktree) {
+      selection = null
+      inspector = false
+    }
+    const request = pendingSeek
+    if (!request?.target) return
+    const oid = targetOid(request.target)
+    if (oid !== request.oid) untrack(() => {
+      if (oid) seek(oid, false, request.target)
+      else missingTarget()
+    })
+  })
+  $effect(() => {
+    const request = arrived
+    if (!visible || loading || !request?.target || request.id !== pendingSeek?.id) return
+    if (!frame.nodes.some(node => node.oid === request.oid && !node.leaving && node.opacity !== 0)) return
+    const target = request.target
+    untrack(() => {
+      finishSeek()
+      if (target.kind === 'branch') choose(target, false, inspector || !!pullPanel)
+      else selectWorktree(target.path)
+      void tick().then(() => focusTarget(target, request.id))
+    })
   })
   $effect(() => {
     if (!visible || !layoutReady || (empty && !loading) || !width || !height) return
@@ -298,8 +348,12 @@
     advance(start)
   }
 
-  function reset(current: Snapshot, initial: boolean, showWorktree: boolean) {
+  function reset(current: Snapshot, initial: boolean, showWorktree: boolean, extraHeads: string[]) {
     closeDeletion()
+    if (pendingSeek) {
+      cancelAnimationFrame(cameraFrame)
+      arrived = undefined
+    }
     worker?.terminate()
     sentPulls = undefined
     bounds = undefined
@@ -307,7 +361,10 @@
     loading = true
     loadingLabels = false
     operation = null
-    choice = choice.filter(selection => selection.kind === 'commit' || branches.has(selection.reference))
+    if (selection?.kind === 'nodes') {
+      setNodes(choice.filter(node => node.kind === 'commit' || branches.has(node.reference)))
+      if (!choice.length) inspector = false
+    }
     if (initial) camera = initialCamera
     let layoutView = 0
     const instance = new GraphWorker()
@@ -352,13 +409,21 @@
         focusDeletion(data.bounds)
       } else if (data.id === pendingSeek?.id) {
         const pending = pendingSeek
-        cancelSeek()
-        if (!visible || !data.point) return
+        if (!visible || !data.point) {
+          if (visible && pending.target) missingTarget()
+          else finishSeek()
+          return
+        }
+        if (pending.target) {
+          focusNode(data.point, () => { if (pendingSeek?.id === pending.id) arrived = pending }, pending.target)
+          return
+        }
+        finishSeek()
         if (pending.select) {
           operation = null
           const point = screenPoint(data.point)
           if (point.y < 16 || point.y > height - 16 || !graph.nodes.some(node => node.oid === pending.oid)) {
-            focusNode(data.point, () => choose({ kind: 'commit', oid: pending.oid }))
+            focusNode(data.point, () => { if (pending.id === seekId) choose({ kind: 'commit', oid: pending.oid }) })
           } else void choose({ kind: 'commit', oid: pending.oid })
         } else focusNode(data.point)
       }
@@ -375,7 +440,7 @@
     const changesParents = showWorktree
       ? [...new Set(current.head ? [current.head, ...current.mergeHeads] : current.mergeHeads)]
       : undefined
-    const local = current.branches.filter(branch => !branch.remote).map(branch => branch.oid)
+    const local = [...current.branches.filter(branch => !branch.remote).map(branch => branch.oid), ...extraHeads]
     const remote = current.branches.filter(branch => branch.remote).map(branch => branch.oid)
     const tips = Array.from(new Set([
       ...(current.head ? [current.head] : []),
@@ -451,21 +516,109 @@
     cameraFrame = requestAnimationFrame(animate)
   }
 
-  function focusNode(point: Point, done?: () => void) {
-    moveCamera({ scale: camera.scale, x: Math.min(150, width * .18) - point.x * camera.scale,
-      y: Math.max(115, height * .4) - point.y * camera.scale }, 280, done)
+  function anchorElement(key: string) {
+    return viewport?.querySelector<HTMLElement>('[data-anchor="' + CSS.escape(key) + '"]')
   }
 
-  function seek(oid: string, select = false) {
+  function anchorRect(key: string) {
+    const element = anchorElement(key)
+    if (!element?.getClientRects().length || !viewport) return
+    const view = viewport.getBoundingClientRect()
+    const rect = element.getBoundingClientRect()
+    return { left: rect.left - view.left, top: rect.top - view.top, width: rect.width, height: rect.height }
+  }
+
+  function focusNode(point: Point, done?: () => void, target?: GraphTarget) {
+    const key = target && targetAnchor(target)
+    const measured = key && anchorRect(key)
+    const screen = screenPoint(point)
+    // Reserve room for the labels when the worker has not rendered the destination yet.
+    const above = Math.max(36, 35 * camera.scale)
+    const below = Math.max(36, 34 * camera.scale)
+    const rect = measured || { left: screen.x - 80, top: screen.y - above,
+      width: 80 + (target?.kind === 'branch' ? 234 : 205) * camera.scale, height: above + below }
+    const right = width - (panelTarget ? panelWidth : 0)
+    const x = revealOffset(rect.left, rect.width, 16, right - 16)
+    const bottom = bottomControls && rect.left + x < bottomControls.offsetLeft + bottomControls.offsetWidth
+      ? bottomControls.offsetTop : height
+    const y = revealOffset(rect.top, rect.height, 16, bottom - 16)
+    if (x || y) moveCamera({ ...camera, x: camera.x + x, y: camera.y + y }, 280, done)
+    else done?.()
+  }
+
+  function seek(oid: string, select = false, target?: GraphTarget) {
     cancelAnimationFrame(cameraFrame)
-    pendingSeek = { id: ++seekId, oid, select }
+    arrived = undefined
+    pendingSeek = { id: ++seekId, oid, select, target }
     locating = true
     if (layoutReady) send({ kind: 'locate', id: seekId, oid })
   }
 
   function cancelSeek() {
+    if (pendingSeek) cancelAnimationFrame(cameraFrame)
+    seekId++
+    finishSeek()
+  }
+
+  function finishSeek() {
     pendingSeek = undefined
+    arrived = undefined
     locating = false
+  }
+
+  function targetOid(target: GraphTarget) {
+    return target.kind === 'branch' ? branches.get(target.reference)?.oid : worktreesByPath.get(target.path)?.head
+  }
+
+  function missingTarget() {
+    cancelSeek()
+    report('グラフで移動先が見つかりません\n対象を確認し直してください')
+  }
+
+  function jump(target: GraphTarget) {
+    if (!visible || operation || deletion) return
+    const oid = targetOid(target)
+    if (!oid) { missingTarget(); return }
+    contextMenu.close()
+    seek(oid, false, target)
+  }
+
+  function selectWorktree(path: string) {
+    inspector = inspector || !!pullPanel
+    selection = { kind: 'worktree', path }
+  }
+
+  function setNodes(nodes: Selection[]) {
+    selection = nodes.length ? { kind: 'nodes', nodes } : null
+  }
+
+  function worktreeAnchor(tree: GraphWorktree) {
+    return tree.path === snapshot.root ? 'commit:' + tree.head : 'worktree:' + tree.path
+  }
+
+  function targetAnchor(target: GraphTarget) {
+    if (target.kind === 'branch') return 'branch:' + target.reference
+    const tree = worktreesByPath.get(target.path)
+    return tree && worktreeAnchor(tree)
+  }
+
+  function focusTarget(target: GraphTarget, id: number) {
+    if (id !== seekId || !visible || !viewport) return
+    const closing = document.querySelector<HTMLDialogElement>('dialog[open].closing')
+    if (closing) {
+      closing.addEventListener('close', () => focusTarget(target, id), { once: true })
+      return
+    }
+    const key = targetAnchor(target)
+    if (key) anchorElement(key)?.focus({ preventScroll: true })
+  }
+
+  function worktreeCreated(reference: string) {
+    worktreeSource = null
+    if (!visible) return
+    const tree = worktrees.find(tree => tree.branch === reference)
+    if (tree) jump({ kind: 'worktree', path: tree.path })
+    else report('ワークツリーは作成されましたが、グラフで移動先を確認できませんでした')
   }
   function selectionOid(selection: Selection) {
     return selection.kind === 'commit' ? selection.oid : branches.get(selection.reference)?.oid ?? null
@@ -477,6 +630,7 @@
   function selectionIndex(selection: Selection) { return choice.findIndex(item => same(item, selection)) }
 
   function clickNode(event: MouseEvent, selection: Selection) {
+    cancelSeek()
     const multiple = event.metaKey || event.ctrlKey || event.shiftKey
     const remoteDetail = selection.kind === 'commit' && pullPanel && 'oid' in pullPanel
       && pullPanel.details && pullPanel.oid === selection.oid
@@ -505,9 +659,8 @@
   function startOperation(kind: 'merge' | 'compare', source: Selection) {
     cancelSeek()
     cancelAnimationFrame(cameraFrame)
-    pullPanel = null
     inspector = false
-    choice = [source]
+    setNodes([source])
     operation = { kind, source }
     viewport?.focus({ preventScroll: true })
   }
@@ -528,7 +681,7 @@
     return ''
   }
 
-  function choose(selection: Selection, multiple = false) {
+  function choose(selection: Selection, multiple = false, showInspector = true) {
     if (deletion) return
     if (mergeSource) {
       if (selection.kind === 'branch') selectTarget(selection.reference)
@@ -536,21 +689,19 @@
     }
     if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) {
       if (!operation) {
-        inspector = false
-        pullPanel = { oid: selection.oid, details: true }
+        selectPullTarget({ oid: selection.oid, details: true })
       }
       return
     }
-    pullPanel = null
     parent = 0
     if (operation) {
       if (same(selection, operation.source)) return
-      choice = [operation.source, selection]
+      setNodes([operation.source, selection])
       operation = null
     } else if (multiple) {
-      choice = selectionIndex(selection) !== -1 ? choice.filter(item => !same(item, selection)) : [...choice.slice(-1), selection]
-    } else choice = [selection]
-    inspector = choice.length > 0
+      setNodes(selectionIndex(selection) !== -1 ? choice.filter(item => !same(item, selection)) : [...choice.slice(-1), selection])
+    } else setNodes([selection])
+    inspector = showInspector && choice.length > 0
     if (choice.length === 2) expanded = true
   }
 
@@ -659,6 +810,9 @@
           : await askText('新しいブランチ名')
         if (name) await run({ kind: 'create_branch', name, start: selection })
       } },
+      ...(branch ? [{ label: 'ワークツリーを作成', icon: 'worktree', tone: 'add', disabled: busy,
+        action: () => { worktreeSource = branch },
+      } satisfies MenuItem] : []),
       { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', tone: 'change', divider: true, disabled: busy, action: () => pick('cherry_pick', selection) },
       { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', disabled: busy, action: () => pick('revert', selection) },
       external,
@@ -686,6 +840,7 @@
   }
 
   function position(next: Camera, duration = 0) {
+    if (pendingSeek) cancelSeek()
     moveCamera({
       x: Math.max(Math.min(-width * .4, width * .45 - size.x * next.scale), Math.min(width * .6, next.x)),
       y: Math.max(Math.min(-height * .55, height * .4 - size.y * next.scale), Math.min(height * .6, next.y)),
@@ -712,10 +867,11 @@
   }
 
   function pointerDown(event: PointerEvent) {
-    if (event.target instanceof Element && event.target.closest('[data-pr-control]')) return
+    if (!pointers.size) moved = false
+    if (event.target instanceof Element && event.target.closest('[data-graph-control]')) return
     if (event.button !== 0 && event.button !== 1) return
     const point = relative(event)
-    if (!pointers.size) { moved = false; press = point }
+    if (!pointers.size) press = point
     pointers.set(event.pointerId, point)
     if (pointers.size > 1) { moved = true; dragging = true }
     if (event.button === 1) {
@@ -850,7 +1006,9 @@
             </button>
           {:else}
             {@const selection = { kind: 'commit' as const, oid: commit.oid }}
-            {@const selected = selectionIndex(selection)}
+            {@const isHead = commit.oid === shownRefs.head}
+            {@const trees = worktreesAt.get(commit.oid) ?? []}
+            {@const selected = selectionIndex(selection) !== -1 || anchorKey === 'commit:' + selection.oid}
             {@const role = roleLabel(selection)}
             {@const remoteCommit = pulls.labels.get(commit.oid)}
             {@const label = labels.get(commit.oid) ?? (remoteCommit && {
@@ -859,17 +1017,14 @@
             {@const count = pulls.envelopes.get(commit.oid)?.reduce((sum, entry) => sum + entry.messages.length, 0) ?? 0}
             {@const description = (label?.title || api.shortOid(commit.oid)) + ' · ' + api.shortOid(commit.oid)}
             <div class="commit-row">
-              <button class="node" data-anchor={'commit:' + selection.oid} class:heads={commit.oid === shownRefs.head} class:selected={selected !== -1} class:endpoint={!!role} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
+              <button class="node" data-anchor={'commit:' + selection.oid} class:heads={isHead} class:selected={selected} class:endpoint={!!role} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
                 class:remote-only={commit.remoteOnly}
                 class:merge-node={commit.parents > 1}
                 class:removing={deletingOids.has(commit.oid)}
-                title={description} aria-label={description + (commit.oid === shownRefs.head ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
-                aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected !== -1} disabled={!!mergeSource || (!!operation && commit.githubOnly)}
+                title={description} aria-label={description + (isHead ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
+                aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected} disabled={!!mergeSource || (!!operation && commit.githubOnly)}
                 onclick={event => clickNode(event, selection)}
                 oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
-                {#if commit.oid === shownRefs.head}
-                  <span class="head-arrow" in:receiveRef|global={{ key: 'HEAD' }} out:sendRef|global={{ key: 'HEAD' }} class:above={point.x < 77 || commit.incomingLeft} aria-hidden="true">HEAD</span>
-                {/if}
                 <span class="node-dot" aria-hidden="true"></span>
                 <span class="node-label">
                   {#if label}<Avatar name={label.author} size={18 * camera.scale} online={communication && visible}
@@ -879,13 +1034,31 @@
                 {#if role}<sup>{role}</sup>{/if}
               </button>
               {#if count > 0}
-                <button class="pr-mail quiet" data-anchor={'mail:' + selection.oid} data-pr-control title={count + ' 件の PR メッセージ'}
+                <button class="pr-mail quiet" data-anchor={'mail:' + selection.oid} data-graph-control title={count + ' 件の PR メッセージ'}
                   aria-label={description + ' · ' + count + ' 件の PR メッセージ'} disabled={!!operation || !!deletion}
-                  onclick={() => { inspector = false; pullPanel = { oid: selection.oid, details: false } }}>
+                  aria-pressed={anchorKey === 'mail:' + selection.oid}
+                  onclick={() => selectPullTarget({ oid: selection.oid, details: false })}>
                   <Icon name="mail" size={Math.max(10, 13 * camera.scale)} />{count}
                 </button>
               {/if}
             </div>
+              {#if isHead || trees.length}
+                <div class="head-badges" class:current-head={isHead} class:merge-head={commit.parents > 1}
+                  class:above={point.x < (isHead ? 77 : 44) + trees.length * 25 || commit.incomingLeft}>
+                  {#each trees as tree (tree.path)}
+                    <button class="tree-head" data-anchor={'worktree:' + tree.path} data-graph-control
+                      in:receiveRef|global={{ key: 'worktree:' + tree.path }} out:sendRef|global={{ key: 'worktree:' + tree.path }}
+                      aria-label={'ワークツリー · ' + tree.path} title={tree.path} aria-pressed={selectedWorktree === tree.path}
+                      disabled={!!operation || !!deletion} onclick={() => { cancelSeek(); selectWorktree(tree.path) }}>
+                      <Icon name="worktree" size={14} />
+                    </button>
+                  {/each}
+                  {#if isHead}
+                    <span class="head-label" class:worktree-selected={selectedWorktree === snapshot.root} aria-hidden="true"
+                      in:receiveRef|global={{ key: 'HEAD' }} out:sendRef|global={{ key: 'HEAD' }}>HEAD</span>
+                  {/if}
+                </div>
+              {/if}
               {#if tips.has(commit.oid) || pullsAt.has(commit.oid)}
                 <div class="leaves">
                   {#each tips.get(commit.oid) ?? [] as branch (branch.reference)}
@@ -906,7 +1079,9 @@
                   {#each pullsAt.get(commit.oid) ?? [] as pull (pull.summary.number)}
                     {@const status = pullState(pull.summary)}
                     {@const atHead = commit.oid === pull.anchor}
-                    <button class="leaf pr-badge" data-anchor={'pull:' + pull.summary.number + ':' + commit.oid} data-pr-control class:active={selectedPull?.summary.number === pull.summary.number}
+                    {@const pullAnchor = 'pull:' + pull.summary.number + ':' + commit.oid}
+                    <button class="leaf pr-badge" data-anchor={pullAnchor} data-graph-control class:active={anchorKey === pullAnchor}
+                      aria-pressed={anchorKey === pullAnchor}
                       style:--pr-color={status.color} disabled={!!deletion || !!operation}
                       title={status.label + ' · #' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName}
                       aria-label={status.label + ' · PR #' + pull.summary.number + ' ' + pull.summary.title}
@@ -935,8 +1110,11 @@
   </div>
   <LoadingSpinner pending={loading && !locating} label="グラフを読み込み中" />
 
-  <div class="graph-bottom">
-    {#if !deletion && !operation}
+  <div class="graph-bottom" bind:this={bottomControls}>
+    {#if visible && !deletion && !operation}
+      <div class="graph-navigation" transition:slideView>
+        <GraphJump branches={snapshot.branches} {worktrees} root={snapshot.root} selectedBranch={selectedBranch?.reference} {selectedWorktree} {jump} />
+      </div>
       <div class="graph-management" transition:slideView><Dropdown icon="branch" label="管理" title="ブランチとワークツリー" items={[
         { label: 'ブランチ管理', icon: 'branch', action: () => manage = 'branches' },
         { label: 'ワークツリー管理', icon: 'worktree', action: () => manage = 'trees' },
@@ -1007,14 +1185,25 @@
           error={failedConversation && pulls.errors.get(failedConversation.summary.number)}
           retry={() => failedConversation && pulls.retry(failedConversation.summary.number)}
           showPull={openPull} {seek} {report} />
+      {:else if inspectedWorktree}
+        <section aria-label="ワークツリーの詳細">
+          <InspectorHeader kind="worktree" subject={api.basename(inspectedWorktree.path)} />
+          <dl class="worktree-details">
+            <dt>パス</dt><dd class="copyable">{inspectedWorktree.path}</dd>
+            <dt>ブランチ</dt><dd>{api.shortRef(inspectedWorktree.branch) || 'detached HEAD'}</dd>
+            <dt>HEAD</dt><dd><code title={inspectedWorktree.head}>{api.shortOid(inspectedWorktree.head)}</code></dd>
+          </dl>
+        </section>
       {:else if selectedBranch && single}
         {#key selectedBranch.reference}
           <BranchInspector branch={selectedBranch} {snapshot} {visible} {communication} {copyText} {report} onlocate={oid => seek(oid, true)} />
         {/key}
       {:else if single}
-        <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
-          comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {commitTitle} {copyText}
-          graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => choice = [...choice].reverse()} clear={() => choice = choice.slice(-1)} />
+        {#key JSON.stringify(choice)}
+          <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
+            comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {commitTitle} {copyText}
+            graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => setNodes([...choice].reverse())} clear={() => setNodes(choice.slice(-1))} />
+        {/key}
       {/if}
       {#if single && !pullPanel && !comparison}
         <div class="inspector-actions">
@@ -1032,7 +1221,12 @@
 {#if manage && visible}
   <Modal title={manage === 'trees' ? 'ワークツリー' : 'ローカルブランチ'}
     icon={manage === 'trees' ? 'worktree' : 'branch'} wide onclose={() => manage = null}>
-    <Manage {snapshot} mode={manage} {run} {report} {busy} {openWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
+    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
+  </Modal>
+{/if}
+{#if worktreeSource && visible}
+  <Modal title="ワークツリーを作成" icon="worktree" onclose={() => { if (!busy) worktreeSource = null }}>
+    <div class="worktree-form"><WorktreeForm {snapshot} source={worktreeSource} {busy} {run} oncreated={worktreeCreated} /></div>
   </Modal>
 {/if}
 
@@ -1057,7 +1251,8 @@
   .pr-mail { pointer-events: auto; color: #d9c4ff; gap: 3px; min-height: 0; padding: 1px 3px;
     background: #181222; font: max(9px, calc(10 * var(--unit))) var(--mono); }
   .incoming-right .pr-mail { transform: translateY(calc(-19 * var(--unit))); }
-  .overview .pr-mail { display: none; }
+  .overview .pr-mail:not([aria-pressed="true"]) { display: none; }
+  .pr-mail[aria-pressed="true"] { box-shadow: 0 0 0 1px #cfacff; }
   .node.pr-highlight .node-dot { outline: 2px solid #cfacff; outline-offset: 3px; }
   .node.pr-highlight .node-label { color: #dfcbff; }
   .pr-badge { flex: 0 1 auto; min-width: 0; color: var(--pr-color); background: #1e1827; }
@@ -1080,16 +1275,26 @@
   .worktree-node.conflicted .node-dot, .worktree-node.conflicted .node-label { color: #ffb766; }
   .published .node-dot { background: var(--track); }
   .merge-node .node-dot { border-radius: 2px; transform: rotate(45deg); }
-  .head-arrow { position: absolute; right: calc(100% + 12px); top: 50%; transform: translateY(-50%);
-    padding: 3px 7px; border-radius: 3px 0 0 3px; background: #c5263b; color: #fff;
+  .head-badges { --badge-color: #30465e; position: absolute; display: flex; align-items: center;
+    width: max-content; gap: 3px; right: calc(11 * var(--unit) + 12px); top: 0; transform: translateY(-50%); }
+  .head-badges.current-head { --badge-color: #c5263b; }
+  .head-label { padding: 3px 7px; border-radius: 3px 0 0 3px; background: #c5263b; color: #fff;
     font: 750 max(11px, calc(12 * var(--unit))) / 1.15 var(--mono); letter-spacing: .04em; }
-  .head-arrow::after { content: ''; position: absolute; left: 100%; top: 0; height: 100%; width: 10px;
-    background: inherit; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-  .merge-node .head-arrow { right: calc(100% + 10px + max(4px, calc(5 * var(--unit)))); }
-  .head-arrow.above, .merge-node .head-arrow.above { right: auto; left: calc(11 * var(--unit)); top: auto;
-    bottom: calc(50% + max(18px, calc(17 * var(--unit)))); transform: translateX(-50%); border-radius: 3px; }
-  .head-arrow.above::after { left: 50%; top: 100%; width: 14px; height: 8px; transform: translateX(-50%);
+  .head-badges::after { content: ''; position: absolute; left: 100%; top: 0; height: 100%; width: 10px;
+    background: var(--badge-color); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+  .head-badges.merge-head { right: calc(11 * var(--unit) + 10px + max(4px, calc(5 * var(--unit)))); }
+  .head-badges.above { right: auto; left: -10px; top: auto;
+    bottom: max(18px, calc(17 * var(--unit))); transform: none; }
+  .head-badges.above:not(:has(.tree-head)) { left: 0; transform: translateX(-50%); }
+  .head-badges.above:has(.tree-head) .head-label { order: -1; }
+  .head-badges.above .head-label { border-radius: 3px; }
+  .head-badges.above::after { left: 10px; top: 100%; width: 14px; height: 8px; transform: translateX(-50%);
     clip-path: polygon(0 0, 100% 0, 50% 100%); }
+  .head-badges.above:not(:has(.tree-head))::after { left: 50%; }
+  .tree-head { pointer-events: auto; justify-content: center; min-height: 21px; width: 22px; padding: 2px;
+    color: #e0ecfa; background: #30465e; border-radius: 3px; }
+  .tree-head:hover:not(:disabled) { background: #415e7e; }
+  .tree-head[aria-pressed="true"], .head-label.worktree-selected { box-shadow: inset 0 0 0 1px var(--accent-hover); }
   .node-label { display: flex; align-items: center; gap: calc(6 * var(--unit)); text-align: left; width: max-content;
     max-width: calc(203 * var(--unit)); font-size: calc(12 * var(--unit)); font-weight: 400; }
   .incoming-right .node-label { transform: translateY(calc(-19 * var(--unit))); }
@@ -1115,6 +1320,7 @@
   .overview .node-label, .overview .leaves { display: none; }
   .overview .heads .node-label, .overview .selected .node-label, .overview .worktree-node .node-label { display: flex; }
   .overview .leaves:has(.target), .overview .leaves:has(.selected) { display: flex; }
+  .overview .leaves:has(.pr-badge.active) { display: flex; }
   .overview .leaves:has(.removing) { display: flex; }
   .overview .node-dot { width: calc(19 * var(--unit)); height: calc(19 * var(--unit)); margin-left: calc(-2.5 * var(--unit)); }
   .deletion-edges, .node.removing .node-dot, .leaf.removing { animation: deletion-pulse 1.1s ease-in-out infinite; }
@@ -1134,6 +1340,11 @@
   .graph-mode button:hover { background: #ccc; }
   .graph-bottom { position: absolute; bottom: 13px; left: 13px; display: grid; justify-items: start; gap: 8px; pointer-events: none; }
   .graph-management { pointer-events: auto; }
+  .graph-navigation { display: flex; flex-wrap: wrap; gap: 6px; pointer-events: auto; }
+  .worktree-form { padding: 16px 20px 20px; width: min(480px, 85vw); }
+  .worktree-details { display: grid; grid-template-columns: max-content 1fr; gap: 5px 12px; margin: 12px; overflow-wrap: anywhere; }
+  .worktree-details dt { color: var(--muted); }
+  .worktree-details dd { margin: 0; }
   .graph-controls { display: flex; align-items: center; gap: 2px; padding: 4px; pointer-events: auto; background: #151515; box-shadow: 0 0 0 1px #383838, 0 8px 24px #000; border-radius: 2px; }
   .graph-controls .divider { margin: 0 3px; height: 17px; }
   .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }

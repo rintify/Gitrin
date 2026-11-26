@@ -262,6 +262,8 @@ pub enum Action {
         path: String,
         branch: String,
         create: bool,
+        source: Option<String>,
+        open_in_new_window: Option<bool>,
     },
     RemoveWorktree {
         path: String,

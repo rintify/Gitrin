@@ -2,33 +2,16 @@
   import { fadeView, slideView } from '../ui/motion'
   import * as api from '../api'
   import { askConfirm, askText } from '../ui/dialog'
-  import SelectMenu from '../ui/SelectMenu.svelte'
-  import type { Action, Branch, Snapshot } from '../api'
-  let { snapshot, mode, run, report, busy, close, openWorktree, onDeleteBranch }: {
+  import WorktreeForm from './WorktreeForm.svelte'
+  import type { Branch, RunAction, Snapshot } from '../api'
+  let { snapshot, mode, run, busy, close, openWorktree, onDeleteBranch }: {
     snapshot: Snapshot; mode: 'trees' | 'branches'
     openWorktree?: (path: string, newWindow: boolean) => Promise<boolean>
     onDeleteBranch?: (branch: Branch) => void
-    run: (action: Action) => Promise<boolean>; report: (error: unknown) => void; busy: boolean; close: () => void
+    run: RunAction; busy: boolean; close: () => void
   } = $props()
-  let branch = $state('')
-  let path = $state('')
-  let create = $state(false)
-  let picking = $state(false)
   const locals = $derived(snapshot.branches.filter(branch => !branch.remote))
   const occupied = $derived(new Set(snapshot.worktrees.map(tree => tree.branch)))
-  async function browseWorktree() {
-    if (picking) return
-    picking = true
-    try {
-      const picked = await api.pickFolder(snapshot.root)
-      if (picked) path = picked
-    } catch (error) { report(error) }
-    finally { picking = false }
-  }
-  async function add() {
-    if (!branch || !path) return
-    if (await run({ kind: 'add_worktree', path, branch, create })) { path = ''; branch = '' }
-  }
 </script>
 
 <div class="manage">
@@ -49,22 +32,7 @@
         </div>
       {/each}
     </div>
-    <form class="stack" onsubmit={event => { event.preventDefault(); void add() }}>
-      <h3>ワークツリーを追加</h3>
-      <label><input type="checkbox" bind:checked={create} onchange={() => branch = ''} /> 新しいブランチを作成</label>
-      <div class="branch-fields">
-      {#if create}<div class="branch-field" transition:fadeView><input placeholder="新しいブランチ名" aria-label="新しいブランチ名" bind:value={branch} /></div>
-      {:else}<div class="branch-field" transition:fadeView><SelectMenu label="ブランチ" bind:value={branch} options={[
-        { value: '', label: 'ブランチを選択' },
-        ...locals.map(item => ({ value: item.name, label: item.name, disabled: occupied.has(item.reference) })),
-      ]} /></div>{/if}
-      </div>
-      <div class="button-row">
-        <input class="grow" aria-label="追加先の絶対パス" placeholder="追加先の絶対パス" bind:value={path} />
-        <button type="button" disabled={busy || picking} onclick={browseWorktree}>参照</button>
-        <button class="primary tone-add" disabled={busy || !path || !branch}>追加</button>
-      </div>
-    </form>
+    <div class="create-worktree"><WorktreeForm {snapshot} {busy} {run} /></div>
   {:else}
     <div class="manage-title">
       <button class="primary tone-add" disabled={busy || !snapshot.head} onclick={async () => {
@@ -93,12 +61,9 @@
 
 <style>
   .manage { padding: 19px 22px; min-width: 0; width: min(640px, 85vw); }
-  h3 { font-size: 13px; margin: 0; }
   .manage-title { display: flex; justify-content: flex-end; align-items: start; gap: 8px; }
   .manage-list { max-height: 44vh; overflow: auto; }
   .manage-row { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 10px 0; }
   .manage-row small { display: block; color: var(--muted); overflow-wrap: anywhere; margin-top: 3px; }
-  .branch-fields { display: grid; }
-  .branch-field { grid-area: 1 / 1; display: grid; }
-  .stack { display: grid; gap: 7px; margin-top: 16px; }
+  .create-worktree { margin-top: 16px; }
 </style>

@@ -57,6 +57,8 @@ impl Fixture {
                 path: path.to_string_lossy().into(),
                 branch: branch.into(),
                 create: true,
+                source: None,
+                open_in_new_window: None,
             },
         )
         .unwrap();
@@ -1742,6 +1744,104 @@ fn create_local_branch_tracks_selected_remote_without_switching() {
 }
 
 #[test]
+fn worktrees_can_reuse_a_local_branch_or_start_from_a_selected_ref() {
+    let f = Fixture::new();
+    f.file("initial", "base");
+    let base = f.commit("base");
+    let git = &f.repo.git;
+    git.write(&["branch", "available", &base]).unwrap();
+    git.write(&["branch", "in-use", &base]).unwrap();
+    let occupied = f.temp.path().join("occupied");
+    git.write(&["worktree", "add", occupied.to_str().unwrap(), "in-use"]).unwrap();
+    f.file("initial", "current");
+    let current = f.commit("current HEAD");
+    f.file("initial", "uncommitted");
+    let remote = "refs/remotes/team/feature/topic";
+    git.write(&["remote", "add", "team", "."]).unwrap();
+    git.write(&["update-ref", remote, &base]).unwrap();
+    git.write(&["config", "branch.autoSetupMerge", "false"]).unwrap();
+
+    for (branch, source) in [
+        ("available", None),
+        ("from-occupied", Some("refs/heads/in-use")),
+        ("from-remote", Some(remote)),
+    ] {
+        let path = f.temp.path().join(format!("tree-{branch}"));
+        let result = act(&f.repo, Action::AddWorktree {
+            path: path.to_str().unwrap().into(),
+            branch: branch.into(),
+            create: source.is_some(),
+            source: source.map(str::to_owned),
+            open_in_new_window: Some(false),
+        }).unwrap();
+        assert_eq!(result.worktree.as_deref(), path.to_str());
+        let tree = Repository::open(&path).unwrap();
+        let reference = format!("refs/heads/{branch}");
+        assert_eq!(tree.branch().as_deref(), Some(reference.as_str()));
+        assert_eq!(tree.head().as_deref(), Some(base.as_str()));
+        assert_eq!(f.repo.find_branch(&reference).unwrap().upstream.as_deref(), source.filter(|source| *source == remote));
+    }
+    assert_eq!(f.repo.head().as_deref(), Some(current.as_str()));
+    assert_eq!(f.repo.branch().as_deref(), Some("refs/heads/main"));
+    assert_eq!(fs::read_to_string(f.repo.root.join("initial")).unwrap(), "uncommitted");
+}
+
+#[test]
+fn rejected_worktree_creation_preserves_destination_and_existing_refs() {
+    let f = Fixture::new();
+    f.file("initial", "base");
+    let base = f.commit("base");
+    let directory = f.temp.path().join("taken");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("keep"), "user file").unwrap();
+    let add = |path: &Path, branch: &str, source: &str| Action::AddWorktree {
+        path: path.to_str().unwrap().into(),
+        branch: branch.into(),
+        create: true,
+        source: Some(source.into()),
+        open_in_new_window: Some(false),
+    };
+    assert!(act(&f.repo, add(&directory, "new", "refs/heads/main")).is_err());
+    assert!(f.repo.find_branch("refs/heads/new").is_err());
+    assert_eq!(fs::read_to_string(directory.join("keep")).unwrap(), "user file");
+    let unused = f.temp.path().join("unused");
+    assert!(act(&f.repo, add(&unused, "new", "refs/heads/removed")).is_err());
+    assert!(act(&f.repo, add(&unused, "main", "refs/heads/main")).is_err());
+    assert!(!unused.exists());
+    assert_eq!(f.repo.find_branch("refs/heads/main").unwrap().oid, base);
+    assert_eq!(f.repo.worktrees().unwrap().len(), 1);
+}
+
+#[test]
+fn branch_left_by_failed_checkout_can_be_reused_for_worktree_creation() {
+    let f = Fixture::new();
+    f.file("initial", "base");
+    let base = f.commit("base");
+    let registered = f.link("registered");
+    fs::remove_dir_all(&registered.root).unwrap();
+    let error = act(&f.repo, Action::AddWorktree {
+        path: registered.root.to_str().unwrap().into(),
+        branch: "retry".into(),
+        create: true,
+        source: Some("refs/heads/main".into()),
+        open_in_new_window: Some(false),
+    }).unwrap_err();
+    assert!(error.contains("ブランチ「retry」が存在します"), "{error}");
+    assert_eq!(f.repo.find_branch("refs/heads/retry").unwrap().oid, base);
+    assert!(!registered.root.exists());
+
+    let path = f.temp.path().join("available");
+    act(&f.repo, Action::AddWorktree {
+        path: path.to_str().unwrap().into(),
+        branch: "retry".into(),
+        create: false,
+        source: None,
+        open_in_new_window: Some(false),
+    }).unwrap();
+    assert_eq!(Repository::open(&path).unwrap().branch().as_deref(), Some("refs/heads/retry"));
+}
+
+#[test]
 fn branch_operations_and_cherry_pick_keep_other_worktrees_usable() {
     let f = Fixture::new();
     f.file("initial", "base\n");
@@ -1770,6 +1870,8 @@ fn branch_operations_and_cherry_pick_keep_other_worktrees_usable() {
             path: tree_name.clone(),
             branch: "renamed".into(),
             create: false,
+            source: None,
+            open_in_new_window: None,
         },
     )
     .unwrap();

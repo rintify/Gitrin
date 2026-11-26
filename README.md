@@ -4,6 +4,19 @@ macOS・Windows 向けの Git GUI。既存の Git、SSH、HTTPS credential helpe
 
 [開発環境・コードの入口・検証方法](docs/development.md)
 
+## macOS でビルドして起動する
+
+Git 2.37 以上、Node.js 22.18 以上（npm を含む）、Rust 1.91 以上（Cargo を含む）、Xcode Command Line Tools が必要。Command Line Tools が未導入の場合は `xcode-select --install` を実行してインストールを完了する。
+
+```sh
+git clone https://github.com/rintify/Gitrin.git
+cd Gitrin
+./build.sh
+open 'Gitrin.appのエイリアス'
+```
+
+`./build.sh` は npm の依存関係をインストールし、確認用アプリをビルドして、リポジトリルートに Finder エイリアスを作成する。Finder からは `Gitrin.appのエイリアス` をダブルクリックして起動できる。再ビルドするときも `./build.sh` を実行する。
+
 ## 使い方
 
 ファイルメニューからフォルダを開くか、リポジトリを Clone・Init する。新規ウィンドウでは最近開いたワークツリーを選べる。ヘッダのワークツリー一覧から切り替えることもできる。すでに開いているワークツリーを選ぶと、既存ウィンドウが前面に出て、選択元のウィンドウが閉じる。未表示のワークツリーは、一覧の右クリックで新しいウィンドウに開ける。

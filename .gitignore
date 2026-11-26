@@ -10,5 +10,6 @@ venv/
 node_modules/
 dist/
 target/
+/Gitrin.appのエイリアス
 *.tsbuildinfo
 src-tauri/gen/

@@ -274,12 +274,22 @@ impl Repository {
             Action::CreateBranch { name, start } => {
                 self.idle()?;
                 self.check_branch_name(&name)?;
-                let oid = start
-                    .as_ref()
-                    .map(|selected| self.resolve(selected))
-                    .transpose()?;
-                let mut args = vec!["branch", "--", &name];
-                args.extend(oid.as_deref());
+                let mut args = vec!["branch"];
+                let start_point = match start {
+                    Some(Selection::Branch { reference }) => {
+                        let branch = self.find_branch(&reference)?;
+                        if branch.remote {
+                            args.push("--track");
+                            Some(reference)
+                        } else {
+                            Some(branch.oid)
+                        }
+                    }
+                    Some(selection) => Some(self.resolve(&selection)?),
+                    None => None,
+                };
+                args.extend(["--", &name]);
+                args.extend(start_point.as_deref());
                 self.git.write(&args)?;
             }
             Action::RenameBranch { branch, name } => {

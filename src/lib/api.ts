@@ -179,6 +179,9 @@ export const shortRef = (reference: string | null) => reference?.replace(/^refs\
 export const basename = (path: string) => path.split(/[/\\]/).filter(Boolean).at(-1) ?? path
 export const shortOid = (oid: string) => oid.slice(0, 8)
 
+export const selectionLabel = (selection: Selection) =>
+  selection.kind === 'branch' ? shortRef(selection.reference) : shortOid(selection.oid)
+
 export const githubPullRequestPage = <T>(root: string, page: PullPageRequest, cursor: string | null) =>
   invoke<PullPage<T> | null>('github_pull_request_page', { root, page, cursor })
 

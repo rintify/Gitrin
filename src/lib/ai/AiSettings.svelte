@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { getCurrentWindow } from '@tauri-apps/api/window'
+  import SelectMenu from '../ui/SelectMenu.svelte'
   import * as ai from './api'
   import type { Harness, Model, Settings } from './api'
 
@@ -73,27 +74,18 @@
       <label class="toggle"><input type="checkbox" bind:checked={settings.enabled} disabled={saving} />空欄コミットのメッセージを自動生成</label>
       <p class="hint">許可したリポジトリの差分、ファイル名、直近のコミットメッセージを送信します</p>
       <div class="choices">
-        <label>ハーネス
-          <select value={settings.harness} onchange={event => selectModel(event.currentTarget.value as Harness)} disabled={saving}>
-            {#each Object.entries(ai.harnessNames) as [id, name] (id)}
-              <option value={id}>{name}</option>
-            {/each}
-          </select>
-        </label>
-        <label>モデル
-          <select value={settings.model} onchange={event => settings && selectModel(settings.harness, event.currentTarget.value)} disabled={saving}>
-            {#each selectable as model (model.id)}
-              <option value={model.id}>{model.label}</option>
-            {/each}
-          </select>
-        </label>
-        <label>エフォート
-          <select bind:value={settings.effort} disabled={saving}>
-            {#each efforts as effort (effort)}
-              <option value={effort}>{effort}</option>
-            {/each}
-          </select>
-        </label>
+        <div>ハーネス
+          <SelectMenu label="ハーネス" bind:value={() => settings!.harness, value => selectModel(value)}
+            options={Object.entries(ai.harnessNames).map(([id, label]) => ({ value: id as Harness, label }))} disabled={saving} />
+        </div>
+        <div>モデル
+          <SelectMenu label="モデル" bind:value={() => settings!.model, value => selectModel(settings!.harness, value)}
+            options={selectable.map(model => ({ value: model.id, label: model.label }))} disabled={saving} />
+        </div>
+        <div>エフォート
+          <SelectMenu label="エフォート" bind:value={settings.effort}
+            options={efforts.map(value => ({ value, label: value }))} disabled={saving} />
+        </div>
       </div>
     {/if}
     {#if repositories.length}
@@ -126,7 +118,6 @@
   .permission { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
   .permission small { color: var(--muted); }
   .choices { display: flex; flex-wrap: wrap; gap: 10px; }
-  .choices label { display: grid; flex: 1; gap: 5px; }
-  select { padding: 6px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 5px; }
+  .choices > div { min-width: 0; display: grid; flex: 1; gap: 5px; }
   .diagnostic { white-space: pre-line; }
 </style>

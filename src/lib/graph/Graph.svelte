@@ -13,6 +13,7 @@
   import { createPullRequestGraph } from '../github/pullRequestGraph.svelte'
   import { pullState, type PullGraphData, type PullRequest } from '../github/pullRequests'
   import PullRequestPanel from '../github/PullRequestPanel.svelte'
+  import GraphOperationBar from './GraphOperationBar.svelte'
   import BranchInspector from './BranchInspector.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Icon from '../ui/Icon.svelte'
@@ -56,8 +57,8 @@
   let loadingLabels = $state(false)
   let locating = $state(false)
   let inspector = $state(false)
-  let comparing = $state(false)
-  let mergeSource = $state<Selection | null>(null)
+  let operation = $state.raw<{ kind: 'compare' | 'merge'; source: Selection; target?: string } | null>(null)
+  const mergeSource = $derived(operation?.kind === 'merge' ? operation.source : null)
   let choice = $state.raw<Selection[]>([])
   const contextMenu = createContextMenu<Selection>()
   const menu = $derived(contextMenu.current)
@@ -91,6 +92,8 @@
   const single = $derived(choice.at(-1))
   const comparison = $derived(choice.length === 2 ? [choice[0], choice[1]] as [Selection, Selection] : null)
   const branches = $derived(new Map(snapshot.branches.map(branch => [branch.reference, branch])))
+  const mergeTarget = $derived(operation?.target ? branches.get(operation.target) : undefined)
+  const candidates = $derived(mergeSource ? snapshot.branches.filter(branch => canMergeInto(branch)) : [])
   const selectedBranch = $derived(!comparison && single?.kind === 'branch' ? branches.get(single.reference) : undefined)
   const [sendRef, receiveRef] = crossfade({ duration: () => reducedMotion() ? 0 : 280 })
   let shownRefs = $state.raw<Pick<Snapshot, 'head' | 'branches'>>({ head: null, branches: [] })
@@ -113,7 +116,7 @@
   const selectedPull = $derived(pulls.requests.find(pull => pull.summary.number === selectedNumber))
   const panelOid = $derived(pullPanel && 'oid' in pullPanel ? pullPanel.oid : undefined)
   const anchorKey = $derived.by(() => {
-    if (deletion || mergeSource) return null
+    if (deletion || operation) return null
     if (pullPanel && 'number' in pullPanel) return pullPanel.anchorKey
     if (pullPanel) return (pullPanel.details ? 'commit:' : 'mail:') + pullPanel.oid
     if (!single) return null
@@ -130,15 +133,15 @@
 
   // Wait for a located node to enter the virtualized view before measuring its rendered label.
   $effect(() => {
-    if (!visible || !anchorKey || !viewport || !width || !height) return
-    const key = anchorKey
+    if (!visible || !panelTarget || !viewport || !width || !height) return
+    const key = panelTarget
     // Re-selecting the same item after a manual pan must also reveal it.
     if (!pullPanel) void choice
     // Labels are loaded asynchronously and can change the measured width.
     void selectedTitle
     const element = viewport.querySelector<HTMLElement>('[data-anchor="' + CSS.escape(key) + '"]')
     const viewLeft = viewport.getBoundingClientRect().left
-    const availableWidth = panelTarget ? width - panelWidth : width
+    const availableWidth = width - panelWidth
     const current = untrack(() => camera)
     if (element && element.getClientRects().length) {
       const rect = element.getBoundingClientRect()
@@ -206,11 +209,10 @@
   })
 
   function openPull(number: number, oid?: string) {
-    if (deletion || mergeSource) return
+    if (deletion || operation) return
     const anchorKey = oid ? 'pull:' + number + ':' + oid : panelTarget
     if (!anchorKey) return
     inspector = false
-    comparing = false
     pullPanel = { number, anchorKey }
   }
 
@@ -236,7 +238,7 @@
     }
   })
   $effect(() => {
-    if (!visible) untrack(() => { finishTransition(); closeDeletion(); contextMenu.close() })
+    if (!visible) untrack(() => { finishTransition(); closeDeletion(); operation = null; contextMenu.close() })
   })
   $effect(() => {
     if (!visible || !locate || locate.stamp === handled) return
@@ -304,7 +306,7 @@
     layoutReady = false
     loading = true
     loadingLabels = false
-    mergeSource = null
+    operation = null
     choice = choice.filter(selection => selection.kind === 'commit' || branches.has(selection.reference))
     if (initial) camera = initialCamera
     let layoutView = 0
@@ -353,7 +355,7 @@
         cancelSeek()
         if (!visible || !data.point) return
         if (pending.select) {
-          mergeSource = null
+          operation = null
           const point = screenPoint(data.point)
           if (point.y < 16 || point.y > height - 16 || !graph.nodes.some(node => node.oid === pending.oid)) {
             focusNode(data.point, () => choose({ kind: 'commit', oid: pending.oid }))
@@ -468,9 +470,7 @@
   function selectionOid(selection: Selection) {
     return selection.kind === 'commit' ? selection.oid : branches.get(selection.reference)?.oid ?? null
   }
-  function label(selection: Selection) {
-    return selection.kind === 'commit' ? api.shortOid(selection.oid) : api.shortRef(selection.reference)
-  }
+  function commitTitle(oid: string) { return labels.get(oid)?.title }
   function same(a: Selection, b: Selection) {
     return a.kind === 'commit' ? b.kind === 'commit' && a.oid === b.oid : b.kind === 'branch' && a.reference === b.reference
   }
@@ -481,47 +481,77 @@
     const remoteDetail = selection.kind === 'commit' && pullPanel && 'oid' in pullPanel
       && pullPanel.details && pullPanel.oid === selection.oid
     const selected = inspector && !pullPanel && selectionIndex(selection) !== -1
-    if (!multiple && !comparing && !mergeSource && !deletion && (selected || remoteDetail || menu?.anchor === event.currentTarget)) {
+    if (!multiple && !operation && !deletion && (selected || remoteDetail || menu?.anchor === event.currentTarget)) {
       contextMenu.toggle(event, selection, { atPointer: false })
     } else void choose(selection, multiple)
   }
 
-  async function choose(selection: Selection, multiple = false) {
+  function canMergeInto(branch: Branch) {
+    return !!mergeSource && !branch.remote && !(mergeSource.kind === 'branch' && mergeSource.reference === branch.reference)
+  }
+
+  function selectTarget(reference: string) {
+    const branch = branches.get(reference)
+    if (operation && !busy && branch && canMergeInto(branch)) operation = { ...operation, target: reference }
+  }
+
+  function executeMerge() {
+    if (busy || !mergeSource || !mergeTarget || !canMergeInto(mergeTarget)) return
+    const action = { kind: 'merge' as const, source: mergeSource, target: mergeTarget.reference }
+    cancelOperation()
+    void run(action)
+  }
+
+  function startOperation(kind: 'merge' | 'compare', source: Selection) {
+    cancelSeek()
+    cancelAnimationFrame(cameraFrame)
+    pullPanel = null
+    inspector = false
+    choice = [source]
+    operation = { kind, source }
+    viewport?.focus({ preventScroll: true })
+  }
+
+  function cancelOperation() {
+    operation = null
+    viewport?.focus({ preventScroll: true })
+  }
+
+  function roleLabel(selection: Selection) {
+    if (operation) {
+      if (same(selection, operation.source)) return operation.kind === 'merge' ? '取り込み元' : '変更前'
+      if (selection.kind === 'branch' && selection.reference === operation.target) return '取り込み先'
+    } else if (comparison && inspector) {
+      if (same(selection, comparison[0])) return '変更前'
+      if (same(selection, comparison[1])) return '変更後'
+    }
+    return ''
+  }
+
+  function choose(selection: Selection, multiple = false) {
     if (deletion) return
+    if (mergeSource) {
+      if (selection.kind === 'branch') selectTarget(selection.reference)
+      return
+    }
     if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) {
-      if (!mergeSource) {
+      if (!operation) {
         inspector = false
-        comparing = false
         pullPanel = { oid: selection.oid, details: true }
       }
       return
     }
     pullPanel = null
-    if (mergeSource) {
-      if (selection.kind !== 'branch' || branches.get(selection.reference)?.remote !== false || same(selection, mergeSource) || busy) return
-      const source = mergeSource
-      const target = selection.reference
-      if (await askConfirm(label(source) + ' を ' + label(selection) + ' にマージしますか？')) {
-        mergeSource = null
-        await run({ kind: 'merge', source, target })
-      }
-      return
-    }
     parent = 0
-    if (multiple || comparing) {
+    if (operation) {
+      if (same(selection, operation.source)) return
+      choice = [operation.source, selection]
+      operation = null
+    } else if (multiple) {
       choice = selectionIndex(selection) !== -1 ? choice.filter(item => !same(item, selection)) : [...choice.slice(-1), selection]
-      if (choice.length === 2) comparing = false
     } else choice = [selection]
     inspector = choice.length > 0
-  }
-
-  function compareFrom(selection: Selection) {
-    pullPanel = null
-    mergeSource = null
-    choice = [selection]
-    comparing = true
-    // The entire canvas remains reachable while choosing the second endpoint.
-    inspector = false
+    if (choice.length === 2) expanded = true
   }
 
   async function move(selection: Selection) {
@@ -548,7 +578,7 @@
       if (!Number.isInteger(index) || index < 1 || index > parents) { report('比較する親の番号を指定してください'); return }
       mainline = index - 1
     }
-    if (kind === 'cherry_pick' && !await askConfirm(label(selection) + ' を現在のブランチに取り込みますか？')) return
+    if (kind === 'cherry_pick' && !await askConfirm(api.selectionLabel(selection) + ' を現在のブランチに取り込みますか？')) return
     await run({ kind, oid, parent: mainline })
   }
 
@@ -556,8 +586,7 @@
     if (busy || deletion) return
     manage = null
     inspector = false
-    comparing = false
-    mergeSource = null
+    operation = null
     cancelSeek()
     const id = ++deletionId
     deletion = { id, branch }
@@ -618,20 +647,22 @@
     const details: MenuItem = { label: '詳細を表示', icon: selection.kind === 'branch' ? 'branch' : 'commit', action: () => choose(selection) }
     const external: MenuItem = { label: 'GitHub で開く', icon: 'external', action: () => api.external('commit', selectionOid(selection) ?? undefined).catch(report) }
     if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) return [details, external]
+    const branch = selection.kind === 'branch' ? branches.get(selection.reference) : undefined
     const items: MenuItem[] = [
       details,
-      { label: 'ここから比較', icon: 'compare', action: () => compareFrom(selection) },
+      { label: 'ここから比較', icon: 'compare', action: () => startOperation('compare', selection) },
       { label: 'ここへ移動', icon: 'move', tone: 'change', divider: true, disabled: busy, action: () => move(selection) },
-      { label: 'マージ', icon: 'merge', tone: 'change', disabled: busy, action: () => { mergeSource = selection; comparing = false; inspector = false } },
-      { label: 'ここからブランチを作成', icon: 'branch', tone: 'add', disabled: busy, action: async () => {
-        const name = await askText('新しいブランチ名')
+      { label: 'マージ', icon: 'merge', tone: 'change', disabled: busy, action: () => startOperation('merge', selection) },
+      { label: branch?.remote ? 'ローカルブランチを作成' : 'ここからブランチを作成', icon: 'branch', tone: 'add', disabled: busy, action: async () => {
+        const name = branch?.remote
+          ? await askText(branch.name + ' を追跡するローカルブランチ名', branch.name.slice(branch.name.indexOf('/') + 1))
+          : await askText('新しいブランチ名')
         if (name) await run({ kind: 'create_branch', name, start: selection })
       } },
       { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', tone: 'change', divider: true, disabled: busy, action: () => pick('cherry_pick', selection) },
       { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', disabled: busy, action: () => pick('revert', selection) },
       external,
     ]
-    const branch = selection.kind === 'branch' ? branches.get(selection.reference) : undefined
     if (branch && !branch.remote) {
       items.push({
         label: 'ローカルブランチを削除', icon: 'trash', tone: 'remove', divider: true,
@@ -643,10 +674,10 @@
   }
 
   function showMenu(event: MouseEvent, selection: Selection) {
-    if (!mergeSource && !deletion) contextMenu.open(event, selection, Boolean(event.clientX || event.clientY))
+    if (!operation && !deletion) contextMenu.open(event, selection, Boolean(event.clientX || event.clientY))
   }
   function keyboardMenu(event: KeyboardEvent, selection: Selection) {
-    if (!mergeSource && !deletion && isContextMenuKey(event)) contextMenu.open(event, selection)
+    if (!operation && !deletion && isContextMenuKey(event)) contextMenu.open(event, selection)
   }
 
   function relative(event: { clientX: number; clientY: number }): Point {
@@ -772,6 +803,10 @@
 </script>
 
 <svelte:window onkeydown={event => {
+  if (event.key === 'Escape' && visible && operation && !event.defaultPrevented && !document.querySelector('[role=menu], dialog[open]')) {
+    event.preventDefault()
+    cancelOperation()
+  }
   if (event.key === 'Escape' && visible && panelTarget && !menu && !document.querySelector('[role=menu], dialog[open]')) closePanel()
   if (event.key === 'Escape' && visible && deletion && !busy) {
     event.preventDefault()
@@ -779,7 +814,11 @@
   }
 }} />
 
-<div class="graph">
+<div class="graph" class:merge-picking={!!mergeSource}>
+  {#if operation}
+    <GraphOperationBar kind={operation.kind} source={operation.source} target={mergeTarget} {candidates} {commitTitle}
+      {selectTarget} cancel={cancelOperation} execute={executeMerge} {busy} />
+  {/if}
   <div class="graph-canvas-region">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="graph-viewport" role="region" aria-label="コミットグラフ、矢印キーまたはドラッグでパン、+/− またはピンチで拡大縮小" tabindex="0"
@@ -802,7 +841,7 @@
         {@const point = screenPoint(commit)}
         <div class="vertex" inert={commit.leaving || commit.opacity === 0} style:opacity={commit.opacity} class:incoming-right={commit.incomingRight} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(commit.color, commit.remoteOnly)}>
           {#if commit.oid === null}
-            <button class="node worktree-node" class:conflicted={conflicts > 0} disabled={!!mergeSource}
+            <button class="node worktree-node" class:conflicted={conflicts > 0} disabled={!!operation}
               title={worktreeTitle + ' · Changes を開く'} onclick={() => showChanges(conflicts > 0)}>
               <span class="node-dot" aria-hidden="true">
                 {#if conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
@@ -812,6 +851,7 @@
           {:else}
             {@const selection = { kind: 'commit' as const, oid: commit.oid }}
             {@const selected = selectionIndex(selection)}
+            {@const role = roleLabel(selection)}
             {@const remoteCommit = pulls.labels.get(commit.oid)}
             {@const label = labels.get(commit.oid) ?? (remoteCommit && {
               oid: remoteCommit.oid, title: remoteCommit.messageHeadline, author: remoteCommit.author?.name ?? '',
@@ -819,12 +859,12 @@
             {@const count = pulls.envelopes.get(commit.oid)?.reduce((sum, entry) => sum + entry.messages.length, 0) ?? 0}
             {@const description = (label?.title || api.shortOid(commit.oid)) + ' · ' + api.shortOid(commit.oid)}
             <div class="commit-row">
-              <button class="node" data-anchor={'commit:' + selection.oid} class:heads={commit.oid === shownRefs.head} class:selected={selected !== -1} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
+              <button class="node" data-anchor={'commit:' + selection.oid} class:heads={commit.oid === shownRefs.head} class:selected={selected !== -1} class:endpoint={!!role} class:published={commit.remote || commit.githubOnly} class:pr-highlight={highlighted.has(commit.oid)}
                 class:remote-only={commit.remoteOnly}
                 class:merge-node={commit.parents > 1}
                 class:removing={deletingOids.has(commit.oid)}
-                title={description} aria-label={description + (commit.oid === shownRefs.head ? ' · HEAD' : '')}
-                aria-haspopup="menu" aria-pressed={selected !== -1} disabled={!!mergeSource}
+                title={description} aria-label={description + (commit.oid === shownRefs.head ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
+                aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected !== -1} disabled={!!mergeSource || (!!operation && commit.githubOnly)}
                 onclick={event => clickNode(event, selection)}
                 oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
                 {#if commit.oid === shownRefs.head}
@@ -836,12 +876,12 @@
                     profile={remoteCommit?.author?.user?.avatarUrl} />{/if}
                   <span class="truncate">{label ? label.title || 'メッセージなし' : api.shortOid(commit.oid)}</span>
                 </span>
-                {#if selected !== -1 && (comparison || comparing)}<sup>{selected + 1}</sup>{/if}
+                {#if role}<sup>{role}</sup>{/if}
               </button>
               {#if count > 0}
                 <button class="pr-mail quiet" data-anchor={'mail:' + selection.oid} data-pr-control title={count + ' 件の PR メッセージ'}
-                  aria-label={description + ' · ' + count + ' 件の PR メッセージ'} disabled={!!mergeSource || !!deletion}
-                  onclick={() => { inspector = false; comparing = false; pullPanel = { oid: selection.oid, details: false } }}>
+                  aria-label={description + ' · ' + count + ' 件の PR メッセージ'} disabled={!!operation || !!deletion}
+                  onclick={() => { inspector = false; pullPanel = { oid: selection.oid, details: false } }}>
                   <Icon name="mail" size={Math.max(10, 13 * camera.scale)} />{count}
                 </button>
               {/if}
@@ -851,22 +891,23 @@
                   {#each tips.get(commit.oid) ?? [] as branch (branch.reference)}
                     {@const leaf = { kind: 'branch' as const, reference: branch.reference }}
                     {@const picked = selectionIndex(leaf)}
+                    {@const leafRole = roleLabel(leaf)}
                     <button class="leaf" in:receiveRef|global={{ key: branch.reference }} out:sendRef|global={{ key: branch.reference }} data-anchor={'branch:' + branch.reference} class:remote={branch.remote} class:current={snapshot.branch === branch.reference}
-                      class:selected={picked !== -1} class:target={!!mergeSource && !branch.remote && !same(leaf, mergeSource)}
+                      class:selected={picked !== -1} class:endpoint={!!leafRole} class:target={canMergeInto(branch)}
                       class:removing={deletion?.ready && branch.reference === deletion.branch.reference}
-                      disabled={!!mergeSource && (branch.remote || same(leaf, mergeSource))}
-                      title={branch.reference} aria-label={branch.name + ' · ブランチ'} aria-haspopup="menu" aria-pressed={picked !== -1}
+                      disabled={!!mergeSource && (!canMergeInto(branch) || busy)}
+                      title={branch.reference} aria-label={branch.name + ' · ブランチ' + (leafRole ? ' · ' + leafRole : '')} aria-haspopup={operation ? undefined : 'menu'} aria-pressed={picked !== -1 || leaf.reference === operation?.target}
                       onclick={event => clickNode(event, leaf)}
                       oncontextmenu={event => showMenu(event, leaf)} onkeydown={event => keyboardMenu(event, leaf)}>
                       <Icon name="branch" size={12 * camera.scale} /><span class="truncate">{branch.name}</span>
-                      {#if picked !== -1 && (comparison || comparing)}<b>{picked + 1}</b>{/if}
+                      {#if leafRole}<b>{leafRole}</b>{/if}
                     </button>
                   {/each}
                   {#each pullsAt.get(commit.oid) ?? [] as pull (pull.summary.number)}
                     {@const status = pullState(pull.summary)}
                     {@const atHead = commit.oid === pull.anchor}
                     <button class="leaf pr-badge" data-anchor={'pull:' + pull.summary.number + ':' + commit.oid} data-pr-control class:active={selectedPull?.summary.number === pull.summary.number}
-                      style:--pr-color={status.color} disabled={!!deletion || !!mergeSource}
+                      style:--pr-color={status.color} disabled={!!deletion || !!operation}
                       title={status.label + ' · #' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName}
                       aria-label={status.label + ' · PR #' + pull.summary.number + ' ' + pull.summary.title}
                       onclick={() => openPull(pull.summary.number, commit.oid!)}>
@@ -883,15 +924,9 @@
   </div>
 
   <div class="graph-tools">
-    {#if mergeSource}
-      <div class="graph-mode" transition:flyView={{ y: -6 }} role="status"><Icon name="merge" /><div><strong>マージ先を選択</strong><span>{label(mergeSource)} → ローカルブランチ</span></div><button class="icon quiet" aria-label="マージ先の選択を中止" onclick={() => mergeSource = null}><Icon name="close" /></button></div>
-    {:else if comparing}
-      <div class="graph-mode" transition:flyView={{ y: -6 }} role="status"><Icon name="compare" /><div><strong>変更後のノードを選択</strong><span>{choice[0] ? label(choice[0]) : '変更前のノードを選択'}</span></div><button class="icon quiet" aria-label="比較を中止" onclick={() => comparing = false}><Icon name="close" /></button></div>
-    {:else}
       <LoadingSpinner pending={locating}>
         <div class="graph-mode" transition:flyView={{ y: -6 }}><span class="spinner" role="status" aria-label="コミットを検索中"></span><button class="icon quiet" aria-label="検索を中止" onclick={cancelSeek}><Icon name="close" /></button></div>
       </LoadingSpinner>
-    {/if}
   </div>
 
   {#if empty}
@@ -901,7 +936,7 @@
   <LoadingSpinner pending={loading && !locating} label="グラフを読み込み中" />
 
   <div class="graph-bottom">
-    {#if !deletion}
+    {#if !deletion && !operation}
       <div class="graph-management" transition:slideView><Dropdown icon="branch" label="管理" title="ブランチとワークツリー" items={[
         { label: 'ブランチ管理', icon: 'branch', action: () => manage = 'branches' },
         { label: 'ワークツリー管理', icon: 'worktree', action: () => manage = 'trees' },
@@ -931,7 +966,7 @@
         {/if}
       </div>
     {/if}
-    <div class="graph-hint">ドラッグでパン · ピンチで拡大縮小 · 右クリックで操作</div>
+    <div class="graph-hint">ドラッグでパン · ピンチで拡大縮小{operation ? ' · Esc でキャンセル' : ' · 右クリックで操作'}</div>
   </div>
 
   {#if deletion}
@@ -978,13 +1013,19 @@
         {/key}
       {:else if single}
         <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
-          comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {label} {copyText}
+          comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {commitTitle} {copyText}
           graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => choice = [...choice].reverse()} clear={() => choice = choice.slice(-1)} />
+      {/if}
+      {#if single && !pullPanel && !comparison}
+        <div class="inspector-actions">
+          <button onclick={() => single && startOperation('compare', single)}><Icon name="compare" size={14} />ここから比較</button>
+          <button class="tone-change" disabled={busy} onclick={() => single && startOperation('merge', single)}><Icon name="merge" size={14} />マージ</button>
+        </div>
       {/if}
     </div>
   {/if}
   {#if menu}
-    {#key menu}<MenuPanel items={menuItems(menu.item)} title={label(menu.item)} point={menu.point} anchor={menu.anchor} close={contextMenu.close} />{/key}
+    {#key menu}<MenuPanel items={menuItems(menu.item)} title={api.selectionLabel(menu.item)} point={menu.point} anchor={menu.anchor} close={contextMenu.close} />{/key}
   {/if}
 </div>
 
@@ -996,8 +1037,8 @@
 {/if}
 
 <style>
-  .graph { --deletion-color: #fff; height: 100%; position: relative; isolation: isolate; overflow: hidden; background: #000; }
-  .graph-canvas-region { position: absolute; inset: 0; }
+  .graph { display: flex; flex-direction: column; --deletion-color: #fff; height: 100%; position: relative; isolation: isolate; overflow: hidden; background: #000; }
+  .graph-canvas-region { position: relative; flex: 1; min-height: 0; }
   .graph-viewport { position: absolute; inset: 0; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; cursor: grab; }
   .graph-zoom { gap: 4px; padding-inline: 6px; }
   .graph-viewport.dragging, .graph-viewport.dragging :global(button) { cursor: grabbing; }
@@ -1057,16 +1098,20 @@
   .node:hover:not(:disabled) .node-label { color: #fff; text-decoration: underline; }
   .node.selected .node-label { color: var(--accent-hover); }
   .node.selected .node-dot { outline: 1px solid var(--accent-hover); outline-offset: 3px; }
-  .node sup, .leaf b { font: calc(11 * var(--unit)) var(--mono); background: #fff; color: #000; min-width: calc(18 * var(--unit)); height: calc(18 * var(--unit)); border-radius: 2px; display: grid; place-items: center; }
+  .node sup, .leaf b { padding: 1px 4px; white-space: nowrap; border-radius: 3px; background: #2b2f34;
+    color: #e8e9ea; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
+  .merge-picking .endpoint { opacity: 1; }
+  .merge-picking .endpoint :is(sup,b) { background: #38321b; color: var(--color-change); }
   .leaves { position: absolute; left: calc(13 * var(--unit)); top: calc(14 * var(--unit)); display: flex;
     gap: calc(5 * var(--unit)); width: max-content; max-width: calc(221 * var(--unit)); }
   .leaf { position: relative; gap: calc(4 * var(--unit)); min-height: calc(18 * var(--unit)); padding: 0 calc(3 * var(--unit));
     border-radius: 2px; background: transparent; color: #ccc; font: calc(10 * var(--unit)) var(--mono); }
   .leaf.remote { color: #a2a2a2; }
   .leaf.current { color: #fff; text-decoration: underline; }
-  .leaf.target { box-shadow: 0 0 0 1px var(--accent); }
+  .leaf.target { background: #231f13; color: #efdf9c; box-shadow: 0 0 0 1px #605632; }
+  .leaf.target:is(:hover,.endpoint) { box-shadow: 0 0 0 1px var(--color-change); }
   .leaf.selected { color: var(--accent-hover); }
-  .leaf.selected b { background: #111; color: #fff; }
+
   .overview .node-label, .overview .leaves { display: none; }
   .overview .heads .node-label, .overview .selected .node-label, .overview .worktree-node .node-label { display: flex; }
   .overview .leaves:has(.target), .overview .leaves:has(.selected) { display: flex; }
@@ -1084,7 +1129,7 @@
   }
   .graph-tools { position: absolute; top: 15px; left: 16px; right: 16px; display: grid; justify-items: center; pointer-events: none; }
   .graph-mode { grid-area: 1 / 1; pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 8px 9px 8px 14px; background: #eee; color: #080808; border-radius: 2px; box-shadow: 0 8px 22px #000b; }
-  .graph-mode span { display: block; font-size: 10px; margin-top: 3px; }
+
   .graph-mode button { color: #111; }
   .graph-mode button:hover { background: #ccc; }
   .graph-bottom { position: absolute; bottom: 13px; left: 13px; display: grid; justify-items: start; gap: 8px; pointer-events: none; }
@@ -1094,6 +1139,8 @@
   .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }
   .graph-hint { padding: 4px 7px; border-radius: 2px; background: #080808e8; color: #ababab; font-size: 11px; }
   .graph-empty { position: absolute; inset: 0; pointer-events: none; }
+  .inspector-actions { display: flex; gap: 6px; padding: 9px 10px; border-top: 1px solid var(--line); }
+  .inspector-actions button { flex: 1; justify-content: center; border-radius: 5px; font-size: 12px; }
   .resize-panel { position: absolute; top: 2px; right: 5px; z-index: 3; }
   .graph-inspector :global(.inspector-bar), .graph-inspector :global(aside[aria-label] > header:first-child) { padding-right: 40px; }
   .graph-inspector { display: flex; flex-direction: column; position: absolute; inset: 0 0 0 auto; transition: width var(--view-duration) ease-out; background: #080808; border-left: 1px solid var(--line); }

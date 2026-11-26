@@ -12,18 +12,19 @@
   import { copyCommand } from '../ui/shortcuts'
   import Icon from '../ui/Icon.svelte'
   import InspectorHeader from '../ui/InspectorHeader.svelte'
+  import RevisionPair from './RevisionPair.svelte'
   import CommitMarkdown from './CommitMarkdown.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import { createViewCrossfade } from '../ui/motion'
   import MenuPanel from '../ui/MenuPanel.svelte'
 
   let { visible, oid, comparison = null, comparisonVersion, historyRange = null, selectionCount = 0, parent = $bindable(0),
-    waiting = false, subject, label, swap, clear, graphLayout = false, compact = false, onexpand, copyText, report, onsearchpath }: {
+    waiting = false, subject, commitTitle, swap, clear, graphLayout = false, compact = false, onexpand, copyText, report, onsearchpath }: {
     visible: boolean; oid: string | null; comparison?: [Selection, Selection] | null; comparisonVersion?: string; parent?: number
     historyRange?: { oldest: string; newest: string } | null; selectionCount?: number; copyText?: CopyText
     subject?: string; waiting?: boolean; report?: (error: unknown) => void
     onsearchpath?: (path: string) => void
-    label?: (selection: Selection) => string; swap?: () => void; clear?: () => void; graphLayout?: boolean; compact?: boolean; onexpand?: () => void
+    commitTitle?: (oid: string) => string | undefined; swap?: () => void; clear?: () => void; graphLayout?: boolean; compact?: boolean; onexpand?: () => void
   } = $props()
   const inspectorId = $props.id()
   type Inspection = {
@@ -160,11 +161,16 @@
 
 <div class="inspection-region motion-region loading-region" bind:this={region} aria-busy={loading || waiting}>
   <LoadingSpinner pending={loading || waiting} label="詳細を読み込み中" />
-  <div class="inspection-content" bind:this={content} inert={sourcePending}>
   {#if graphLayout}
     <InspectorHeader kind={headerOid ? 'commit' : 'compare'} subject={headerSubject} />
   {/if}
-  {#if shownComparison}{@render summary()}{/if}
+  <div class="inspection-content" bind:this={content} inert={sourcePending}>
+  {#if shownComparison}
+    <div class="comparison-summary">
+      <RevisionPair kind="compare" source={shownComparison[0]} target={shownComparison[1]} {commitTitle} {swap} />
+      <button class="quiet" onclick={clear}><Icon name="close" size={12} />比較を解除</button>
+    </div>
+  {/if}
 <div class="history-inspection" class:graph-layout={graphLayout} class:compact-layout={compact}>
   <aside class="side changed-files" aria-labelledby={inspectorId + '-files'}>
     <header class="panel-title">
@@ -175,39 +181,41 @@
     {:else if details && details.parents.length > 1}
       <div class="history-parent">{@render compareParent(details)}</div>
     {/if}
-    <div class="file-list loading-region" bind:this={fileList} onscroll={() => contextMenu.close()}>
-      {#if presented?.filesError}<div class="empty compact" role="alert">{presented.filesError}</div>
-      {:else if presented && !shownSource && !waiting}
-        <div class="empty compact appear">コミットを選択</div>
-      {:else if shownSource}
-        <div>
-          {#if changes.length}
-            <FileTree scroller={fileList} files={changes} pathFor={file => file.path}
-              ondirectorymenu={(event, path) => toggleFileMenu(event, path, true)}>
-              {#snippet row(file, label)}
-                {@const pathCopy = copyFilePath(file.path, copyText)}
-                <button class="history-file quiet" class:active={file.path === selectedFile}
-                  aria-pressed={file.path === selectedFile} title={file.path}
-                  data-copy-value={pathCopy['data-copy-value']} data-copy-label={pathCopy['data-copy-label']}
-                  onclick={event => {
-                    event.currentTarget.focus({ preventScroll: true })
-                    if (compact) onexpand?.()
-                    selectFile(!compact && selectedFile === file.path && shownSource?.kind === 'commit' ? '' : file.path)
-                  }}
-                  oncontextmenu={event => toggleFileMenu(event, file.path)}
-                  oncopy={pathCopy.oncopy}
-                  onkeydown={event => {
-                    if (!pathCopy.keydown(event) && isContextMenuKey(event)) toggleFileMenu(event, file.path)
-                  }}>
-                  <span class="history-file-path truncate">{label}</span>
-                  <FileStatus kind={file.kind} />
-                </button>
-              {/snippet}
-            </FileTree>
-          {:else}<div class="empty compact">変更ファイルはありません</div>{/if}
-        </div>
-      {/if}
-    </div>
+    {#key presented?.key}
+      <div class="file-list loading-region" bind:this={fileList} onscroll={() => contextMenu.close()}>
+        {#if presented?.filesError}<div class="empty compact" role="alert">{presented.filesError}</div>
+        {:else if presented && !shownSource && !waiting}
+          <div class="empty compact appear">コミットを選択</div>
+        {:else if shownSource}
+          <div>
+            {#if changes.length}
+              <FileTree scroller={fileList} files={changes} pathFor={file => file.path}
+                ondirectorymenu={(event, path) => toggleFileMenu(event, path, true)}>
+                {#snippet row(file, label)}
+                  {@const pathCopy = copyFilePath(file.path, copyText)}
+                  <button class="history-file quiet" class:active={file.path === selectedFile}
+                    aria-pressed={file.path === selectedFile} title={file.path}
+                    data-copy-value={pathCopy['data-copy-value']} data-copy-label={pathCopy['data-copy-label']}
+                    onclick={event => {
+                      event.currentTarget.focus({ preventScroll: true })
+                      if (compact) onexpand?.()
+                      selectFile(!compact && selectedFile === file.path && shownSource?.kind === 'commit' ? '' : file.path)
+                    }}
+                    oncontextmenu={event => toggleFileMenu(event, file.path)}
+                    oncopy={pathCopy.oncopy}
+                    onkeydown={event => {
+                      if (!pathCopy.keydown(event) && isContextMenuKey(event)) toggleFileMenu(event, file.path)
+                    }}>
+                    <span class="history-file-path truncate">{label}</span>
+                    <FileStatus kind={file.kind} />
+                  </button>
+                {/snippet}
+              </FileTree>
+            {:else}<div class="empty compact">変更ファイルはありません</div>{/if}
+          </div>
+        {/if}
+      </div>
+    {/key}
   </aside>
   <section class="inspection motion-region" bind:this={detailRegion} aria-label={selectedFile ? 'ファイルの差分' : 'コミットの詳細'}>
     <div class="inspection-content" bind:this={detailContent}>
@@ -239,16 +247,7 @@
 {/if}
 
 {#snippet summary()}
-  {#if shownComparison}
-    <div class="inspect-title">
-      <div class="comparison-direction">
-        <div><span>変更前</span><strong title={label?.(shownComparison[0])}>{label?.(shownComparison[0])}</strong></div>
-        <button class="icon quiet" title="比較方向を反転" aria-label="比較方向を反転" onclick={swap}><Icon name="compare" /></button>
-        <div><span>変更後</span><strong title={label?.(shownComparison[1])}>{label?.(shownComparison[1])}</strong></div>
-      </div>
-      <button class="quiet" onclick={clear}>比較を解除</button>
-    </div>
-  {:else if details}
+  {#if details}
     <div class="inspect-title">
       <h2 class="copyable">{details.title || 'メッセージなし'}</h2>
       <dl class="metadata">
@@ -377,9 +376,6 @@
   .merge-parent-text .truncate { color: var(--muted); }
   .inspect-title .merge-comparison { margin: 10px 0 6px; }
   .commit-description { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; }
-  .comparison-direction { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; }
-  .comparison-direction > div { display: grid; gap: 4px; background: #191919; padding: 9px; border-radius: 2px; }
-  .comparison-direction span { color: var(--muted); font-size: 10px; }
-  .comparison-direction strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); }
-  .comparison-direction + .quiet { margin-top: 7px; }
+  .comparison-summary { padding: 10px 12px 6px; border-bottom: 1px solid var(--line); background: #101113; }
+  .comparison-summary > button { display: flex; margin: 4px 0 0 auto; min-height: 24px; font-size: 11px; color: var(--muted); }
 </style>

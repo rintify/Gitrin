@@ -1718,6 +1718,30 @@ fn reword_preserves_merge_topology_worktree_and_index_and_protects_published_his
 }
 
 #[test]
+fn create_local_branch_tracks_selected_remote_without_switching() {
+    let f = Fixture::new();
+    f.file("initial", "base");
+    let tip = f.commit("remote tip");
+    f.file("initial", "local change");
+    f.commit("local tip");
+    let git = &f.repo.git;
+    let reference = "refs/remotes/team/feature/topic";
+    git.write(&["remote", "add", "team", "."]).unwrap();
+    git.write(&["update-ref", reference, &tip]).unwrap();
+    git.write(&["config", "branch.autoSetupMerge", "false"]).unwrap();
+    let action = Action::CreateBranch {
+        name: "my-topic".into(),
+        start: Some(Selection::Branch { reference: reference.into() }),
+    };
+    act(&f.repo, action.clone()).unwrap();
+    assert!(act(&f.repo, action).is_err());
+    let branch = f.repo.find_branch("refs/heads/my-topic").unwrap();
+    assert_eq!(branch.oid, tip);
+    assert_eq!(branch.upstream.as_deref(), Some(reference));
+    assert_eq!(f.repo.branch().as_deref(), Some("refs/heads/main"));
+}
+
+#[test]
 fn branch_operations_and_cherry_pick_keep_other_worktrees_usable() {
     let f = Fixture::new();
     f.file("initial", "base\n");

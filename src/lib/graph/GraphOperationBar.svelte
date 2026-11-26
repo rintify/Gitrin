@@ -1,0 +1,60 @@
+<script lang="ts">
+  import type { Branch, Selection } from '../api'
+  import RevisionPair from '../commits/RevisionPair.svelte'
+  import Dropdown from '../ui/Dropdown.svelte'
+  import Icon from '../ui/Icon.svelte'
+  import { fadeView } from '../ui/motion'
+
+  let { kind, source, target, commitTitle, candidates, selectTarget, cancel, execute, busy }: {
+    kind: 'merge' | 'compare'; source: Selection; target: Branch | undefined
+    commitTitle: (oid: string) => string | undefined
+    candidates: Branch[]; selectTarget: (reference: string) => void
+    cancel: () => void; execute: () => void; busy: boolean
+  } = $props()
+  const merging = $derived(kind === 'merge')
+</script>
+
+<section class="bar" class:merging transition:fadeView aria-label={merging ? 'マージの設定' : '比較対象の選択'}>
+  <div class="heading">
+    <span class="emblem"><Icon name={kind} size={19} /></span>
+    <div><h2>{merging ? 'マージ' : '変更を比較'}</h2>
+      <p aria-live="polite">{merging
+        ? !candidates.length ? '取り込み先の候補がありません' : target ? '取り込み先を確認して実行' : 'グラフか一覧から取り込み先を選択'
+        : 'グラフで変更後のコミットかブランチを選択'}</p>
+    </div>
+  </div>
+  <div class="route">
+    <RevisionPair {kind} {source} {commitTitle} target={target && { kind: 'branch', reference: target.reference }}
+      emptyLabel={merging ? 'ブランチを選択' : 'グラフで選択'} picker={merging ? branchPicker : undefined} />
+  </div>
+  <div class="actions">
+    {#if merging}<button class="primary tone-change" disabled={!target || busy} onclick={execute}><Icon name="merge" size={15} />マージを実行</button>{/if}
+    <button class="dismiss quiet" title="キャンセル (Esc)" aria-label="キャンセル" onclick={cancel}><Icon name="close" size={16} /></button>
+  </div>
+</section>
+
+{#snippet branchPicker()}
+  <div class="branch-picker">
+    <Dropdown icon="branch" title="取り込み先のローカルブランチ" label={target?.name ?? 'ブランチを選択'}
+      disabled={busy || !candidates.length} items={candidates.map(branch => ({ label: branch.name,
+        checked: branch.reference === target?.reference, action: () => selectTarget(branch.reference) }))} />
+  </div>
+{/snippet}
+
+<style>
+  .bar { --ink: #ddd; --tint: #28292c; position: absolute; z-index: 2; bottom: 14px; right: 14px;
+    display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; width: min(420px, calc(100% - 28px));
+    padding: 11px; border: 1px solid #363638; border-radius: 8px; box-shadow: 0 6px 24px #0009;
+    background: linear-gradient(110deg, #191a1d, #111214 62%); }
+  .merging { --ink: var(--color-change); --tint: #322e1c; }
+  .heading, .actions { display: flex; align-items: center; gap: 10px; }
+
+  .heading h2 { margin: 0; font-size: 14px; font-weight: 650; }
+  .heading p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+  .emblem { display: grid; place-items: center; width: 33px; height: 33px; color: var(--ink); background: var(--tint); border-radius: 8px; }
+  .route { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+  .actions { grid-column: 2; grid-row: 1; gap: 5px; }
+  .actions button { border-radius: 5px; white-space: nowrap; }
+  .dismiss { padding: 6px; color: var(--muted); }
+  .branch-picker :global(.dropdown-trigger) { width: 100%; min-height: 20px; padding: 0; background: transparent; font: 550 12px/20px var(--mono); }
+</style>

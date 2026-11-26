@@ -517,7 +517,9 @@
   }
 
   function anchorElement(key: string) {
-    return viewport?.querySelector<HTMLElement>('[data-anchor="' + CSS.escape(key) + '"]')
+    // Outgoing labels can remain mounted at stale positions during a camera move.
+    const matches = viewport?.querySelectorAll<HTMLElement>('[data-anchor="' + CSS.escape(key) + '"]')
+    return matches && Array.from(matches).find(element => !element.closest('[inert]'))
   }
 
   function anchorRect(key: string) {
@@ -583,8 +585,8 @@
     seek(oid, false, target)
   }
 
-  function selectWorktree(path: string) {
-    inspector = inspector || !!pullPanel
+  function selectWorktree(path: string, showInspector = inspector || !!pullPanel) {
+    inspector = showInspector
     selection = { kind: 'worktree', path }
   }
 
@@ -593,7 +595,7 @@
   }
 
   function worktreeAnchor(tree: GraphWorktree) {
-    return tree.path === snapshot.root ? 'commit:' + tree.head : 'worktree:' + tree.path
+    return 'worktree:' + tree.path
   }
 
   function targetAnchor(target: GraphTarget) {
@@ -1042,21 +1044,24 @@
                 </button>
               {/if}
             </div>
-              {#if isHead || trees.length}
+              {@const headTree = isHead ? worktreesByPath.get(snapshot.root) : undefined}
+              {@const badges = headTree ? [...trees, headTree] : trees}
+              {#if badges.length}
                 <div class="head-badges" class:current-head={isHead} class:merge-head={commit.parents > 1}
-                  class:above={point.x < (isHead ? 77 : 44) + trees.length * 25 || commit.incomingLeft}>
-                  {#each trees as tree (tree.path)}
-                    <button class="tree-head" data-anchor={'worktree:' + tree.path} data-graph-control
+                  class:above={point.x < 45 + trees.reduce((width, tree) => width + Math.min(158, 17 + api.basename(tree.path).length * 8), headTree ? 42 : 0) || commit.incomingLeft}>
+                  {#each badges as tree (tree.path)}
+                    {@const current = tree.path === snapshot.root}
+                    <button class="tree-head" class:head-label={current} data-anchor={worktreeAnchor(tree)} data-graph-control
                       in:receiveRef|global={{ key: 'worktree:' + tree.path }} out:sendRef|global={{ key: 'worktree:' + tree.path }}
-                      aria-label={'ワークツリー · ' + tree.path} title={tree.path} aria-pressed={selectedWorktree === tree.path}
-                      disabled={!!operation || !!deletion} onclick={() => { cancelSeek(); selectWorktree(tree.path) }}>
-                      <Icon name="worktree" size={14} />
+                      aria-label={(current ? 'HEAD · ' : 'ワークツリー · ') + tree.path} title={tree.path} aria-pressed={selectedWorktree === tree.path}
+                      disabled={!!operation || !!deletion} onclick={() => { cancelSeek(); selectWorktree(tree.path, true) }}>
+                      {#if current}
+                        <strong>HEAD</strong>
+                      {:else}
+                        <span class="truncate">{api.basename(tree.path)}</span>
+                      {/if}
                     </button>
                   {/each}
-                  {#if isHead}
-                    <span class="head-label" class:worktree-selected={selectedWorktree === snapshot.root} aria-hidden="true"
-                      in:receiveRef|global={{ key: 'HEAD' }} out:sendRef|global={{ key: 'HEAD' }}>HEAD</span>
-                  {/if}
                 </div>
               {/if}
               {#if tips.has(commit.oid) || pullsAt.has(commit.oid)}
@@ -1205,12 +1210,6 @@
             graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => setNodes([...choice].reverse())} clear={() => setNodes(choice.slice(-1))} />
         {/key}
       {/if}
-      {#if single && !pullPanel && !comparison}
-        <div class="inspector-actions">
-          <button onclick={() => single && startOperation('compare', single)}><Icon name="compare" size={14} />ここから比較</button>
-          <button class="tone-change" disabled={busy} onclick={() => single && startOperation('merge', single)}><Icon name="merge" size={14} />マージ</button>
-        </div>
-      {/if}
     </div>
   {/if}
   {#if menu}
@@ -1252,11 +1251,11 @@
     background: #181222; font: max(9px, calc(10 * var(--unit))) var(--mono); }
   .incoming-right .pr-mail { transform: translateY(calc(-19 * var(--unit))); }
   .overview .pr-mail:not([aria-pressed="true"]) { display: none; }
-  .pr-mail[aria-pressed="true"] { box-shadow: 0 0 0 1px #cfacff; }
-  .node.pr-highlight .node-dot { outline: 2px solid #cfacff; outline-offset: 3px; }
+  .pr-mail[aria-pressed="true"] { background: #402965; color: #f0e4ff; }
+  .node.pr-highlight .node-dot { border-color: #cfacff; }
   .node.pr-highlight .node-label { color: #dfcbff; }
   .pr-badge { flex: 0 1 auto; min-width: 0; color: var(--pr-color); background: #1e1827; }
-  .pr-badge.active { outline: 1px solid var(--pr-color); }
+  .pr-badge.active { background: color-mix(in srgb, var(--pr-color) 30%, #1e1827); color: #fff; }
   .pr-status { pointer-events: auto; max-width: 280px; }
   .pr-status button { font-size: inherit; }
   .node, .leaf { pointer-events: auto; white-space: nowrap; }
@@ -1278,23 +1277,22 @@
   .head-badges { --badge-color: #30465e; position: absolute; display: flex; align-items: center;
     width: max-content; gap: 3px; right: calc(11 * var(--unit) + 12px); top: 0; transform: translateY(-50%); }
   .head-badges.current-head { --badge-color: #c5263b; }
-  .head-label { padding: 3px 7px; border-radius: 3px 0 0 3px; background: #c5263b; color: #fff;
-    font: 750 max(11px, calc(12 * var(--unit))) / 1.15 var(--mono); letter-spacing: .04em; }
+  .head-badges.current-head:has(.head-label[aria-pressed="true"]) { --badge-color: #e23e53; }
+  .head-badges:not(.current-head):has(.tree-head:last-child[aria-pressed="true"]) { --badge-color: #4a6c94; }
   .head-badges::after { content: ''; position: absolute; left: 100%; top: 0; height: 100%; width: 10px;
     background: var(--badge-color); clip-path: polygon(0 0, 100% 50%, 0 100%); }
   .head-badges.merge-head { right: calc(11 * var(--unit) + 10px + max(4px, calc(5 * var(--unit)))); }
   .head-badges.above { right: auto; left: -10px; top: auto;
     bottom: max(18px, calc(17 * var(--unit))); transform: none; }
-  .head-badges.above:not(:has(.tree-head)) { left: 0; transform: translateX(-50%); }
-  .head-badges.above:has(.tree-head) .head-label { order: -1; }
-  .head-badges.above .head-label { border-radius: 3px; }
+  .head-badges.above .head-label { order: -1; border-radius: 3px; }
   .head-badges.above::after { left: 10px; top: 100%; width: 14px; height: 8px; transform: translateX(-50%);
     clip-path: polygon(0 0, 100% 0, 50% 100%); }
-  .head-badges.above:not(:has(.tree-head))::after { left: 50%; }
-  .tree-head { pointer-events: auto; justify-content: center; min-height: 21px; width: 22px; padding: 2px;
-    color: #e0ecfa; background: #30465e; border-radius: 3px; }
+  .tree-head { pointer-events: auto; min-height: 22px; max-width: 155px; padding: 3px 7px; gap: 5px;
+    color: #e0ecfa; background: #30465e; border-radius: 3px; font: 550 11px / 1.15 var(--mono); }
   .tree-head:hover:not(:disabled) { background: #415e7e; }
-  .tree-head[aria-pressed="true"], .head-label.worktree-selected { box-shadow: inset 0 0 0 1px var(--accent-hover); }
+  .tree-head[aria-pressed="true"] { background: #4a6c94; color: #fff; }
+  .tree-head.head-label { color: #fff; background: var(--badge-color); }
+  .tree-head.head-label:hover:not(:disabled) { color: #fff; background: var(--badge-color); }
   .node-label { display: flex; align-items: center; gap: calc(6 * var(--unit)); text-align: left; width: max-content;
     max-width: calc(203 * var(--unit)); font-size: calc(12 * var(--unit)); font-weight: 400; }
   .incoming-right .node-label { transform: translateY(calc(-19 * var(--unit))); }
@@ -1302,7 +1300,7 @@
   .remote-only .node-label :global(.avatar) { filter: grayscale(1); }
   .node:hover:not(:disabled) .node-label { color: #fff; text-decoration: underline; }
   .node.selected .node-label { color: var(--accent-hover); }
-  .node.selected .node-dot { outline: 1px solid var(--accent-hover); outline-offset: 3px; }
+  .node.selected .node-dot { border-color: #e2edff; }
   .node sup, .leaf b { padding: 1px 4px; white-space: nowrap; border-radius: 3px; background: #2b2f34;
     color: #e8e9ea; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
   .merge-picking .endpoint { opacity: 1; }
@@ -1313,8 +1311,8 @@
     border-radius: 2px; background: transparent; color: #ccc; font: calc(10 * var(--unit)) var(--mono); }
   .leaf.remote { color: #a2a2a2; }
   .leaf.current { color: #fff; text-decoration: underline; }
-  .leaf.target { background: #231f13; color: #efdf9c; box-shadow: 0 0 0 1px #605632; }
-  .leaf.target:is(:hover,.endpoint) { box-shadow: 0 0 0 1px var(--color-change); }
+  .leaf.target { background: #322a14; color: #efdf9c; }
+  .leaf.target:is(:hover,.endpoint) { background: #514122; }
   .leaf.selected { color: var(--accent-hover); }
 
   .overview .node-label, .overview .leaves { display: none; }
@@ -1328,7 +1326,7 @@
   .node.removing .node-dot {
     border-color: var(--deletion-color); outline: 1px solid var(--deletion-color); outline-offset: 2px;
   }
-  .leaf.removing { box-shadow: 0 0 0 1px var(--deletion-color); }
+  .leaf.removing { background: #373737; }
   @keyframes deletion-pulse { 50% { opacity: .22; } }
   @media (prefers-reduced-motion: reduce) {
     .deletion-edges, .node.removing .node-dot, .leaf.removing { animation: none; }
@@ -1350,8 +1348,6 @@
   .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }
   .graph-hint { padding: 4px 7px; border-radius: 2px; background: #080808e8; color: #ababab; font-size: 11px; }
   .graph-empty { position: absolute; inset: 0; pointer-events: none; }
-  .inspector-actions { display: flex; gap: 6px; padding: 9px 10px; border-top: 1px solid var(--line); }
-  .inspector-actions button { flex: 1; justify-content: center; border-radius: 5px; font-size: 12px; }
   .resize-panel { position: absolute; top: 2px; right: 5px; z-index: 3; }
   .graph-inspector :global(.inspector-bar), .graph-inspector :global(aside[aria-label] > header:first-child) { padding-right: 40px; }
   .graph-inspector { display: flex; flex-direction: column; position: absolute; inset: 0 0 0 auto; transition: width var(--view-duration) ease-out; background: #080808; border-left: 1px solid var(--line); }

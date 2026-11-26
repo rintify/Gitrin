@@ -10,7 +10,8 @@
 
   let existing = $state('')
   let name = $state('')
-  let path = $state('')
+  let parentFolder = $state('')
+  let folderName = $state<string>()
   let newBranch = $state(false)
   let picking = $state(false)
   let submitting = $state(false)
@@ -19,6 +20,12 @@
   const sourceExists = $derived(!source || snapshot.branches.some(branch => branch.reference === source?.reference))
   const create = $derived(source ? source.remote || occupied.has(source.reference) : newBranch)
   const branch = $derived(create ? name.trim() : source?.name ?? existing)
+  const worktreeName = $derived(folderName ?? (api.basename(branch || source?.name || '') || 'worktree'))
+  const validName = $derived(!!worktreeName.trim() && worktreeName !== '.' && worktreeName !== '..' && !/[\\/]/.test(worktreeName))
+  const separator = $derived(parentFolder.startsWith('/') ? '/' : '\\')
+  const path = $derived(parentFolder && validName
+    ? parentFolder + ((separator === '/' ? /\/$/ : /[\\/]$/).test(parentFolder) ? '' : separator) + worktreeName
+    : '')
   const working = $derived(busy || submitting)
   const canSubmit = $derived(!working && !picking && sourceExists && !!path && !!branch)
 
@@ -27,7 +34,7 @@
     picking = true
     try {
       const picked = await api.pickFolder(snapshot.root)
-      if (picked) { path = picked; error = '' }
+      if (picked) { parentFolder = picked; error = '' }
     } catch (failure) { error = String(failure) }
     finally { picking = false }
   }
@@ -42,7 +49,7 @@
         source: create ? source?.reference : undefined, open_in_new_window: source ? false : undefined,
       }, message => error = message)
       if (added) {
-        path = ''; name = ''; existing = ''
+        parentFolder = ''; folderName = undefined; name = ''; existing = ''
         oncreated?.(reference)
       } else if (!error) error = 'ワークツリーを作成できませんでした'
     } finally { submitting = false }
@@ -69,9 +76,16 @@
       ]} /></div>
     {/if}
   </div>
+  <label class="field">ワークツリー名
+    <input value={worktreeName} oninput={event => folderName = event.currentTarget.value} disabled={working}
+      aria-invalid={!validName} aria-describedby={!validName ? 'worktree-name-error' : undefined} />
+  </label>
+  {#if !validName}<small id="worktree-name-error" class="muted">フォルダ名を1つ入力してください</small>{/if}
+  <label class="field">親フォルダ
+    <input placeholder="親フォルダの絶対パス" bind:value={parentFolder} disabled={working} />
+  </label>
   <div class="button-row">
-    <input class="grow" aria-label="作成先の絶対パス" placeholder="作成先の絶対パス" bind:value={path} disabled={working} />
-    <button type="button" disabled={working || picking} onclick={browse}>参照</button>
+    <button type="button" disabled={working || picking} onclick={browse}>親フォルダを選択</button>
     <button class="primary tone-add" disabled={!canSubmit}>作成</button>
   </div>
   {#if !sourceExists || error}
@@ -81,6 +95,7 @@
 
 <style>
   .stack { display: grid; gap: 7px; }
+  .field { display: grid; gap: 4px; }
   .branch-fields { display: grid; }
   .branch-fields:empty { display: none; }
   .branch-field { grid-area: 1 / 1; display: grid; }

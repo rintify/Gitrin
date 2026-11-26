@@ -1791,6 +1791,39 @@ fn worktrees_can_reuse_a_local_branch_or_start_from_a_selected_ref() {
 }
 
 #[test]
+fn graph_changes_summary_reads_each_worktrees_own_index_and_merge_state() {
+    let f = Fixture::new();
+    f.file("tracked", "base\n");
+    let base = f.commit("base");
+    let topic = f.link("topic");
+    let _clean = f.link("clean");
+    let detached = f.temp.path().join("detached");
+    f.repo.git.write(&["worktree", "add", "--detach", detached.to_str().unwrap(), &base]).unwrap();
+    let detached = Repository::open(&detached).unwrap();
+
+    fs::write(topic.root.join("tracked"), "topic\n").unwrap();
+    topic.git.write(&["add", "tracked"]).unwrap();
+    fs::write(topic.root.join("untracked"), "new\n").unwrap();
+    f.file("tracked", "main\n");
+    let main = f.commit("main");
+    fs::write(detached.root.join("tracked"), "detached\n").unwrap();
+    detached.git.write(&["commit", "-am", "detached"]).unwrap();
+    assert!(detached.git.write(&["merge", &main]).is_err());
+    f.file("local-only", "new\n");
+
+    let summaries = f.repo.other_worktree_changes().unwrap();
+    assert_eq!(summaries.len(), 2);
+    let dirty = summaries.iter().find(|summary| Path::new(&summary.path) == topic.root).unwrap();
+    assert_eq!(dirty.branch.as_deref(), Some("refs/heads/topic"));
+    assert_eq!(dirty.head.as_deref(), Some(base.as_str()));
+    assert_eq!((dirty.count, dirty.conflicts, dirty.merging), (2, 0, false));
+    let conflict = summaries.iter().find(|summary| Path::new(&summary.path) == detached.root).unwrap();
+    assert_eq!(conflict.branch, None);
+    assert_eq!((conflict.count, conflict.conflicts, conflict.merging), (1, 1, true));
+    assert_eq!(conflict.merge_heads, [main]);
+}
+
+#[test]
 fn rejected_worktree_creation_preserves_destination_and_existing_refs() {
     let f = Fixture::new();
     f.file("initial", "base");

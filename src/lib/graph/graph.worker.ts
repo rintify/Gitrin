@@ -11,18 +11,16 @@ let local: ReturnType<typeof parseTopology>
 let missing = new Map<string, { oid: string; parents: string[] }>()
 
 function rebuild(pulls?: PullGraphData) {
-  const { branches, worktreeHeads, head, headReference, defaultBranchTips, changesParents } = workspace
-  const localTips = [...worktreeHeads]
-  const remoteTips: string[] = []
-  for (const branch of branches) (branch.remote ? remoteTips : localTips).push(branch.oid)
+  const { branches, defaultBranchTips, changes } = workspace
+  const remoteTips = branches.filter(branch => branch.remote).map(branch => branch.oid)
   const combined = pulls ? includePullCommits(local, pulls.commits) : null
   const topology = combined?.topology ?? local
   missing = combined?.missing ?? new Map()
   layout = (removed, removedReference) =>
-    layoutWorkspaceGraph(topology, localTips, remoteTips, head, defaultBranchTips, changesParents, removed,
-      pulls?.relations, { branches, headReference, removedReference })
+    layoutWorkspaceGraph(topology, remoteTips, defaultBranchTips, changes, branches, removed,
+      pulls?.relations, removedReference)
   graph = original = layout()
-  send({ kind: 'ready', size: graph.size, empty: !topology.length && changesParents === undefined })
+  send({ kind: 'ready', size: graph.size, empty: !topology.length && !changes.length })
 }
 
 self.onmessage = ({ data }: MessageEvent<GraphRequest>) => {

@@ -31,9 +31,9 @@ test('a pruned squash branch uses the normal merge layout with a double arrowhea
   assert.deepEqual(combined.topology.find(commit => commit.oid === 'squash')?.parents, ['base'])
   const tips = { local: 'squash', remote: null }
   const relations = [{ source: 'C', target: 'squash' }]
-  const graph = layoutGraph(combined.topology, ['squash'], [], 'squash', tips, undefined, relations)
+  const graph = layoutGraph(combined.topology, [], tips, undefined, relations)
   const normalTopology = parseTopology('squash base C\nC B\nB A\nA base\nbase\n')
-  const normal = layoutGraph(normalTopology, ['squash'], [], 'squash', tips, undefined, relations)
+  const normal = layoutGraph(normalTopology, [], tips, undefined, relations)
   const bounds = { left: 0, top: 0, right: graph.size.x, bottom: graph.size.y }
   const view = graph.view(bounds)
   const normalView = normal.view(bounds)
@@ -52,9 +52,9 @@ test('a pruned squash branch uses the normal merge layout with a double arrowhea
 
 test('a PR relation to a descendant cannot create a cycle or change a Git edge', () => {
   const topology = parseTopology('later target\ntarget base\nbase\n')
-  const graph = layoutGraph(topology, ['later'], [], 'later', null, undefined,
+  const graph = layoutGraph(topology, [], null, undefined,
     [{ source: 'later', target: 'target' }])
-  const normal = layoutGraph(topology, ['later'], [], 'later')
+  const normal = layoutGraph(topology, [])
   const bounds = { left: 0, top: 0, right: normal.size.x, bottom: normal.size.y }
   assert.deepEqual(graph.view(bounds), normal.view(bounds))
 })

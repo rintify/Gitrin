@@ -35,7 +35,16 @@ export interface Worktree {
   bare: boolean
   prunable: boolean
 }
-export interface DefaultBranchTips { local: string | null; remote: string | null }
+export interface WorktreeChanges {
+  path: string
+  branch: string | null
+  head: string | null
+  count: number
+  conflicts: number
+  merging: boolean
+  mergeHeads: string[]
+}
+export interface DefaultBranchTips { local: string | null; remote: string | null; localReference?: string }
 export interface Snapshot {
   root: string
   repository: string
@@ -134,12 +143,14 @@ export type RunAction = (action: Action, onError?: (error: string) => void) => P
 
 export const openedWorktrees = () => invoke<string[]>('opened_worktrees')
 export const recentWorktrees = () => invoke<string[]>('recent_worktrees')
-export const openWorktree = (path: string, newWindow: boolean) => invoke<boolean>('open_worktree', { path, newWindow })
+export const openWorktree = (path: string, newWindow: boolean, showChanges = false) =>
+  invoke<boolean>('open_worktree', { path, newWindow, showChanges })
 
 export const snapshot = () => invoke<Snapshot | null>('snapshot')
 export const history = (tip: string | null, offset: number, search: Search | null) =>
   invoke<{ commits: Commit[]; next: number | null }>('history', { tip, offset, search })
 export const graphTopology = (tips: string[]) => invoke<ArrayBuffer>('graph_topology', { tips })
+export const otherWorktreeChanges = (root: string) => invoke<WorktreeChanges[]>('other_worktree_changes', { root })
 export const graphLabels = (oids: string[]) => invoke<GraphLabel[]>('graph_labels', { oids })
 export const branchDeletionPreview = (reference: string) =>
   invoke<BranchDeletionPreview>('branch_deletion_preview', { reference })

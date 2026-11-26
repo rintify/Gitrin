@@ -4,6 +4,7 @@ export interface Camera extends Point { scale: number }
 export const graphOrigin = { x: 91, y: 76 }
 export const lanePitch = 250
 export const rowPitch = 68
+export const branchArrow = { halfWidth: 7, tip: -7, tail: 7, notch: 3, strokeWidth: 1.5 }
 export const initialCamera: Camera = { x: 0, y: 0, scale: 1 }
 
 export function zoomCamera(camera: Camera, from: Point, to: Point, factor: number): Camera {

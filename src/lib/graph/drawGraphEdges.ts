@@ -1,9 +1,9 @@
 import { graphColor, mergeArrowHalfHeight } from './graph'
-import { mixPoint, type RenderedStroke } from './graphMotion'
-import type { Camera } from './graphViewport'
+import { mixPoint, type GraphFrame, type RenderedStroke } from './graphMotion'
+import { branchArrow, type Camera } from './graphViewport'
 
 export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanvasElement,
-  deletionCanvas: HTMLCanvasElement | undefined, strokes: RenderedStroke[], width: number, height: number, camera: Camera) {
+  deletionCanvas: HTMLCanvasElement | undefined, { nodes, strokes }: GraphFrame, width: number, height: number, camera: Camera) {
   const normal = canvas.getContext('2d')
   const dimmed = dimmedCanvas.getContext('2d')
   const highlight = deletionCanvas?.getContext('2d')
@@ -11,7 +11,8 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
   const ratio = window.devicePixelRatio || 1
   const w = Math.round(width * ratio)
   const h = Math.round(height * ratio)
-  for (const context of highlight ? [normal, dimmed, highlight] : [normal, dimmed]) {
+  const layers = highlight ? [normal, dimmed, highlight] : [normal, dimmed]
+  for (const context of layers) {
     if (context.canvas.width !== w) context.canvas.width = w
     if (context.canvas.height !== h) context.canvas.height = h
     context.resetTransform()
@@ -102,5 +103,29 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
         context.fill()
       }
     }
+  }
+  // The SVG and the canvas are composited separately. Trim the rail to the
+  // outside of the outline so their opacity does not accumulate at the join.
+  const { halfWidth, tip, tail, notch, strokeWidth } = branchArrow
+  const slope = (tail - notch) / halfWidth
+  const tipTop = tip - strokeWidth / 2
+  const notchBottom = notch + Math.hypot(1, slope) * strokeWidth / 2
+  const cutout = new Path2D()
+  for (const node of nodes) {
+    if (!node.branch || node.opacity === 0) continue
+    const { x, y } = node
+    cutout.moveTo(x - halfWidth, y + tipTop)
+    cutout.lineTo(x + halfWidth, y + tipTop)
+    cutout.lineTo(x + halfWidth, y + tail + notchBottom - notch)
+    cutout.lineTo(x, y + notchBottom)
+    cutout.lineTo(x - halfWidth, y + tail + notchBottom - notch)
+    cutout.closePath()
+  }
+  for (const context of layers) {
+    context.globalCompositeOperation = 'destination-out'
+    context.globalAlpha = 1
+    context.fillStyle = '#000'
+    context.fill(cutout)
+    context.globalCompositeOperation = 'source-over'
   }
 }

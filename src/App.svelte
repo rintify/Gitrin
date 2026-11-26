@@ -158,6 +158,18 @@
     selectPage('Changes')
   }
 
+  let requestedChangesRoot: string | null = null
+
+  async function showWorktreeChanges(path: string) {
+    if (snapshot?.root === path) {
+      showChanges(snapshot.changes.some(file => file.conflict))
+      return
+    }
+    if (busy || staging) return
+    requestedChangesRoot = path
+    if (!await openWorktree(path, false, true) && requestedChangesRoot === path) requestedChangesRoot = null
+  }
+
   $effect(() => {
     const head = unpushedHead
     const root = unpushedRoot
@@ -234,6 +246,10 @@
     })
     subscribe<string>('network-error', report)
     subscribe('show-conflicts', async () => { await refresh(); logOpen = false; showChanges(true) })
+    subscribe<string>('show-worktree-changes', async path => {
+      requestedChangesRoot = path
+      await refresh()
+    })
     const focus = () => schedule()
     window.addEventListener('focus', focus)
     document.addEventListener('visibilitychange', focus)
@@ -342,6 +358,10 @@
         if (opened && next.changes.some(file => file.conflict)) {
           if (!switchedWorktree) showChanges(true)
           else if (page === 'Changes') conflictRequest++
+        }
+        if (next && requestedChangesRoot === next.root) {
+          requestedChangesRoot = null
+          showChanges(next.changes.some(file => file.conflict))
         }
         if (next && !ready) {
           ready = true
@@ -571,12 +591,12 @@
     finally { busy = false; actionLabel = '' }
   }
 
-  async function openWorktree(path: string, newWindow: boolean) {
+  async function openWorktree(path: string, newWindow: boolean, showChanges = false) {
     if (busy || staging) return false
     busy = true
     actionLabel = 'ワークツリーを開く'
     try {
-      const switched = await api.openWorktree(path, newWindow)
+      const switched = await api.openWorktree(path, newWindow, showChanges)
       if (switched) await refresh()
       return true
     }
@@ -768,7 +788,7 @@
           </div>
         {/if}
       </div>
-      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} /></div>
+      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showWorktreeChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} /></div>
       </div>
       {/key}
     {:else if initial}

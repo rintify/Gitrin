@@ -172,6 +172,36 @@ impl Repository {
         ])?))
     }
 
+    pub fn other_worktree_changes(&self) -> Result<Vec<WorktreeChanges>> {
+        let mut summaries = Vec::new();
+        for tree in self.worktrees()? {
+            let path = Path::new(&tree.path);
+            if path == self.root || tree.bare || tree.prunable {
+                continue;
+            }
+            let Ok(repo) = Self::open(path) else { continue };
+            if repo.root == self.root || repo.root != path || repo.common != self.common {
+                continue;
+            }
+            let Ok(changes) = repo.status() else { continue };
+            let operation = repo.operation();
+            let merging = operation == Some("merge");
+            if changes.is_empty() && !merging {
+                continue;
+            }
+            summaries.push(WorktreeChanges {
+                path: tree.path,
+                branch: tree.branch,
+                head: tree.head,
+                count: changes.len(),
+                conflicts: changes.iter().filter(|file| file.conflict).count(),
+                merging,
+                merge_heads: repo.merge_heads(operation),
+            });
+        }
+        Ok(summaries)
+    }
+
     pub fn remotes(&self) -> Result<Vec<String>> {
         Ok(self
             .git

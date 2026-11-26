@@ -3,11 +3,11 @@
   import { crossfade } from 'svelte/transition'
   import * as api from '../api'
   import type { Branch, BranchDeletionPreview, GraphLabel, RunAction, Selection, Snapshot } from '../api'
-  import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeKey, type GraphBounds, type GraphRequest, type GraphResponse, type GraphView } from './graph'
+  import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import { graphTransition, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
   import { drawGraphEdges } from './drawGraphEdges'
-  import { initialCamera, midpoint, revealOffset, zoomCamera, type Camera, type Point } from './graphViewport'
+  import { branchArrow, graphOrigin, initialCamera, lanePitch, midpoint, revealOffset, zoomCamera, type Camera, type Point } from './graphViewport'
   import { askConfirm, askText } from '../ui/dialog'
   import type { CopyText } from '../clipboard'
   import { createPullRequestGraph } from '../github/pullRequestGraph.svelte'
@@ -31,10 +31,10 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, snapshot, communication, busy, run, report, locate, onready, openWorktree, showChanges, onsearchpath, copyText }: {
+  let { visible, snapshot, communication, busy, run, report, locate, onready, openWorktree, showWorktreeChanges, onsearchpath, copyText }: {
     visible: boolean; snapshot: Snapshot; communication: boolean; busy: boolean; run: RunAction
     openWorktree: (path: string, newWindow: boolean) => Promise<boolean>
-    showChanges: (selectConflict: boolean) => void
+    showWorktreeChanges: (path: string) => void
     onsearchpath: (path: string) => void
     copyText: CopyText
     report: (error: unknown) => void; locate: { oid: string; stamp: number } | null; onready?: (root: string) => void
@@ -101,10 +101,33 @@
   const overview = $derived(camera.scale < .52)
   const conflicts = $derived(snapshot.changes.filter(file => file.conflict).length)
   const merging = $derived(snapshot.operation === 'merge')
-  const worktreeTitle = $derived(conflicts
-    ? (merging ? 'Merge · ' : '') + conflicts + ' ファイル競合'
-    : merging ? 'Merge · 続行待ち' : 'Changes (' + snapshot.changes.length + ')')
-  const showWorktree = $derived(snapshot.changes.length > 0 || merging)
+  let scannedChanges = $state.raw<{ root: string; summaries: api.WorktreeChanges[] }>()
+  const changesByPath = $derived.by(() => {
+    const changes = new Map<string, api.WorktreeChanges>()
+    const { root, head, branch, mergeHeads, worktrees } = snapshot
+    if (snapshot.changes.length || merging) {
+      changes.set(root, { path: root, head, branch, mergeHeads, count: snapshot.changes.length, conflicts, merging })
+    }
+    if (scannedChanges?.root === root) {
+      const trees = new Map(worktrees.map(tree => [tree.path, tree]))
+      for (const summary of scannedChanges.summaries) {
+        const tree = trees.get(summary.path)
+        if (summary.path !== root && tree && !tree.bare && !tree.prunable
+          && tree.head === summary.head && tree.branch === summary.branch) {
+          changes.set(summary.path, { ...summary, head: summary.head && !/^0+$/.test(summary.head) ? summary.head : null })
+        }
+      }
+    }
+    return changes
+  })
+
+  function changesTitle(path: string, changes?: api.WorktreeChanges) {
+    const status = changes?.conflicts
+      ? (changes.merging ? 'Merge · ' : '') + changes.conflicts + ' ファイル競合'
+      : changes?.merging ? 'Merge · 続行待ち'
+      : changes ? 'Changes (' + changes.count + ')' : 'Changes'
+    return path === snapshot.root ? status : status + ' · ' + api.basename(path)
+  }
   const deletingOids = $derived(new Set(deletion?.ready ? deletion.plan?.removed.filter(oid => !retainedByPull.has(oid)) : []))
   const single = $derived(choice.at(-1))
   const comparison = $derived(choice.length === 2 ? [choice[0], choice[1]] as [Selection, Selection] : null)
@@ -239,14 +262,25 @@
 
   $effect(() => {
     if (!visible) return
+    const { root, worktrees } = snapshot
+    if (!worktrees.some(tree => tree.path !== root && !tree.bare && !tree.prunable)) return
+    let active = true
+    void api.otherWorktreeChanges(root).then(summaries => {
+      if (active) scannedChanges = { root, summaries }
+    }).catch(error => { if (active) console.error(error) })
+    return () => { active = false }
+  })
+  $effect(() => {
+    if (!visible) return
     const current = snapshot
     const extraHeads = worktreeHeads
+    const changes = Array.from(changesByPath.values(), ({ path, branch, head, mergeHeads }) => ({ path, branch, head, mergeHeads }))
     const updated = JSON.stringify([current.root, current.branch, current.head, current.defaultBranchTips,
-      current.branches.map(branch => [branch.reference, branch.oid]), current.mergeHeads, extraHeads, showWorktree,
+      current.branches.map(branch => [branch.reference, branch.oid]), extraHeads, changes,
       worktrees.map(tree => [tree.path, tree.branch, tree.head])])
     if (updated !== fingerprint) {
       fingerprint = updated
-      untrack(() => reset(current, showWorktree, extraHeads))
+      untrack(() => reset(current, changes, extraHeads))
     }
   })
   $effect(() => {
@@ -345,7 +379,7 @@
     advance(start)
   }
 
-  function reset(current: Snapshot, showWorktree: boolean, extraHeads: string[]) {
+  function reset(current: Snapshot, changes: GraphChanges[], extraHeads: string[]) {
     const switchedWorktree = !!graphRoot && graphRoot !== current.root
     graphRoot = current.root
     switchingWorktree = switchedWorktree
@@ -447,22 +481,18 @@
       markReady()
     }
     instance.onerror = () => failed('コミットグラフを読み込めませんでした')
-    const changesParents = showWorktree
-      ? [...new Set(current.head ? [current.head, ...current.mergeHeads] : current.mergeHeads)]
-      : undefined
     const graphBranches = current.branches.map(({ reference, name, oid, remote }) => ({ reference, name, oid, remote }))
     const tips = Array.from(new Set([
       ...(current.head ? [current.head] : []),
       ...graphBranches.map(branch => branch.oid), ...extraHeads,
-      ...current.mergeHeads,
+      ...changes.flatMap(change => change.mergeHeads),
     ]))
     void api.graphTopology(tips).then(data => {
       if (worker !== instance) return
       // Tauri's binary IPC delivers an ArrayBuffer on macOS and WebView2.
       const bytes = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer
       const message: GraphRequest = {
-        kind: 'layout', data: bytes, branches: graphBranches, worktreeHeads: extraHeads, head: current.head,
-        headReference: current.branch, defaultBranchTips: current.defaultBranchTips, changesParents,
+        kind: 'layout', data: bytes, branches: graphBranches, defaultBranchTips: current.defaultBranchTips, changes,
       }
       instance.postMessage(message, [bytes])
     }).catch(failed)
@@ -891,8 +921,37 @@
     }, duration)
   }
 
+  const worktreeMarkerOffset = (node: GraphNode) => node.incomingLeft ? -18 : 0
+  const worktreeMarkers = $derived(frame.nodes.flatMap(node => {
+    const key = graphNodeKey(node)
+    return !node.leaving && (key === shownHead || worktreesAt.has(key))
+      ? [{ x: node.x, y: node.y + worktreeMarkerOffset(node) }] : []
+  }).sort((a, b) => a.y - b.y))
+  const pullBadgeHeight = 18
+
+  function belowWorktreeMarkers(node: GraphNode, top: number, height: number) {
+    // The worktree markers stay attached to their node. Text in the lane on
+    // their left moves only when it intersects that fixed marker row.
+    const markerClearance = 8
+    for (const marker of worktreeMarkers) {
+      const distance = marker.x - node.x
+      if (distance <= 0 || distance > lanePitch) continue
+      const center = marker.y - node.y
+      if (top < center + markerClearance && top + height > center - markerClearance) {
+        top = center + markerClearance
+      }
+    }
+    return top
+  }
+
+  function nodeLabelOffset(node: GraphNode) {
+    const halfHeight = 10
+    const center = node.incomingRight ? -19 : 0
+    return belowWorktreeMarkers(node, center - halfHeight, 2 * halfHeight) + halfHeight
+  }
+
   function screenPoint(point: Point): Point {
-    return { x: Math.round(point.x * camera.scale + camera.x), y: Math.round(point.y * camera.scale + camera.y) }
+    return { x: point.x * camera.scale + camera.x, y: point.y * camera.scale + camera.y }
   }
 
   function zoomCenter(): Point {
@@ -998,7 +1057,7 @@
 
   $effect(() => {
     if (visible && canvas && dimmedCanvas && width && height) {
-      drawGraphEdges(canvas, dimmedCanvas, deletionCanvas, frame.strokes, width, height, camera)
+      drawGraphEdges(canvas, dimmedCanvas, deletionCanvas, frame, width, height, camera)
     }
   })
 </script>
@@ -1037,18 +1096,23 @@
     {#if deletion?.ready}
       <canvas class="deletion-edges" transition:fadeView bind:this={deletionCanvas} aria-hidden="true"></canvas>
     {/if}
-    <div class="world" class:overview style:--unit={camera.scale + 'px'}>
+    <div class="world" class:overview style:--unit={camera.scale + 'px'} style:--pr-badge-height={pullBadgeHeight}>
       {#each frame.nodes as node (graphNodeKey(node))}
         {@const point = screenPoint(node)}
         {@const key = graphNodeKey(node)}
-        <div class="vertex" inert={node.leaving || node.opacity === 0} style:opacity={node.opacity} class:incoming-right={node.incomingRight} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(node.color, node.remoteOnly)}>
-          {#if !node.branch && node.oid === null}
-            <button class="node worktree-node" class:conflicted={conflicts > 0} disabled={!!operation}
-              title={worktreeTitle + ' · Changes を開く'} onclick={() => showChanges(conflicts > 0)}>
+        {@const labelY = nodeLabelOffset(node)}
+        <div class="vertex" style:--label-y={labelY}
+          inert={node.leaving || node.opacity === 0} style:opacity={node.opacity} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(node.color)}>
+          {#if node.changesPath !== undefined}
+            {@const path = node.changesPath}
+            {@const changes = changesByPath.get(path)}
+            {@const title = changesTitle(path, changes)}
+            <button class="node worktree-node" class:conflicted={!!changes?.conflicts} disabled={!!operation || busy || !changes}
+              title={title + ' · Changes を開く\n' + path} onclick={() => showWorktreeChanges(path)}>
               <span class="node-dot" aria-hidden="true">
-                {#if conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
+                {#if changes?.conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
               </span>
-              <span class="node-label">{worktreeTitle}</span>
+              <span class="node-label"><span class="truncate">{title}</span></span>
             </button>
           {:else}
             {@const branch = node.branch}
@@ -1058,9 +1122,8 @@
             {@const selected = selectionIndex(selection) !== -1 || anchorKey === anchor}
             {@const role = roleLabel(selection)}
             {@const head = key === shownHead}
-            {@const badges = worktreesAt.get(key) ?? []}
-            {@const headTree = head ? badges.find(tree => tree.path === snapshot.root) : undefined}
-            {@const trees = headTree ? badges.filter(tree => tree !== headTree) : badges}
+            {@const trees = worktreesAt.get(key) ?? []}
+            {@const missingCurrentTree = head && !trees.some(tree => tree.path === snapshot.root)}
             {@const remoteCommit = oid ? pulls.labels.get(oid) : undefined}
             {@const label = oid ? labels.get(oid) ?? (remoteCommit && {
               oid: remoteCommit.oid, title: remoteCommit.messageHeadline, author: remoteCommit.author?.name ?? '',
@@ -1070,9 +1133,9 @@
             {@const target = !!branch && canMergeInto(branch)}
             <div class="commit-row">
               <button class="node" data-anchor={anchor} class:heads={head}
-                class:branch-node={!!branch} class:selected={selected} class:endpoint={!!role} class:target
+                class:branch-node={!!branch} class:remote-branch={branch?.remote} class:dimmed-branch={node.dimmed} class:selected={selected} class:endpoint={!!role} class:target
                 class:published={!branch && (node.remote || node.githubOnly)} class:pr-highlight={!!oid && highlighted.has(oid)}
-                class:remote-only={node.remoteOnly} class:merge-node={node.parents > 1}
+                class:merge-node={node.parents > 1}
                 class:removing={branch ? deletion?.ready && branch.reference === deletion.branch.reference : !!oid && deletingOids.has(oid)}
                 title={branch?.reference ?? description}
                 aria-label={description + (head ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
@@ -1080,7 +1143,14 @@
                 disabled={mergeSource ? !target || busy : !!operation && node.githubOnly}
                 onclick={event => clickNode(event, selection)}
                 oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
-                <span class="node-dot" aria-hidden="true"></span>
+                {#if branch}
+                  {@const { halfWidth, tip, tail, notch, strokeWidth } = branchArrow}
+                  <svg class="node-dot branch-arrow" viewBox={[-halfWidth, tip, 2 * halfWidth, tail - tip].join(' ')} stroke-width={strokeWidth} aria-hidden="true">
+                    <polygon points={`0,${tip} ${halfWidth},${tail} 0,${notch} ${-halfWidth},${tail}`} />
+                  </svg>
+                {:else}
+                  <span class="node-dot" aria-hidden="true"></span>
+                {/if}
                 <span class="node-label">
                   {#if branch}<Icon name="branch" size={14 * camera.scale} />
                   {:else if label}<Avatar name={label.author} size={18 * camera.scale} online={communication && visible}
@@ -1098,30 +1168,29 @@
                 </button>
               {/if}
             </div>
-            {#if badges.length || head}
-              <div class="head-badges" class:current-head={head} class:merge-head={node.parents > 1}
-                class:above={point.x < 45 + trees.reduce((width, tree) => width + Math.min(158, 17 + api.basename(tree.path).length * 8), head ? 42 : 0) || node.incomingLeft}>
-                {#each headTree ? [...trees, headTree] : trees as tree (tree.path)}
-                  {@const current = tree === headTree}
-                  <button class="tree-head" class:head-label={current} data-anchor={worktreeAnchor(tree)} data-graph-control
+            {#if trees.length || missingCurrentTree}
+              <div class="worktree-markers" class:first-lane={node.x === graphOrigin.x}
+                style:--marker-count={trees.length + Number(missingCurrentTree)} style:--marker-y={worktreeMarkerOffset(node)}>
+                {#each trees as tree (tree.path)}
+                  {@const current = tree.path === snapshot.root}
+                  <button class="worktree-marker" class:current-worktree={current} data-anchor={worktreeAnchor(tree)} data-graph-control
                     in:receiveRef={{ key: 'worktree:' + tree.path }} out:sendRef={{ key: 'worktree:' + tree.path }}
-                    aria-label={(current ? 'HEAD · ' : 'ワークツリー · ') + tree.path} title={tree.path} aria-pressed={selectedWorktree === tree.path}
-                    aria-haspopup="menu" disabled={!!operation || !!deletion}
+                    aria-label={(current ? '現在のワークツリー · ' : 'ワークツリー · ') + tree.path} title={tree.path}
+                    aria-pressed={selectedWorktree === tree.path} aria-haspopup="menu" disabled={!!operation || !!deletion}
                     onclick={event => clickNode(event, { kind: 'worktree', path: tree.path })}
                     oncontextmenu={event => showMenu(event, { kind: 'worktree', path: tree.path })}
                     onkeydown={event => keyboardMenu(event, { kind: 'worktree', path: tree.path })}>
-                    {#if current}
-                      <strong>HEAD</strong>
-                    {:else}
-                      <span class="truncate">{api.basename(tree.path)}</span>
-                    {/if}
+                    <span class="truncate">{api.basename(tree.path)}</span>
                   </button>
                 {/each}
-                {#if head && !headTree}<span class="tree-head head-label" aria-hidden="true"><strong>HEAD</strong></span>{/if}
+                {#if missingCurrentTree}
+                  <span class="worktree-marker current-worktree"><span class="truncate">{api.basename(snapshot.root)}</span></span>
+                {/if}
               </div>
             {/if}
             {#if oid && pullsAt.has(oid)}
-              <div class="pr-badges">
+              {@const badgeTop = Math.max(node.incomingRight ? 24 : 14, labelY + 12)}
+              <div class="pr-badges" style:--pr-badge-y={belowWorktreeMarkers(node, badgeTop, pullBadgeHeight)}>
                 {#each pullsAt.get(oid) ?? [] as pull (pull.summary.number)}
                   {@const status = pullState(pull.summary)}
                   {@const atHead = oid === pull.anchor}
@@ -1272,12 +1341,12 @@
 <style>
   .graph { display: flex; flex-direction: column; --deletion-color: #fff; height: 100%; position: relative; isolation: isolate; overflow: hidden; background: #000; }
   .graph-canvas-region { position: relative; flex: 1; min-height: 0; }
-  .graph-viewport { position: absolute; inset: 0; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; cursor: grab; }
+  .graph-viewport { --dimmed-opacity: .3; position: absolute; inset: 0; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; cursor: grab; }
   .graph-zoom { gap: 4px; padding-inline: 6px; }
   .graph-viewport.dragging, .graph-viewport.dragging :global(button) { cursor: grabbing; }
   canvas, .world { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   /* Composite all dimmed strokes together so their overlaps stay equally transparent. */
-  .dimmed-edges { opacity: .3; }
+  .dimmed-edges { opacity: var(--dimmed-opacity); }
   .dimmed-edges, .commit-edges { transition: opacity var(--view-duration) ease-out; }
   .deletion-preview .commit-edges { opacity: .5; }
   .deletion-preview .dimmed-edges { opacity: .17; }
@@ -1289,7 +1358,6 @@
   .commit-row .node { position: relative; left: auto; top: auto; }
   .pr-mail { pointer-events: auto; color: #d9c4ff; gap: 3px; min-height: 0; padding: 1px 3px;
     background: #181222; font: max(9px, calc(10 * var(--unit))) var(--mono); }
-  .incoming-right .pr-mail { transform: translateY(calc(-19 * var(--unit))); }
   .overview .pr-mail:not([aria-pressed="true"]) { display: none; }
   .pr-mail[aria-pressed="true"] { background: #402965; color: #f0e4ff; }
   .node.pr-highlight .node-dot { border-color: #cfacff; }
@@ -1314,61 +1382,57 @@
   .worktree-node.conflicted .node-dot, .worktree-node.conflicted .node-label { color: #ffb766; }
   .published .node-dot { background: var(--track); }
   .merge-node .node-dot { border-radius: 2px; transform: rotate(45deg); }
-  .branch-node .node-dot { position: relative; border: 0; border-radius: 0; background: transparent; }
-  .branch-node .node-dot::before {
-    content: ''; position: absolute; inset: 50% 0 auto; height: 85%; background: var(--track);
-    clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  .branch-node .branch-arrow {
+    width: calc(14 * var(--unit)); height: calc(14 * var(--unit)); margin-left: 0;
+    overflow: visible; color: var(--track); border: 0; border-radius: 0; background: transparent;
+    fill: none; stroke: currentColor; stroke-linejoin: round;
+    transition: opacity var(--view-duration) ease-out, color var(--view-duration) ease-out;
   }
-  .head-badges { --badge-color: #30465e; position: absolute; display: flex; align-items: center;
-    width: max-content; gap: 3px; right: calc(11 * var(--unit) + 12px); top: 0; transform: translateY(-50%); }
-  .head-badges.current-head { --badge-color: #c5263b; }
-  .head-badges.current-head:has(.head-label[aria-pressed="true"]) { --badge-color: #e23e53; }
-  .head-badges:not(.current-head):has(.tree-head:last-child[aria-pressed="true"]) { --badge-color: #4a6c94; }
-  .head-badges::after { content: ''; position: absolute; left: 100%; top: 0; height: 100%; width: 10px;
-    background: var(--badge-color); clip-path: polygon(0 0, 100% 50%, 0 100%); }
-  .head-badges.merge-head { right: calc(11 * var(--unit) + 10px + max(4px, calc(5 * var(--unit)))); }
-  .head-badges.above { right: auto; left: -10px; top: auto;
-    bottom: max(18px, calc(17 * var(--unit))); transform: none; }
-  .head-badges.above .head-label { order: -1; border-radius: 3px; }
-  .head-badges.above::after { left: 10px; top: 100%; width: 14px; height: 8px; transform: translateX(-50%);
-    clip-path: polygon(0 0, 100% 0, 50% 100%); }
-  .tree-head { pointer-events: auto; min-height: 22px; max-width: 155px; padding: 3px 7px; gap: 5px;
-    color: #e0ecfa; background: #30465e; border-radius: 3px; font: 550 11px / 1.15 var(--mono); }
-  .tree-head:hover:not(:disabled) { background: #415e7e; }
-  .tree-head[aria-pressed="true"] { background: #4a6c94; color: #fff; }
-  .tree-head.head-label { color: #fff; background: var(--badge-color); }
-  .tree-head.head-label:hover:not(:disabled) { color: #fff; background: var(--badge-color); }
+  .remote-branch .branch-arrow { fill: currentColor; }
+  .dimmed-branch .branch-arrow { opacity: var(--dimmed-opacity); }
+  .branch-node.removing .branch-arrow { color: var(--deletion-color); }
+  .worktree-markers { --marker-space: calc(132 * var(--unit)); --marker-gap: calc(5 * var(--unit));
+    position: absolute; display: flex; align-items: center;
+    width: max-content; max-width: var(--marker-space); gap: var(--marker-gap);
+    top: calc(var(--marker-y) * var(--unit)); right: calc(10 * var(--unit)); transform: translateY(-50%); }
+  .worktree-markers.first-lane { --marker-space: calc(76 * var(--unit)); }
+  .worktree-marker { display: flex; align-items: center; min-width: 0; min-height: 0; padding: 0; gap: calc(4 * var(--unit));
+    max-width: calc((var(--marker-space) + var(--marker-gap)) / var(--marker-count) - var(--marker-gap));
+    color: #8fb7e1; background: transparent; font: 550 calc(11 * var(--unit)) / 1.15 var(--mono); }
+  .worktree-marker.current-worktree { color: #f55b6e; }
+  .worktree-marker::after { content: ''; flex: none; width: calc(8 * var(--unit)); height: calc(12 * var(--unit));
+    background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+  button.worktree-marker { pointer-events: auto; }
+  button.worktree-marker:hover:not(:disabled), button.worktree-marker:active:not(:disabled),
+  button.worktree-marker[aria-pressed="true"] { background: transparent; text-decoration: underline; }
   .node-label { display: flex; align-items: center; gap: calc(6 * var(--unit)); text-align: left; width: max-content;
     max-width: calc(203 * var(--unit)); font-size: calc(12 * var(--unit)); font-weight: 400; }
-  .incoming-right .node-label { transform: translateY(calc(-19 * var(--unit))); }
-  .remote-only .node-label { color: var(--track); }
-  .remote-only .node-label :global(.avatar) { filter: grayscale(1); }
+  .node-label > :global(svg) { flex: none; }
+  .node-label, .pr-mail, .node sup { transform: translateY(calc(var(--label-y) * var(--unit))); }
   .node:hover:not(:disabled) .node-label { color: #fff; text-decoration: underline; }
   .node.selected .node-label { color: var(--accent-hover); }
-  .node.selected .node-dot { border-color: #e2edff; }
+  .node.selected .node-dot { border-color: color-mix(in srgb, var(--track) 75%, white); }
   .node sup { padding: 1px 4px; white-space: nowrap; border-radius: 3px; background: #2b2f34;
     color: #e8e9ea; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
   .merge-picking .endpoint { opacity: 1; }
   .merge-picking .endpoint sup { background: #38321b; color: var(--color-change); }
-  .pr-badges { position: absolute; left: calc(13 * var(--unit)); top: calc(14 * var(--unit)); display: flex;
+  .pr-badges { position: absolute; left: calc(13 * var(--unit)); top: calc(var(--pr-badge-y) * var(--unit)); display: flex;
     gap: calc(5 * var(--unit)); width: max-content; max-width: calc(221 * var(--unit)); }
-  .pr-badge { position: relative; gap: calc(4 * var(--unit)); min-height: calc(18 * var(--unit));
+  .pr-badge { position: relative; gap: calc(4 * var(--unit)); min-height: calc(var(--pr-badge-height) * var(--unit));
     padding: 0 calc(3 * var(--unit)); border-radius: 2px; font: calc(10 * var(--unit)) var(--mono); }
   .node.target .node-label { color: #efdf9c; }
-  .node.target .node-dot { outline: 1px solid #605632; outline-offset: 3px; }
-  .node.target:is(:hover,.endpoint) .node-dot { outline-color: var(--color-change); }
-  .branch-node.selected .node-dot::before { background: #e2edff; }
+  .node.target .branch-arrow { color: #bdab69; }
+  .node.target:is(:hover,.endpoint) .branch-arrow { color: var(--color-change); }
 
   .overview .node-label, .overview .pr-badges { display: none; }
   .overview :is(.heads,.selected,.target,.removing,.worktree-node) .node-label { display: flex; }
   .overview .pr-badges:has(.pr-badge.active) { display: flex; }
-  .overview .node-dot { width: calc(19 * var(--unit)); height: calc(19 * var(--unit)); margin-left: calc(-2.5 * var(--unit)); }
+  .overview .node-dot:not(.branch-arrow) { width: calc(19 * var(--unit)); height: calc(19 * var(--unit)); margin-left: calc(-2.5 * var(--unit)); }
   .deletion-edges, .node.removing .node-dot { animation: deletion-pulse 1.1s ease-in-out infinite; }
   .node.removing .node-label { color: var(--deletion-color); }
-  .node.removing .node-dot {
+  .node.removing .node-dot:not(.branch-arrow) {
     border-color: var(--deletion-color); outline: 1px solid var(--deletion-color); outline-offset: 2px;
   }
-  .branch-node.removing .node-dot::before { background: var(--deletion-color); }
   @keyframes deletion-pulse { 50% { opacity: .22; } }
   @media (prefers-reduced-motion: reduce) {
     .deletion-edges, .node.removing .node-dot { animation: none; }

@@ -57,6 +57,18 @@ pub struct Worktree {
     pub prunable: bool,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeChanges {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub count: usize,
+    pub conflicts: usize,
+    pub merging: bool,
+    pub merge_heads: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
     pub root: String,

@@ -112,6 +112,7 @@ async fn open_worktree(
     state: State<'_, AppState>,
     path: PathBuf,
     new_window: bool,
+    show_changes: bool,
 ) -> Result<bool> {
     let current = state.require(window.label())?;
     let common = current.common.clone();
@@ -128,7 +129,11 @@ async fn open_worktree(
     } else {
         WindowTarget::Replace(window.label().into())
     };
+    let root = target.root.clone();
     let label = show_repository(window.app_handle(), target, destination).await?;
+    if show_changes && label != window.label() {
+        let _ = window.app_handle().emit_to(&label, "show-worktree-changes", root);
+    }
     Ok(label == window.label())
 }
 
@@ -150,6 +155,19 @@ async fn history(
 ) -> Result<HistoryPage> {
     let OpenWorktree { repo, shared } = state.require_worktree(window.label())?;
     worker(move || shared.history(&repo, tip, offset, search)).await
+}
+
+#[tauri::command]
+async fn other_worktree_changes(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    root: PathBuf,
+) -> Result<Vec<WorktreeChanges>> {
+    let repo = state.require(window.label())?;
+    if repo.root != root {
+        return Ok(Vec::new());
+    }
+    worker(move || repo.other_worktree_changes()).await
 }
 
 #[tauri::command]
@@ -592,6 +610,7 @@ fn main() {
             snapshot,
             history,
             graph_topology,
+            other_worktree_changes,
             graph_labels,
             branch_deletion_preview,
             history_search::open_history_search,

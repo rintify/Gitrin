@@ -1761,6 +1761,7 @@ fn worktrees_can_reuse_a_local_branch_or_start_from_a_selected_ref() {
     git.write(&["update-ref", remote, &base]).unwrap();
     git.write(&["config", "branch.autoSetupMerge", "false"]).unwrap();
 
+    let original = f.repo.snapshot().unwrap();
     for (branch, source) in [
         ("available", None),
         ("from-occupied", Some("refs/heads/in-use")),
@@ -1776,6 +1777,9 @@ fn worktrees_can_reuse_a_local_branch_or_start_from_a_selected_ref() {
         }).unwrap();
         assert_eq!(result.worktree.as_deref(), path.to_str());
         let tree = Repository::open(&path).unwrap();
+        let snapshot = tree.snapshot().unwrap();
+        assert_ne!(snapshot.root, original.root);
+        assert_eq!(snapshot.repository, original.repository);
         let reference = format!("refs/heads/{branch}");
         assert_eq!(tree.branch().as_deref(), Some(reference.as_str()));
         assert_eq!(tree.head().as_deref(), Some(base.as_str()));

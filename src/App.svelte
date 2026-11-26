@@ -42,7 +42,6 @@
   let page = $state<Page>('Changes')
   let shownPage = $state<Page>('Changes')
   const loadedPages = new Set<Page>(['Changes'])
-  let resetWorkspace = false
   let historySearch = $state.raw<Search>({ kind: 'text', query: '' })
   let searchRequested = false
   let searchTask = Promise.resolve()
@@ -195,10 +194,7 @@
       void jobs().then(result => { if (!destroyed && version === aiVersion) aiJobs = result }).catch(() => {})
     }
     subscribe('ai-changed', updateAiJobs, updateAiJobs)
-    subscribe('repo-opened', () => {
-      resetWorkspace = true
-      void refresh()
-    })
+    subscribe('repo-opened', () => { void refresh() })
     subscribe<string>('app-menu', item => {
       switch (item) {
         case 'edit-copy': {
@@ -320,30 +316,33 @@
         await changesPanel?.animateCommittedFiles(next)
       }
       if (token === request) {
-        const opened = next && next.root !== snapshot?.root
-        if (opened || resetWorkspace) {
-          resetWorkspace = false
+        const opened = next && (next.root !== snapshot?.root || next.repository !== snapshot?.repository)
+        const switchedWorktree = !!(opened && snapshot && snapshot.repository === next.repository)
+        if (opened) {
           guidance = null
           branchCommitResult = null
-          historySearch = { kind: 'text', query: '' }
           draft = { title: '', body: '' }
           commitDialog.set(null)
           remote = ''
           publishOpen = false
           locate = null
-          if (opened) {
-            unpushedCount = 0
-            otherUnpushedCount = 0
+          unpushedCount = 0
+          otherUnpushedCount = 0
+          if (!switchedWorktree) {
+            historySearch = { kind: 'text', query: '' }
             loadedPages.clear()
             loadedPages.add('Changes')
+            selectPage('Changes')
           }
-          selectPage('Changes')
         }
         if (!pushForPull(next)) interruptedPush = null
         snapshot = next
         recent = paths
         revision++
-        if (opened && next.changes.some(file => file.conflict)) showChanges(true)
+        if (opened && next.changes.some(file => file.conflict)) {
+          if (!switchedWorktree) showChanges(true)
+          else if (page === 'Changes') conflictRequest++
+        }
         if (next && !ready) {
           ready = true
           await tick()
@@ -733,9 +732,13 @@
   {/if}
   <main aria-busy={page !== shownPage || initial}>
     {#if snapshot}
-      {#key snapshot.root}
+      {#key snapshot.repository}
       <div class="workspace-view" transition:fadeView|global>
-      <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}><Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} /></div>
+      <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}>
+        {#key snapshot.root}
+          <Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} />
+        {/key}
+      </div>
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
         {#key JSON.stringify([historySearch.kind, historySearch.query])}

@@ -38,6 +38,7 @@ export interface Worktree {
 export interface DefaultBranchTips { local: string | null; remote: string | null }
 export interface Snapshot {
   root: string
+  repository: string
   branch: string | null
   head: string | null
   changes: Change[]

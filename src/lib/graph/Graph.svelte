@@ -59,6 +59,7 @@
   let layoutReady = $state(false)
   let empty = $state(false)
   let loading = $state(false)
+  let switchingWorktree = $state(false)
   let labels = $state.raw(new Map<string, GraphLabel | null>())
   let loadingLabels = $state(false)
   let locating = $state(false)
@@ -71,7 +72,8 @@
   const choice = $derived(selection?.kind === 'nodes' ? selection.nodes : [])
   const selectedWorktree = $derived(selection?.kind === 'worktree' ? selection.path : null)
   const pullPanel = $derived(selection?.kind === 'pull' ? selection.target : null)
-  const contextMenu = createContextMenu<Selection>()
+  type MenuTarget = Selection | Extract<GraphTarget, { kind: 'worktree' }>
+  const contextMenu = createContextMenu<MenuTarget>()
   const menu = $derived(contextMenu.current)
   let deletion = $state.raw<{ id: number; branch: Branch; plan?: BranchDeletionPreview; ready?: boolean } | null>(null)
   let deletionCancel = $state<HTMLButtonElement>()
@@ -93,6 +95,7 @@
   let arrived = $state.raw<Seek>()
   let handled = 0
   let fingerprint = ''
+  let graphRoot = ''
   let measured = false
   const overview = $derived(camera.scale < .52)
   const conflicts = $derived(snapshot.changes.filter(file => file.conflict).length)
@@ -123,10 +126,10 @@
   const candidates = $derived(mergeSource ? snapshot.branches.filter(branch => canMergeInto(branch)) : [])
   const selectedBranch = $derived(!comparison && single?.kind === 'branch' ? branches.get(single.reference) : undefined)
   const [sendRef, receiveRef] = crossfade({ duration: () => reducedMotion() ? 0 : 280 })
-  let shownRefs = $state.raw<Pick<Snapshot, 'head' | 'branches'>>({ head: null, branches: [] })
+  let shownBranches = $state.raw<Branch[]>([])
   const tips = $derived.by(() => {
     const grouped = new Map<string, Branch[]>()
-    for (const branch of shownRefs.branches) {
+    for (const branch of shownBranches) {
       const leaves = grouped.get(branch.oid) ?? []
       leaves.push(branch)
       grouped.set(branch.oid, leaves)
@@ -206,7 +209,7 @@
   })
 
   $effect(() => {
-    const context = JSON.stringify([snapshot.root, snapshot.remotes, communication])
+    const context = JSON.stringify([snapshot.repository, snapshot.remotes, communication])
     if (context !== pullContext) {
       pullContext = context
       pulls.clear(snapshot.root)
@@ -257,9 +260,8 @@
     const updated = JSON.stringify([current.root, current.head, current.defaultBranchTips,
       current.branches.map(branch => [branch.reference, branch.oid]), current.mergeHeads, extraHeads, showWorktree])
     if (updated !== fingerprint) {
-      const initial = !fingerprint
       fingerprint = updated
-      untrack(() => reset(current, initial, showWorktree, extraHeads))
+      untrack(() => reset(current, showWorktree, extraHeads))
     }
   })
   $effect(() => {
@@ -322,15 +324,15 @@
     frame = graph
   }
 
-  function applyGraph(view: GraphView, layout: boolean) {
+  function applyGraph(view: GraphView, layout: boolean, animate = true) {
     graph = view
     if (!layout) {
       frame = transition?.(view, progress) ?? view
       return
     }
-    shownRefs = { head: snapshot.head, branches: snapshot.branches }
+    shownBranches = snapshot.branches
     cancelAnimationFrame(animationFrame)
-    transition = hasLayout && visible && !reducedMotion() ? graphTransition(frame, view) : undefined
+    transition = animate && hasLayout && visible && !reducedMotion() ? graphTransition(frame, view) : undefined
     hasLayout = true
     if (!transition) {
       frame = view
@@ -348,8 +350,18 @@
     advance(start)
   }
 
-  function reset(current: Snapshot, initial: boolean, showWorktree: boolean, extraHeads: string[]) {
+  function reset(current: Snapshot, showWorktree: boolean, extraHeads: string[]) {
+    const switchedWorktree = !!graphRoot && graphRoot !== current.root
+    graphRoot = current.root
+    switchingWorktree = switchedWorktree
     closeDeletion()
+    if (switchedWorktree) {
+      cancelSeek()
+      cancelAnimationFrame(cameraFrame)
+      finishTransition()
+      contextMenu.close()
+      worktreeSource = null
+    }
     if (pendingSeek) {
       cancelAnimationFrame(cameraFrame)
       arrived = undefined
@@ -362,10 +374,10 @@
     loadingLabels = false
     operation = null
     if (selection?.kind === 'nodes') {
-      setNodes(choice.filter(node => node.kind === 'commit' || branches.has(node.reference)))
-      if (!choice.length) inspector = false
+      const remaining = choice.filter(node => node.kind === 'commit' || branches.has(node.reference))
+      if (remaining.length !== choice.length) setNodes(remaining)
+      if (!remaining.length) inspector = false
     }
-    if (initial) camera = initialCamera
     let layoutView = 0
     const instance = new GraphWorker()
     worker = instance
@@ -395,7 +407,7 @@
         appliedView = data.id
         empty = false
         loading = false
-        applyGraph(data.view, layoutView !== 0)
+        applyGraph(data.view, layoutView !== 0, !switchedWorktree)
         layoutView = 0
         if (!data.view.nodes.length || data.view.nodes.some(node => node.oid === null ? !current.head : node.githubOnly || labels.has(node.oid))) markReady()
       } else if (data.kind === 'deletion') {
@@ -631,15 +643,17 @@
   }
   function selectionIndex(selection: Selection) { return choice.findIndex(item => same(item, selection)) }
 
-  function clickNode(event: MouseEvent, selection: Selection) {
+  function clickNode(event: MouseEvent, selection: MenuTarget) {
     cancelSeek()
     const multiple = event.metaKey || event.ctrlKey || event.shiftKey
     const remoteDetail = selection.kind === 'commit' && pullPanel && 'oid' in pullPanel
       && pullPanel.details && pullPanel.oid === selection.oid
-    const selected = inspector && !pullPanel && selectionIndex(selection) !== -1
+    const selected = inspector && !pullPanel && (selection.kind === 'worktree'
+      ? selectedWorktree === selection.path : selectionIndex(selection) !== -1)
     if (!multiple && !operation && !deletion && (selected || remoteDetail || menu?.anchor === event.currentTarget)) {
       contextMenu.toggle(event, selection, { atPointer: false })
-    } else void choose(selection, multiple)
+    } else if (selection.kind === 'worktree') selectWorktree(selection.path, true)
+    else choose(selection, multiple)
   }
 
   function canMergeInto(branch: Branch) {
@@ -796,7 +810,15 @@
     moveCamera(target, 360)
   }
 
-  function menuItems(selection: Selection): MenuItem[] {
+  function menuItems(selection: MenuTarget): MenuItem[] {
+    if (selection.kind === 'worktree') {
+      const { path } = selection
+      return [{
+        label: 'ワークツリーに移動', icon: 'move', tone: 'change',
+        disabled: busy || path === snapshot.root || !worktreesByPath.has(path),
+        action: () => openWorktree(path, false),
+      }]
+    }
     const details: MenuItem = { label: '詳細を表示', icon: selection.kind === 'branch' ? 'branch' : 'commit', action: () => choose(selection) }
     const external: MenuItem = { label: 'GitHub で開く', icon: 'external', action: () => api.external('commit', selectionOid(selection) ?? undefined).catch(report) }
     if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) return [details, external]
@@ -829,10 +851,10 @@
     return items
   }
 
-  function showMenu(event: MouseEvent, selection: Selection) {
+  function showMenu(event: MouseEvent, selection: MenuTarget) {
     if (!operation && !deletion) contextMenu.open(event, selection, Boolean(event.clientX || event.clientY))
   }
-  function keyboardMenu(event: KeyboardEvent, selection: Selection) {
+  function keyboardMenu(event: KeyboardEvent, selection: MenuTarget) {
     if (!operation && !deletion && isContextMenuKey(event)) contextMenu.open(event, selection)
   }
 
@@ -1008,7 +1030,7 @@
             </button>
           {:else}
             {@const selection = { kind: 'commit' as const, oid: commit.oid }}
-            {@const isHead = commit.oid === shownRefs.head}
+            {@const isHead = commit.oid === snapshot.head}
             {@const trees = worktreesAt.get(commit.oid) ?? []}
             {@const selected = selectionIndex(selection) !== -1 || anchorKey === 'commit:' + selection.oid}
             {@const role = roleLabel(selection)}
@@ -1054,7 +1076,10 @@
                     <button class="tree-head" class:head-label={current} data-anchor={worktreeAnchor(tree)} data-graph-control
                       in:receiveRef|global={{ key: 'worktree:' + tree.path }} out:sendRef|global={{ key: 'worktree:' + tree.path }}
                       aria-label={(current ? 'HEAD · ' : 'ワークツリー · ') + tree.path} title={tree.path} aria-pressed={selectedWorktree === tree.path}
-                      disabled={!!operation || !!deletion} onclick={() => { cancelSeek(); selectWorktree(tree.path, true) }}>
+                      aria-haspopup="menu" disabled={!!operation || !!deletion}
+                      onclick={event => clickNode(event, { kind: 'worktree', path: tree.path })}
+                      oncontextmenu={event => showMenu(event, { kind: 'worktree', path: tree.path })}
+                      onkeydown={event => keyboardMenu(event, { kind: 'worktree', path: tree.path })}>
                       {#if current}
                         <strong>HEAD</strong>
                       {:else}
@@ -1113,7 +1138,7 @@
     <div class="graph-empty empty" transition:fadeView><Icon name="graph" size={30} /><h2>コミットがありません</h2></div>
   {/if}
   </div>
-  <LoadingSpinner pending={loading && !locating} label="グラフを読み込み中" />
+  <LoadingSpinner pending={loading && !locating && !switchingWorktree} label="グラフを読み込み中" />
 
   <div class="graph-bottom" bind:this={bottomControls}>
     {#if visible && !deletion && !operation}
@@ -1213,7 +1238,7 @@
     </div>
   {/if}
   {#if menu}
-    {#key menu}<MenuPanel items={menuItems(menu.item)} title={api.selectionLabel(menu.item)} point={menu.point} anchor={menu.anchor} close={contextMenu.close} />{/key}
+    {#key menu}<MenuPanel items={menuItems(menu.item)} title={menu.item.kind === 'worktree' ? api.basename(menu.item.path) : api.selectionLabel(menu.item)} point={menu.point} anchor={menu.anchor} close={contextMenu.close} />{/key}
   {/if}
 </div>
 

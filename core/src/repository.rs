@@ -243,6 +243,7 @@ impl Repository {
         let merge_heads = self.merge_heads(operation);
         Ok(Snapshot {
             root: pathname(&self.root)?.into(),
+            repository: pathname(&self.common)?.into(),
             branch: self.branch(),
             head,
             changes,

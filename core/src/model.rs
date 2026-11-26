@@ -60,6 +60,7 @@ pub struct Worktree {
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
     pub root: String,
+    pub repository: String,
     pub branch: Option<String>,
     pub head: Option<String>,
     pub changes: Vec<FileChange>,

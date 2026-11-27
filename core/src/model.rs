@@ -45,6 +45,8 @@ pub struct DefaultBranchTips {
     pub remote: Option<String>,
     #[serde(rename = "localReference")]
     pub local_reference: String,
+    #[serde(rename = "remoteReference")]
+    pub remote_reference: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

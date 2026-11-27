@@ -367,9 +367,13 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   }
   const localDefault = defaultBranchTips?.local == null ? undefined : byOid.get(defaultBranchTips.local)
   const remoteDefault = defaultBranchTips?.remote == null ? undefined : byOid.get(defaultBranchTips.remote)
-  let defaultIndex = remoteDefault ?? localDefault
-  if (localDefault !== undefined && remoteDefault !== undefined) {
-    // Keep both default tips on the left when the local branch extends the remote's first-parent chain.
+  const remoteReference = defaultBranchTips?.remoteReference
+  const remoteNode = remoteReference && remoteDefault !== undefined
+    ? byOid.get(branchNodeKey(remoteReference)) : undefined
+  // Seed the first track with the named remote ref, including its arrow and first-parent history.
+  let defaultIndex = remoteNode ?? remoteDefault ?? localDefault
+  if (remoteNode === undefined && localDefault !== undefined && remoteDefault !== undefined) {
+    // Without ref nodes, both default commits can share the left track if the local default is ahead.
     for (let index = localDefault; index !== -1 && index <= remoteDefault; index = parents[index][0] ?? -1) {
       if (index !== remoteDefault) continue
       defaultIndex = localDefault

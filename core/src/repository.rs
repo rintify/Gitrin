@@ -109,11 +109,15 @@ impl Repository {
     }
 
     fn default_branch_tips(&self, refs: &BranchRefs, remotes: &[String]) -> Option<DefaultBranchTips> {
-        let tip = |reference: &str| {
-            refs.branches
-                .iter()
-                .find(|branch| branch.reference == reference)
-                .map(|branch| branch.oid.clone())
+        let branch = |reference: &str| refs.branches.iter().find(|branch| branch.reference == reference);
+        let tips = |name: &str, remote: Option<&Branch>| {
+            let local_reference = format!("refs/heads/{name}");
+            DefaultBranchTips {
+                local: branch(&local_reference).map(|local| local.oid.clone()),
+                remote: remote.map(|remote| remote.oid.clone()),
+                local_reference,
+                remote_reference: remote.map(|remote| remote.reference.clone()),
+            }
         };
         let remote_prefixes: Vec<_> = remotes
             .iter()
@@ -128,27 +132,29 @@ impl Repository {
             let Some(name) = reference.strip_prefix(prefix) else {
                 continue;
             };
-            let local_reference = format!("refs/heads/{name}");
-            let local = tip(&local_reference);
-            let remote = tip(reference);
-            if local.is_some() || remote.is_some() {
-                return Some(DefaultBranchTips { local, remote, local_reference });
+            if let Some(remote) = branch(reference) {
+                return Some(tips(name, Some(remote)));
             }
         }
 
         if refs.branches.is_empty() {
             return None;
         }
-        // Local repositories have no ref for their default branch.
+        // Without a remote HEAD, try the conventional names on the remotes before using a local tip.
         let configured = self.git.text(&["config", "--get", "init.defaultBranch"]).ok();
-        for name in configured.as_deref().into_iter().chain(["main", "master"]) {
-            let local_reference = format!("refs/heads/{name}");
-            let local = tip(&local_reference);
-            let remote = remote_prefixes
+        let names = configured.as_deref().into_iter().chain(["main", "master"]);
+        for name in names.clone() {
+            if let Some(remote) = remote_prefixes
                 .iter()
-                .find_map(|prefix| tip(&format!("{prefix}{name}")));
-            if local.is_some() || remote.is_some() {
-                return Some(DefaultBranchTips { local, remote, local_reference });
+                .find_map(|prefix| branch(&format!("{prefix}{name}")))
+            {
+                return Some(tips(name, Some(remote)));
+            }
+        }
+        for name in names {
+            let candidate = tips(name, None);
+            if candidate.local.is_some() {
+                return Some(candidate);
             }
         }
         if let [branch] = refs.branches.as_slice() {
@@ -157,6 +163,7 @@ impl Repository {
                     local: Some(branch.oid.clone()),
                     remote: None,
                     local_reference: branch.reference.clone(),
+                    remote_reference: None,
                 });
             }
         }

@@ -333,6 +333,7 @@ fn graph_uses_the_cloned_remote_default_even_when_master_and_a_checkout_exist() 
     assert_ne!(snapshot.head.as_deref(), Some(default.as_str()));
     let tips = snapshot.default_branch_tips.unwrap();
     assert_eq!(tips.local_reference, "refs/heads/release/stable");
+    assert_eq!(tips.remote_reference.as_deref(), Some("refs/remotes/origin/release/stable"));
     assert_eq!(tips.local.as_deref(), Some(default.as_str()));
     assert_eq!(tips.remote.as_deref(), Some(default.as_str()));
     assert!(snapshot.branches.iter().all(|branch| branch.name != "origin/HEAD"));
@@ -341,6 +342,7 @@ fn graph_uses_the_cloned_remote_default_even_when_master_and_a_checkout_exist() 
     repo.git.write(&["remote", "rename", "origin", "canonical"]).unwrap();
     let tips = repo.snapshot().unwrap().default_branch_tips.unwrap();
     assert_eq!(tips.local_reference, "refs/heads/release/stable");
+    assert_eq!(tips.remote_reference.as_deref(), Some("refs/remotes/canonical/release/stable"));
     assert_eq!(tips.local, None);
     assert_eq!(tips.remote.as_deref(), Some(default.as_str()));
 }
@@ -363,6 +365,21 @@ fn graph_uses_the_configured_local_default_or_the_main_convention() {
     let tips = f.repo.snapshot().unwrap().default_branch_tips.unwrap();
     assert_eq!(tips.local.as_deref(), Some(main.as_str()));
     assert_eq!(tips.remote, None);
+}
+
+#[test]
+fn graph_prefers_a_remote_tracking_default_when_remote_head_is_missing() {
+    let f = Fixture::new();
+    f.file("file.txt", "one\n");
+    let main = f.commit("first");
+    f.repo.git.write(&["config", "init.defaultBranch", "main"]).unwrap();
+    f.repo.git.write(&["remote", "add", "origin", "."]).unwrap();
+    f.repo.git.write(&["update-ref", "refs/remotes/origin/master", &main]).unwrap();
+
+    let tips = f.repo.snapshot().unwrap().default_branch_tips.unwrap();
+    assert_eq!(tips.remote_reference.as_deref(), Some("refs/remotes/origin/master"));
+    assert_eq!(tips.remote.as_deref(), Some(main.as_str()));
+    assert_eq!(tips.local, None);
 }
 
 #[test]

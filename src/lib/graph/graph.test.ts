@@ -477,6 +477,28 @@ test('the remote default stays on the left when the local default diverges', () 
   assert.ok(graph.locate('local')!.x > graphOrigin.x)
 })
 
+test('the remote default arrow stays on the left when other refs share its tip or local work advances', () => {
+  const remote = branch('canonical/release/stable', 'published', true)
+  const alias = branch('archive/release/stable', 'published', true)
+  const initial = parseTopology('published root\nroot\n')
+  const ahead = [commit('local', 'published'), ...initial]
+  for (const [head, rows] of [['published', initial], ['local', ahead]] as const) {
+    const local = branch('release/stable', head)
+    const tips = { local: head, remote: remote.oid, localReference: local.reference, remoteReference: remote.reference }
+    const graph = layoutWorkspaceGraph(rows, [remote.oid], tips, [changesAt(head, [], local.reference)],
+      [alias, local, remote])
+    for (const key of [branchNodeKey(remote.reference), remote.oid, 'root']) {
+      assert.equal(graph.locate(key)?.x, graphOrigin.x)
+    }
+    for (const key of [branchNodeKey(alias.reference), branchNodeKey(local.reference), changesNodeKey('/repo')]) {
+      assert.ok(graph.locate(key)!.x > graphOrigin.x)
+    }
+    const remoteNode = graph.locate(branchNodeKey(remote.reference))!
+    assert.ok(graph.view(all).strokes.some(stroke => !stroke.dashed && stroke.x1 === remoteNode.x
+      && stroke.x2 === remoteNode.x && stroke.y1 === remoteNode.y && stroke.y2 === graph.locate('root')!.y))
+  }
+})
+
 test('diff line selection uses original indexes and preserves old/new line numbers', () => {
   const rows = parseDiff('--- a/file\n+++ b/file\n@@ -3 +3,2 @@\n-old\n+new\n+extra\n')
   assert.deepEqual(rows.slice(3).map(row => [row.index, row.old, row.next]), [[3, 3, null], [4, null, 3], [5, null, 4]])

@@ -44,7 +44,12 @@ export interface WorktreeChanges {
   merging: boolean
   mergeHeads: string[]
 }
-export interface DefaultBranchTips { local: string | null; remote: string | null; localReference?: string }
+export interface DefaultBranchTips {
+  local: string | null
+  remote: string | null
+  localReference?: string
+  remoteReference?: string | null
+}
 export interface Snapshot {
   root: string
   repository: string

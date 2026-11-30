@@ -20,6 +20,7 @@
     left: 'm15 6-6 6 6 6', up: 'm6 15 6-6 6 6',
     plus: 'M12 5v14M5 12h14', minus: 'M5 12h14',
     expand: 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5',
+    wrapText: 'M3 5h18M3 11h14a4 4 0 0 1 0 8h-4m3-3-3 3 3 3M3 19h6',
     collapse: 'M3 8h5V3m13 5h-5V3M8 21v-5H3m13 5v-5h5',
     close: 'm6 6 12 12M6 18 18 6',
     undo: 'M9 4 4 9l5 5M4 9h10a6 6 0 0 1 0 12h-2',

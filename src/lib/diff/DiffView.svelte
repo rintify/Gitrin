@@ -1,9 +1,29 @@
+<script module lang="ts">
+  import { get, writable } from 'svelte/store'
+
+  const wrapPreferenceKey = 'gitrin.diff.wrap'
+  const wrapPreference = writable(true, set => {
+    try {
+      set(localStorage.getItem(wrapPreferenceKey) !== 'off')
+    } catch (error) {
+      console.warn('差分の折り返し設定を読み込めませんでした', error)
+    }
+
+    function sync(event: StorageEvent) {
+      if (event.key === wrapPreferenceKey || event.key === null) set(event.newValue !== 'off')
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  })
+</script>
+
 <script lang="ts">
   import { onMount, tick, untrack, type Snippet } from 'svelte'
   import DiffWorker from './diff.worker?worker'
   import type { ConflictControl, ConflictInput, DiffInput, DiffRequest, DiffResponse, DiffRow, DiffSection, DiffSlice, DiffSummary } from './diffModel'
   import type { DiffLine } from './diff'
   import { fileStatus, hunkHeading, submoduleReference } from './diffDisplay'
+  import { diffRowLayout } from './diffRowLayout'
   import type { LineSelection, StageState } from '../changes/linePlan'
   import Icon from '../ui/Icon.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
@@ -23,7 +43,9 @@
   let viewport = $state<HTMLDivElement>()
   let content = $state<HTMLDivElement>()
   let scroller = $state<HTMLDivElement>()
+  let lines = $state<HTMLDivElement>()
   let scroll = $state(0)
+  let atEnd = false
   let height = $state(0)
   let width = $state(0)
   let readyId = $state(0)
@@ -35,7 +57,10 @@
   let unavailable = $state(false)
   let summary = $state.raw<DiffSummary>({ total: 0, selectable: false, expandable: false, counts: { add: 0, remove: 0 } })
   let slice = $state.raw<DiffSlice>({ first: 0, rows: [] })
-  const top = $derived(Math.floor(scroll / rowHeight))
+  let wrapped = $state(get(wrapPreference))
+  let layout = $state.raw<ReturnType<typeof diffRowLayout>>()
+  let measuredWidth = 0
+  const top = $derived(layout?.rowAt(scroll) ?? Math.floor(scroll / rowHeight))
   const visible = $derived(Math.ceil(height / rowHeight))
   const pending = $derived(busy || rendering)
   const hasCounts = $derived(!conflict && !!sections && (summary.counts.add > 0 || summary.counts.remove > 0))
@@ -46,6 +71,24 @@
   const crossfade = createViewCrossfade()
 
   function send(request: DiffRequest) { worker?.postMessage(request) }
+  function offsetAt(index: number) { return layout?.offsetAt(index) ?? index * rowHeight }
+  function offsetInRow(index: number) { return scroll - offsetAt(index) }
+
+  function readScroll(element: HTMLDivElement) {
+    scroll = element.scrollTop
+    atEnd = scroll > 0 && element.scrollHeight - element.clientHeight - scroll <= 1
+  }
+
+  function restoreScroll(target: number, left?: number) {
+    const element = scroller
+    scroll = target
+    void tick().then(() => {
+      if (!element || scroller !== element || scroll !== target) return
+      element.scrollTop = target
+      if (left !== undefined) element.scrollLeft = left
+      readScroll(element)
+    })
+  }
 
   function sameRow(a: DiffRow, b: DiffRow) {
     if (a.key !== b.key) return false
@@ -67,25 +110,26 @@
       if (data.kind === 'ready') {
         if (data.id !== generation) return
         const changedFile = readyKey !== requestedKey
-        const followAnchor = changedFile || Math.floor(scroll / rowHeight) === data.previousTop
-        const offset = scroll % rowHeight
+        const followAnchor = changedFile || top === data.previousTop
+        const anchor = followAnchor ? data.top : Math.min(top, Math.max(0, data.summary.total - 1))
+        const offset = changedFile ? 0 : offsetInRow(top)
         const oldLeft = scroller?.scrollLeft ?? 0
         const changed = changedFile || slice.first !== data.slice.first || slice.rows.length !== data.slice.rows.length ||
           slice.rows.some((row, index) => !sameRow(row, data.slice.rows[index]))
-        const target = changedFile ? 0 : data.top * rowHeight + offset
         const present = () => {
           readyKey = requestedKey
           readyId = data.id
           summary = data.summary
           slice = data.slice
           rendering = false
-          if (followAnchor) scroll = target
-          void tick().then(() => {
-            if (readyId !== data.id || !scroller) return
-            if (followAnchor) scroller.scrollTop = target
-            scroller.scrollLeft = changedFile ? 0 : oldLeft
-            scroll = scroller.scrollTop
-          })
+          if (wrapped) {
+            layout = diffRowLayout(data.summary.total, rowHeight)
+            measuredWidth = 0
+          }
+          if (changedFile || followAnchor || wrapped) {
+            const target = changedFile ? 0 : offsetAt(anchor) + Math.min(offset, rowHeight - 1)
+            restoreScroll(target, changedFile || wrapped ? 0 : oldLeft)
+          }
         }
         if (changed && followAnchor) crossfade(viewport, content, present, changedFile)
         else present()
@@ -155,8 +199,67 @@
     send({ kind: 'view', id, top: start, visible })
   })
 
+  $effect(() => {
+    const element = lines
+    const { first } = slice
+    const availableWidth = width
+    if (!wrapped || !element || !availableWidth) return
+    const frame = requestAnimationFrame(() => {
+      if (!layout) return
+      const anchor = top
+      const offset = offsetInRow(anchor)
+      const resized = availableWidth !== measuredWidth
+      const next = resized ? diffRowLayout(summary.total, rowHeight) : layout
+      measuredWidth = availableWidth
+      let changed = resized
+      for (const [index, row] of Array.from(element.children).entries()) {
+        if (row instanceof HTMLElement && row.offsetHeight) {
+          if (next.measure(first + index, row.offsetHeight)) changed = true
+        }
+      }
+      if (changed) {
+        layout = { ...next }
+        const target = atEnd ? Math.max(0, next.offsetAt(summary.total) - height)
+          : next.offsetAt(anchor) + Math.min(offset, next.heightAt(anchor) - 1)
+        restoreScroll(target)
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  })
+
   export function expansion() {
     return canExpand ? { expanded, rendering, toggle } : undefined
+  }
+
+  export function wrapping() {
+    return summary.total ? { wrapped, toggle: toggleWrap } : undefined
+  }
+
+  $effect.pre(() => {
+    const next = $wrapPreference
+    untrack(() => applyWrap(next))
+  })
+
+  function toggleWrap() {
+    const next = !$wrapPreference
+    wrapPreference.set(next)
+    try {
+      localStorage.setItem(wrapPreferenceKey, next ? 'on' : 'off')
+    } catch (error) {
+      console.warn('差分の折り返し設定を保存できませんでした', error)
+    }
+  }
+
+  function applyWrap(next: boolean) {
+    if (wrapped === next) return
+    const anchor = top
+    const offset = offsetInRow(anchor)
+    crossfade(viewport, content, () => {
+      wrapped = next
+      layout = wrapped ? diffRowLayout(summary.total, rowHeight) : undefined
+      measuredWidth = 0
+      restoreScroll(offsetAt(anchor) + Math.min(offset, rowHeight - 1), wrapped ? 0 : undefined)
+    })
   }
 
   function toggle() {
@@ -186,10 +289,10 @@
 <LoadingSpinner pending={rendering} label="差分を表示中" />
 <div class="diff-content" bind:this={content}>
 {#if summary.total}
-  <div class="patch-scroll" bind:this={scroller} bind:clientHeight={height} bind:clientWidth={width}
-    onscroll={event => scroll = event.currentTarget.scrollTop}>
-    <div class="patch-lines" class:selectable={summary.selectable} style:padding-top={slice.first * rowHeight + 'px'}
-      style:padding-bottom={Math.max(0, summary.total - slice.first - slice.rows.length) * rowHeight + 'px'}>
+  <div class="patch-scroll" class:wrapped bind:this={scroller} bind:clientHeight={height} bind:clientWidth={width}
+    onscroll={event => readScroll(event.currentTarget)}>
+    <div class="patch-lines" bind:this={lines} class:selectable={summary.selectable} style:padding-top={offsetAt(slice.first) + 'px'}
+      style:padding-bottom={offsetAt(summary.total) - offsetAt(slice.first + slice.rows.length) + 'px'}>
       {#each slice.rows as row (row.key)}
         {#if 'control' in row}
           <div class="patch-line hunk diff-control" style:max-width={width ? width + 'px' : undefined}>
@@ -271,6 +374,18 @@
   .patch-lines { --number-width: 39px; --pick-width: 25px; min-width: 100%; width: max-content; }
   .patch-line { display: flex; align-items: center; height: 26px; white-space: pre; font: 12px var(--mono); color: var(--text); }
   .patch-line code { padding: 0 16px 0 3px; }
+  .wrapped { scrollbar-gutter: stable; }
+  .wrapped .patch-lines { width: 100%; }
+  .wrapped .patch-line:has(> .line-sign) { height: auto; min-height: 26px; align-items: stretch; }
+  .wrapped .patch-line:has(> .line-sign) > code, .wrapped .diff-message {
+    min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 18px; padding-block: 4px;
+  }
+  .wrapped .diff-message { height: auto; min-height: 26px; }
+  .wrapped .line-gutter, .wrapped .hunk-gutter { height: auto; align-items: start; }
+  .wrapped .line-gutter > span, .wrapped .hunk-gutter > span { display: grid; align-items: center; height: 26px; }
+  .wrapped .line-gutter > .number { display: flex; }
+  .wrapped .line-sign { line-height: 26px; }
+  .wrapped .hunk > code { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .context { color: #bdbdbd; }
   .adopted { background: var(--diff-add-selected); color: var(--text); }
   .adopted .line-sign { box-shadow: inset 2px 0 var(--color-add); }

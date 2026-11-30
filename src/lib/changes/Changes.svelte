@@ -13,7 +13,7 @@
   import { changeInDirectory } from './changeScope'
   import CheckButton from '../ui/CheckButton.svelte'
   import DiffView from '../diff/DiffView.svelte'
-  import DiffExpandButton from '../diff/DiffExpandButton.svelte'
+  import DiffViewButtons from '../diff/DiffViewButtons.svelte'
   import { withoutLines, transferPlan, refreshLinePlan, type LineSelection, type LinePlan, type StageState } from './linePlan'
   import type { ConflictControl, DiffSection } from '../diff/diffModel'
   import FileStatus from '../files/FileStatus.svelte'
@@ -592,7 +592,7 @@
         <h2 class="copyable" title={file.path}>{file.path}</h2>
         <Dropdown compact icon="more" label="ファイル操作" title="ファイル操作" items={fileActions(file)} disabled={loading} />
         {#if !detail}
-          <DiffExpandButton view={diffView} />
+          <DiffViewButtons view={diffView} />
         {/if}
       </header>
       <div class="loading-body motion-region" bind:this={detailRegion} aria-busy={loading}>

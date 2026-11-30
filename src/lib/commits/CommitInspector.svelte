@@ -5,7 +5,7 @@
   import { copyFilePath, copyShortcut, type CopyText } from '../clipboard'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import DiffView from '../diff/DiffView.svelte'
-  import DiffExpandButton from '../diff/DiffExpandButton.svelte'
+  import DiffViewButtons from '../diff/DiffViewButtons.svelte'
   import FileStatus from '../files/FileStatus.svelte'
   import FileTree from '../files/FileTree.svelte'
   import { filePathActions } from '../files/fileActions'
@@ -222,7 +222,7 @@
       {#if selectedFile && !compact}
         <header class="panel-title inspect-files">
           <Icon name="file" /><h2 class="copyable" title={selectedFile}>{selectedFile}</h2>
-          <DiffExpandButton view={diffView} />
+          <DiffViewButtons view={diffView} />
         </header>
         {@render diffBody()}
       {:else if presented?.detailsError}

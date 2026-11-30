@@ -2,6 +2,7 @@ import type { Selection, Snapshot, Worktree } from '../api'
 
 export type GraphTarget = Extract<Selection, { kind: 'branch' }> | { kind: 'worktree'; path: string }
 export type GraphWorktree = Worktree & { head: string }
+export type GraphLocation = (Extract<Selection, { kind: 'commit' }> | { kind: 'head' }) & { stamp: number }
 
 export function graphWorktrees(snapshot: Pick<Snapshot, 'root' | 'head' | 'worktrees'>): GraphWorktree[] {
   return snapshot.worktrees.flatMap(tree => {

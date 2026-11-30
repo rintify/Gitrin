@@ -15,7 +15,7 @@
   import PullRequestPanel from '../github/PullRequestPanel.svelte'
   import GraphOperationBar from './GraphOperationBar.svelte'
   import GraphJump from './GraphJump.svelte'
-  import { extraWorktreeHeads, graphWorktrees, type GraphTarget, type GraphWorktree } from './graphTargets'
+  import { extraWorktreeHeads, graphWorktrees, type GraphLocation, type GraphTarget, type GraphWorktree } from './graphTargets'
   import BranchInspector from './BranchInspector.svelte'
   import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
@@ -38,7 +38,7 @@
     showWorktreeChanges: (path: string) => void
     onsearchpath: (path: string) => void
     copyText: CopyText
-    report: (error: unknown) => void; locate: { oid: string; stamp: number } | null; onready?: (root: string) => void
+    report: (error: unknown) => void; locate: GraphLocation | null; onready?: (root: string) => void
   } = $props()
 
   let manage = $state<'branches' | 'trees' | null>(null)
@@ -289,10 +289,19 @@
     if (!visible) untrack(() => { cancelSeek(); finishTransition(); closeDeletion(); operation = null; contextMenu.close(); worktreeSource = null })
   })
   $effect(() => {
-    if (!visible || !locate || locate.stamp === handled) return
-    handled = locate.stamp
-    const oid = locate.oid
-    untrack(() => seek(oid, true))
+    const request = locate
+    if (!visible || !request || request.stamp === handled) return
+    handled = request.stamp
+    untrack(() => {
+      if (request.kind === 'commit') seek(request.oid, true)
+      else {
+        operation = null
+        closeDeletion()
+        const reference = snapshot.branch
+        if (reference && branches.has(reference)) jump({ kind: 'branch', reference })
+        else if (headKey) seek(headKey)
+      }
+    })
   })
   $effect(() => {
     if (selectedWorktree !== null && !inspectedWorktree) {

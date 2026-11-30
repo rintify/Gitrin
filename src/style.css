@@ -111,8 +111,7 @@ button:disabled:is(.tone-add, .tone-remove, .tone-change):not(.primary),
 .divider { width: 1px; height: 23px; flex: 0 0 1px; background: #363636; }
 .workspace-controls, .sync { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .workspace-controls { flex: 0 1 auto; }
-.header-value { display: flex; align-items: center; gap: 5px; max-width: 145px; min-width: 20px; color: #c6c6c6; }
-.header-value svg { flex: 0 0 auto; }
+.header-value { gap: 5px; padding-inline: 6px; max-width: 145px; min-width: 26px; color: #c6c6c6; }
 .sync { flex: 0 0 auto; }
 .sync .quiet { color: #ddd; }
 .log-trigger { position: relative; color: #d6d6d6; }

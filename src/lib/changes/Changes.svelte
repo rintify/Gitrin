@@ -523,7 +523,7 @@
       </div>
     </header>
     <div class="file-list" bind:this={fileList} onscroll={() => treeMenu.close()}>
-      <FileTree bind:this={fileTree} scroller={fileList} {files} {copyText} pathFor={entry => entry.file.path} keyFor={entry => entry.key}
+      <FileTree bind:this={fileTree} scroller={fileList} {files} pathFor={entry => entry.file.path} keyFor={entry => entry.key}
         ondirectorymenu={(event, path) => toggleTreeMenu(event, { kind: 'directory', path })}>
         {#snippet row({ file, key, resolvedOnly }, label)}
           {@const status = file.conflict ? '!' : resolvedOnly ? 'resolved'

@@ -196,7 +196,7 @@
         {:else if shownSource}
           <div>
             {#if changes.length}
-              <FileTree scroller={fileList} files={changes} {copyText} pathFor={file => file.path}
+              <FileTree scroller={fileList} files={changes} pathFor={file => file.path}
                 ondirectorymenu={(event, path) => toggleFileMenu(event, path, true)}>
                 {#snippet row(file, label)}
                   {@const pathCopy = copyFilePath(file.path, copyText)}

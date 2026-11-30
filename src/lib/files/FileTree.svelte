@@ -2,15 +2,12 @@
   import { tick, untrack, type Snippet } from 'svelte'
   import { buildFileTree, fileTreeIndent, fileTreeRows, fileTreeLayout, visibleFileTreeRows } from './fileTree'
   import Icon from '../ui/Icon.svelte'
-  import CopyButton from '../ui/CopyButton.svelte'
   import { createViewCrossfade, reducedMotion } from '../ui/motion'
-  import type { CopyText } from '../clipboard'
   import { isContextMenuKey } from '../ui/contextMenu.svelte'
 
-  let { files, pathFor, keyFor = pathFor, row, scroller, ondirectorymenu, copyText }: {
+  let { files, pathFor, keyFor = pathFor, row, scroller, ondirectorymenu }: {
     files: readonly T[]
     scroller?: HTMLElement
-    copyText?: CopyText
     pathFor: (file: T) => string
     keyFor?: (file: T) => string
     row: Snippet<[T, string]>
@@ -145,27 +142,24 @@
         style:--highlight={guideDepth < entry.depth ? guideDepth * fileTreeIndent + 'px' : undefined}
         onpointerenter={() => activeGuide = entry.kind === 'directory' ? { path: entry.path, depth: entry.depth }
           : entry.parentPath ? { path: entry.parentPath, depth: entry.depth - 1 } : undefined}>
-        <div class="tree-entry copy-value">
-          {#if entry.kind === 'directory'}
-            {#snippet directoryContents()}
-              <Icon name="folder" size={12} />
-              <span class="truncate">{entry.label}</span>
-            {/snippet}
-            {#if ondirectorymenu}
-              <button class="directory quiet" type="button" title={entry.path} aria-haspopup="menu"
-                onclick={event => ondirectorymenu?.(event, entry.path)}
-                oncontextmenu={event => ondirectorymenu?.(event, entry.path)}
-                onkeydown={event => { if (isContextMenuKey(event)) ondirectorymenu?.(event, entry.path) }}>
-                {@render directoryContents()}
-              </button>
-            {:else}
-              <div class="directory" title={entry.path}>{@render directoryContents()}</div>
-            {/if}
+        {#if entry.kind === 'directory'}
+          {#snippet directoryContents()}
+            <Icon name="folder" size={12} />
+            <span class="truncate">{entry.label}</span>
+          {/snippet}
+          {#if ondirectorymenu}
+            <button class="directory quiet" type="button" title={entry.path} aria-haspopup="menu"
+              onclick={event => ondirectorymenu?.(event, entry.path)}
+              oncontextmenu={event => ondirectorymenu?.(event, entry.path)}
+              onkeydown={event => { if (isContextMenuKey(event)) ondirectorymenu?.(event, entry.path) }}>
+              {@render directoryContents()}
+            </button>
           {:else}
-            <div class="grow">{@render row(entry.file, entry.label)}</div>
+            <div class="directory" title={entry.path}>{@render directoryContents()}</div>
           {/if}
-          <CopyButton value={entry.path} label="相対パス" {copyText} />
-        </div>
+        {:else}
+          {@render row(entry.file, entry.label)}
+        {/if}
       </div>
     {/each}
   </div>
@@ -188,9 +182,8 @@
         var(--guide) var(--guide-offset) calc(var(--guide-offset) + 1px),
         transparent calc(var(--guide-offset) + 1px) var(--indent));
   }
-  .tree-entry { gap: 0; padding-inline-end: 4px; }
   .directory {
-    flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; min-height: 24px;
+    display: flex; align-items: center; gap: 4px; min-height: 24px;
     padding-inline: 6px 8px; color: var(--muted);
   }
   button.directory { width: 100%; height: 24px; text-align: left; border-radius: 2px; }

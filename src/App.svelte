@@ -11,11 +11,12 @@
   import { jobs, type Job } from './lib/ai/api'
   import AiPrompt from './lib/ai/AiPrompt.svelte'
   import Graph from './lib/graph/Graph.svelte'
+  import type { GraphLocation } from './lib/graph/graphTargets'
+  import RecentWorktrees from './lib/worktrees/RecentWorktrees.svelte'
   import WorktreeMenu from './lib/worktrees/WorktreeMenu.svelte'
   import SelectMenu from './lib/ui/SelectMenu.svelte'
   import SyncButton from './lib/ui/SyncButton.svelte'
   import Icon from './lib/ui/Icon.svelte'
-  import CopyButton from './lib/ui/CopyButton.svelte'
   import Modal from './lib/ui/Modal.svelte'
   import Dialogs from './lib/ui/Dialogs.svelte'
   import CommitDialog from './lib/commits/CommitDialog.svelte'
@@ -68,7 +69,7 @@
   let failureUnread = $state(false)
   let actionLabel = $state('')
   let initial = $state(true)
-  let locate = $state<{ oid: string; stamp: number } | null>(null)
+  let locate = $state.raw<GraphLocation | null>(null)
   let changesPanel = $state<Changes>()
   let guidance = $state<{ reason: string; paths: string[]; target: string | null } | null>(null)
   let conflictRequest = $state(0)
@@ -144,6 +145,7 @@
   }
 
   function selectPage(next: Page) {
+    if (next !== 'Graph') locate = null
     page = next
     if (loadedPages.has(next)) shownPage = next
   }
@@ -354,7 +356,7 @@
         }
         if (!pushForPull(next)) interruptedPush = null
         snapshot = next
-        recent = paths
+        if (!next) recent = paths
         revision++
         if (opened && next.changes.some(file => file.conflict)) {
           if (!switchedWorktree) showChanges(true)
@@ -578,6 +580,18 @@
     workspaceOpen = true
   }
 
+  $effect(() => {
+    if (!workspaceOpen || mode !== 'open') return
+    let active = true
+    void api.recentWorktrees().then(paths => { if (active) recent = paths })
+      .catch(error => { if (active) report(error) })
+    return () => { active = false }
+  })
+
+  function openRecentWorkspace(path: string) {
+    void openWorkspace(path, 'open')
+  }
+
   async function openWorkspace(target: string, method: WorkspaceMode, cloneUrl?: string) {
     if (!target || busy || staging) return
     busy = true
@@ -684,8 +698,8 @@
     }
   }
 
-  function showGraph(oid: string) {
-    locate = { oid, stamp: ++stamp }
+  function showGraph(oid?: string) {
+    locate = oid ? { kind: 'commit', oid, stamp: ++stamp } : { kind: 'head', stamp: ++stamp }
     selectPage('Graph')
   }
 
@@ -725,9 +739,15 @@
       </nav>
       <div class="spacer" data-tauri-drag-region></div>
       <div class="workspace-controls" transition:fadeView>
-        <span class="header-value" title={repoRoot}><Icon name="repository" size={14} /><span class="truncate">{repoName}</span></span>
+        <button type="button" class="header-value quiet" title={repoRoot} aria-label={repoName + ' · リポジトリを開く'}
+          aria-haspopup="dialog" disabled={busy || staging} onclick={() => workspace('open')}>
+          <Icon name="repository" size={14} /><span class="truncate">{repoName}</span>
+        </button>
         <WorktreeMenu {snapshot} {busy} onopen={openWorktree} {report} />
-        <span class="header-value" title={snapshot.branch ?? snapshot.head ?? branchName}><Icon name="branch" size={14} /><span class="truncate">{branchName}</span></span>
+        <button type="button" class="header-value quiet" title={snapshot.branch ?? snapshot.head ?? branchName}
+          aria-label={branchName + ' · グラフで表示'} onclick={() => showGraph()}>
+          <Icon name="branch" size={14} /><span class="truncate">{branchName}</span>
+        </button>
       </div>
       <div class="sync" transition:fadeView>
         <SyncButton kind="fetch" label="Fetch" disabled={!communication || busy || !snapshot.remotes.length}
@@ -789,7 +809,10 @@
           </div>
         {/if}
       </div>
-      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}><Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree} {locate} {showWorktreeChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} /></div>
+      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}>
+        <Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree}
+          locate={shownPage === 'Graph' ? locate : null} {showWorktreeChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} />
+      </div>
       </div>
       {/key}
     {:else if initial}
@@ -804,18 +827,7 @@
           </button>
         </div>
         {#if recent.length}
-          <ul class="recent-list">
-            {#each recent as root (root)}
-              <li class="copy-value">
-                <button type="button" class="recent-worktree grow" title={root} disabled={busy} onclick={() => openWorkspace(root, 'open')}>
-                  <Icon name="worktree" size={18} />
-                  <span class="recent-path"><strong class="truncate">{api.basename(root)}</strong><small class="truncate">{root}</small></span>
-                  <Icon name="right" size={14} />
-                </button>
-                <CopyButton value={root} label="ワークツリーのパス" {copyText} />
-              </li>
-            {/each}
-          </ul>
+          <RecentWorktrees paths={recent} disabled={busy || staging} onopen={openRecentWorkspace} />
         {/if}
       </section>
       </div>
@@ -834,6 +846,12 @@
       {/if}
       <label for="workspace-path">{mode === 'clone' ? 'Clone 先のパス' : 'フォルダのパス'}</label>
       <div class="path-entry"><input id="workspace-path" class="grow" bind:value={path} /><button type="button" disabled={busy || picking} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
+      {#if mode === 'open' && recent.length}
+        <section class="workspace-recent" aria-labelledby="workspace-recent-title">
+          <h3 id="workspace-recent-title">最近開いたワークツリー</h3>
+          <RecentWorktrees paths={recent} disabled={busy || staging || picking} onopen={openRecentWorkspace} />
+        </section>
+      {/if}
       <div class="dialog-buttons">
         <button type="button" class="quiet" disabled={busy} onclick={() => workspaceOpen = false}>キャンセル</button>
         <button class="primary" class:tone-add={mode !== 'open'} disabled={busy || !path.trim() || (mode === 'clone' && (!communication || !url.trim()))}>{mode === 'clone' ? 'Clone' : mode === 'init' ? 'Init' : '開く'}</button>
@@ -950,9 +968,6 @@
   .welcome { width: min(620px, 100%); height: 100%; margin: auto; padding: 48px 24px 24px; display: flex; flex-direction: column; gap: 14px; }
   .welcome-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .welcome-heading h1 { margin: 0; font-size: 17px; }
-  .recent-list { list-style: none; overflow: auto; margin: 0; padding: 0; display: grid; gap: 4px; }
-  .recent-worktree { width: 100%; min-height: 51px; background: var(--surface); padding: 8px 12px; text-align: left; gap: 11px; }
-  .recent-worktree > :global(svg) { color: var(--accent); }
-  .recent-path { flex: 1; min-width: 0; display: grid; gap: 3px; }
-  .recent-path small { color: var(--muted); font: 11px var(--mono); }
+  .workspace-recent { --recent-list-max-height: min(284px, 43vh); margin-top: 6px; }
+  .workspace-recent h3 { margin: 0 0 6px; font-size: 11px; color: #cdcdcd; }
 </style>

@@ -463,6 +463,36 @@ test('a whole first-parent segment fits in the lane freed just above its first c
     && stroke.y1 <= top && stroke.y2 >= bottom))
 })
 
+test('a leftward fork uses the available lane immediately left of its source', () => {
+  const rows = parseTopology('5 1 3\n4 0\n3 1 0\n2 1\n1 0\n0\n')
+  const graph = layoutGraph(rows, [], { remote: '5', local: null })
+  const source = graph.locate('0')!
+  const child = graph.locate('4')!
+  assert.equal(graph.locate('5')?.x, graphOrigin.x)
+  assert.equal(source.x - child.x, lanePitch)
+  const leg = graph.view(all).strokes.find(stroke => stroke.id.startsWith('leg:0:4:') && stroke.controls)
+  assert.equal(leg?.x2, child.x)
+})
+
+test('a free lane shortens both connections when crossings are tied', () => {
+  const rows = parseTopology('8 0 1\n7 2 5\n6 1\n5 0\n4 1\n3 2 0\n2 1\n1 0\n0\n')
+  const graph = layoutGraph(rows, [], { remote: '8', local: null })
+  const merge = graph.locate('7')!
+  assert.equal(merge.x - graph.locate('2')!.x, lanePitch)
+  assert.equal(graph.locate('5')!.x - merge.x, lanePitch)
+})
+
+test('nested merge layout accepts a dimmed crossing and avoids full-opacity crossings', () => {
+  const rows = parseTopology('8 3 5\n7 4 6\n6 4\n5 3 4\n4 3\n3 1\n2 1 0\n1 0\n0\n')
+  const graph = layoutGraph(rows, [], { remote: '8', local: null })
+  const { strokes } = graph.view(all)
+  const rails = strokes.filter(edge => edge.x1 === edge.x2)
+  const crossingBars = strokes.filter(bar => bar.y1 === bar.y2
+    && rails.some(rail => rail.y1 < bar.y1 && bar.y1 < rail.y2
+      && Math.min(bar.x1, bar.x2) < rail.x1 && rail.x1 < Math.max(bar.x1, bar.x2)))
+  assert.deepEqual(crossingBars.map(bar => [bar.id, bar.dimmed]), [['merge:4:5:shaft', true]])
+})
+
 test('origin wins a lane tie but stays outside a merge it would cross', () => {
   function layout(history: string, tip: string) {
     const remote = branch('origin/topic', tip, true)

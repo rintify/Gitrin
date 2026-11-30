@@ -58,6 +58,8 @@ export type GraphResponse =
 interface LaneSpan { color: number; lane: number; start: number; end: number }
 interface Track extends LaneSpan { top: number; bottom: number }
 interface Route { child: number; parent: number }
+interface TrackConnector { row: number; a: Track; b: Track }
+interface TrackConnection { row: number; other: Track; dimmed: boolean }
 interface StrokeRange { stroke: GraphStroke; max: number; left?: StrokeRange; right?: StrokeRange }
 
 export function parseTopology(text: string): TopologyNode[] {
@@ -129,35 +131,68 @@ function layoutLanes(tracks: LaneSpan[]) {
   return lanes
 }
 
-// An adjacent column swap only changes crossings at connectors ending in those
-// two columns. Compare disjoint pairs in alternating passes to bound layout time.
-function reduceLaneCrossings(tracks: Track[], laneCount: number, depth: Uint32Array,
-  trackOf: Int32Array, forks: Map<number, Route[]>, merges: Map<number, Route[]>, origin: Set<number>) {
-  if (laneCount < 3) return
-  const columns = Array.from({ length: laneCount }, () => [] as Track[])
+function trackConnections(tracks: Track[], depth: Uint32Array, trackOf: Int32Array,
+  forks: Map<number, Route[]>, merges: Map<number, Route[]>, dimmedBranches: Set<number>) {
   const top = tracks.map(track => depth[track.top])
   const bottom = tracks.map(track => depth[track.bottom])
-  const connections = tracks.map(() => [] as { other: Track; row: number }[])
+  const railTop = top.slice()
+  const forkDimmed = ({ child }: Route) => dimmedBranches.has(child)
+  for (const [row, routes] of forks) {
+    for (const route of routes) {
+      const source = trackOf[route.parent]
+      railTop[source] = Math.min(railTop[source], row - .5)
+      if (!forkDimmed(route)) top[source] = Math.min(top[source], row - .5)
+    }
+  }
+  for (const [row, routes] of merges) {
+    for (const { parent } of routes) {
+      const source = trackOf[parent]
+      railTop[source] = Math.min(railTop[source], row)
+      top[source] = Math.min(top[source], row)
+    }
+  }
+  // A merge leaves the rail dimmed if the rail already continues above it.
+  const mergeDimmed = ({ child, parent }: Route) =>
+    railTop[trackOf[parent]] < depth[child] || depth[tracks[trackOf[parent]].top] <= depth[child]
+  const horizontals: TrackConnector[] = []
+  const connections = tracks.map(() => [] as TrackConnection[])
   for (const rows of [forks, merges]) {
     for (const [row, routes] of rows) {
-      const crossingRow = rows === forks ? row - .5 : row
-      for (const { child, parent } of routes) {
+      const isFork = rows === forks
+      const crossingRow = isFork ? row - .5 : row
+      for (const route of routes) {
+        const { child, parent } = route
         const a = tracks[trackOf[child]]
         const b = tracks[trackOf[parent]]
-        connections[a.color].push({ other: b, row: crossingRow })
-        connections[b.color].push({ other: a, row: crossingRow })
-        top[b.color] = Math.min(top[b.color], crossingRow)
-        bottom[a.color] = Math.max(bottom[a.color], crossingRow)
+        const dimmed = isFork ? forkDimmed(route) : mergeDimmed(route)
+        if (!dimmed) {
+          horizontals.push({ row: crossingRow, a, b })
+          bottom[a.color] = Math.max(bottom[a.color], crossingRow)
+        }
+        connections[a.color].push({ other: b, row: crossingRow, dimmed })
+        connections[b.color].push({ other: a, row: crossingRow, dimmed })
       }
     }
   }
+  horizontals.sort((a, b) => a.row - b.row)
+  return { top, bottom, connections, horizontals, forkDimmed, mergeDimmed }
+}
+
+// An adjacent column swap only changes crossings at connectors ending in those
+// two columns. Compare disjoint pairs in alternating passes to bound layout time.
+function reduceLaneCrossings(tracks: Track[], laneCount: number, origin: Set<number>,
+  routing: ReturnType<typeof trackConnections>, scope: 'columns' | 'overlapping tracks') {
+  if (laneCount < 3) return
+  const local = scope === 'overlapping tracks'
+  const { top, bottom, connections, horizontals } = routing
+  const columns = Array.from({ length: laneCount }, () => [] as Track[])
   for (const track of tracks) columns[track.lane].push(track)
   for (const column of columns) column.sort((a, b) => a.start - b.start)
   function crossingChange(column: Track[], neighbor: Track[], direction: number) {
     let change = 0
     for (const track of column) {
-      for (const { other, row } of connections[track.color]) {
-        if (other.lane === neighbor[0].lane) continue
+      for (const { other, row, dimmed } of connections[track.color]) {
+        if (dimmed || other.lane === neighbor[0].lane) continue
         const rail = neighbor[atOrBelow(neighbor, row, item => bottom[item.color])]
         if (rail && top[rail.color] < row && row < bottom[rail.color]) {
           change += direction * Math.sign(other.lane - track.lane) > 0 ? -1 : 1
@@ -167,7 +202,15 @@ function reduceLaneCrossings(tracks: Track[], laneCount: number, depth: Uint32Ar
     return change
   }
   const originCount = (column: Track[]) => column.reduce((sum, track) => sum + Number(origin.has(track.color)), 0)
-  const weights = columns.map(originCount)
+  function swap(left: Track[], right: Track[], lane: number) {
+    if (!left.length || !right.length) return false
+    const change = crossingChange(left, right, 1) + crossingChange(right, left, -1)
+    if (change > 0 || (change === 0 && (local || originCount(left) >= originCount(right)))) return false
+    for (const track of right) track.lane = lane
+    for (const track of left) track.lane = lane + 1
+    return true
+  }
+
   let idle = 0
   for (let pass = 0; pass < 16 && idle < 2; pass++) {
     let moved = false
@@ -175,25 +218,102 @@ function reduceLaneCrossings(tracks: Track[], laneCount: number, depth: Uint32Ar
     for (let i = 1 + pass % 2; i + 1 < laneCount; i += 2) {
       const left = columns[i]
       const right = columns[i + 1]
-      const change = crossingChange(left, right, 1) + crossingChange(right, left, -1)
-      if (change > 0 || (change === 0 && weights[i] >= weights[i + 1])) continue
-      columns[i] = right
-      columns[i + 1] = left
-      for (const track of right) track.lane = i
-      for (const track of left) track.lane = i + 1
-      const leftWeight = weights[i]
-      weights[i] = weights[i + 1]
-      weights[i + 1] = leftWeight
-      moved = true
+      if (!local) {
+        if (swap(left, right, i)) {
+          columns[i] = right
+          columns[i + 1] = left
+          moved = true
+        }
+        continue
+      }
+      // After compaction the same pair of lanes can serve many unrelated
+      // merges. Only spans overlapping in height must move together.
+      const ordered = left.concat(right).sort((a, b) => a.start - b.start)
+      let changed = false
+      for (let start = 0; start < ordered.length;) {
+        let end = start + 1
+        let bottom = ordered[start].end
+        while (end < ordered.length && ordered[end].start <= bottom) {
+          bottom = Math.max(bottom, ordered[end++].end)
+        }
+        if (end > start + 1) {
+          const group = ordered.slice(start, end)
+          if (swap(group.filter(t => t.lane === i), group.filter(t => t.lane !== i), i)) changed = true
+        }
+        start = end
+      }
+      if (changed) {
+        columns[i] = ordered.filter(track => track.lane === i)
+        columns[i + 1] = ordered.filter(track => track.lane === i + 1)
+        moved = true
+      }
     }
     idle = moved ? 0 : idle + 1
+  }
+  if (local) relocateCrossingTracks(tracks, columns, top, bottom, connections, horizontals)
+}
+
+function relocateCrossingTracks(tracks: Track[], columns: Track[][], top: number[], bottom: number[],
+  connections: TrackConnection[][], horizontals: TrackConnector[]) {
+  const laneCount = columns.length
+  // Look beyond occupied neighbors: a free lane on the other side of a rail
+  // can avoid two crossings even when neither adjacent swap helps.
+  let budget = 64 * (tracks.length + horizontals.length)
+  for (const track of tracks.slice(1)) {
+    const first = atOrBelow(horizontals, top[track.color], edge => edge.row)
+    const last = atOrBelow(horizontals, bottom[track.color], edge => edge.row)
+    const work = last - first + laneCount * (1 + connections[track.color].length)
+    if (work > budget) continue
+    budget -= work
+    const scores = new Int32Array(laneCount + 1)
+    const lengths = new Float64Array(laneCount)
+    // Each independent connector crosses any rail strictly between its ends.
+    for (let i = first; i < last; i++) {
+      const { row, a, b } = horizontals[i]
+      if (a === track || b === track || row <= top[track.color]) continue
+      const lo = Math.min(a.lane, b.lane), hi = Math.max(a.lane, b.lane)
+      if (lo < hi) {
+        scores[lo + 1]++
+        scores[hi]--
+      }
+    }
+    for (let lane = 1; lane < laneCount; lane++) scores[lane] += scores[lane - 1]
+    // Add crossings on the connectors whose endpoint would move with the rail.
+    for (const edge of connections[track.color]) {
+      const source = edge.other.lane
+      for (const direction of [-1, 1]) {
+        let crossings = 0
+        for (let lane = source + direction; lane >= 1 && lane < laneCount; lane += direction) {
+          lengths[lane] += Math.abs(lane - source)
+          if (edge.dimmed) continue
+          scores[lane] += crossings
+          const column = columns[lane]
+          const rail = column[atOrBelow(column, edge.row, t => bottom[t.color])]
+          if (rail && rail !== track && top[rail.color] < edge.row && edge.row < bottom[rail.color]) crossings++
+        }
+      }
+    }
+    let best = track.lane
+    for (let lane = 1; lane < laneCount; lane++) {
+      if (scores[lane] > scores[best] || (scores[lane] === scores[best] && lengths[lane] >= lengths[best])) continue
+      const column = columns[lane]
+      const overlap = column[atOrBelow(column, track.start, other => other.end)]
+      if (!overlap || overlap.start > track.end) best = lane
+    }
+    if (best !== track.lane) {
+      const previous = columns[track.lane]
+      previous.splice(atOrBelow(previous, track.start, other => other.start), 1)
+      track.lane = best
+      const column = columns[best]
+      column.splice(atOrBelow(column, track.start, other => other.start), 0, track)
+    }
   }
 }
 
 // Keep occupied stretches in place and fill each gap with whole tracks from
-// farther right. The minimum end in each subtree rules out tracks too long
+// the other columns. The minimum end in each subtree rules out tracks too long
 // for the gap without scanning every remaining branch.
-function compactLanes(tracks: Track[], laneCount: number) {
+function compactLanes(tracks: Track[], laneCount: number, forkChildren?: Map<Track, Track[]>) {
   const pending = tracks.slice(1).sort((a, b) => a.start - b.start || a.lane - b.lane)
   const columns = Array.from({ length: laneCount }, () => [] as Track[])
   let width = 1
@@ -202,18 +322,29 @@ function compactLanes(tracks: Track[], laneCount: number) {
   const positions = new Int32Array(tracks.length)
   for (const [index, track] of pending.entries()) {
     positions[track.color] = width + index
-    ends[width + index] = track.end
+    if (!forkChildren) ends[width + index] = track.end
     columns[track.lane].push(track)
   }
   for (let i = width - 1; i > 0; i--) ends[i] = Math.min(ends[i * 2], ends[i * 2 + 1])
 
-  function place(track: Track, lane: number) {
-    track.lane = lane
+  function setAvailable(track: Track, available: boolean) {
     let i = positions[track.color]
-    ends[i] = Infinity
+    const end = available ? track.end : Infinity
+    if (ends[i] === end) return
+    ends[i] = end
     while (i > 1) {
       i >>= 1
       ends[i] = Math.min(ends[i * 2], ends[i * 2 + 1])
+    }
+  }
+
+  function place(track: Track, lane: number) {
+    track.lane = lane
+    setAvailable(track, false)
+    // During the right-to-left pass, only branches to the left of this
+    // finalized fork source may approach it. Their spans include the fork.
+    for (const child of forkChildren?.get(track) ?? []) {
+      if (child.color !== 0 && child.lane < lane - 1) setAvailable(child, true)
     }
   }
 
@@ -225,7 +356,8 @@ function compactLanes(tracks: Track[], laneCount: number) {
   }
 
   let used = 1
-  for (let lane = 1; lane < laneCount; lane++) {
+  for (let step = 1; step < laneCount; step++) {
+    const lane = forkChildren ? laneCount - step : step
     const anchors = columns[lane].filter(track => track.lane === lane)
     for (const anchor of anchors) place(anchor, lane)
     let start = -Infinity
@@ -235,12 +367,12 @@ function compactLanes(tracks: Track[], laneCount: number) {
       let track = firstFit(1, 0, width - 1, first, limit)
       while (track) {
         place(track, lane)
-        used = lane + 1
+        used = Math.max(used, lane + 1)
         first = atOrBelow(pending, track.end + .5, item => item.start)
         track = firstFit(1, 0, width - 1, first, limit)
       }
       if (i < anchors.length) {
-        used = lane + 1
+        used = Math.max(used, lane + 1)
         start = anchors[i].end + .5
       }
     }
@@ -631,8 +763,36 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       originTracks.add(trackOf[byOid.get(branch.oid)!])
     }
   }
-  reduceLaneCrossings(tracks, initialLaneCount, depth, trackOf, forks, merges, originTracks)
-  const laneCount = initialLaneCount > 2 ? compactLanes(tracks, initialLaneCount) : initialLaneCount
+  // A branch ref alone can fork from a shared commit. Changes makes that fork active.
+  const changesParents = new Set([...changesIndexes].map(index => parents[index][0]))
+  const dimmedBranches = new Set(branchIndexes.filter(index =>
+    !changesParents.has(index) && trackOf[index] !== trackOf[parents[index][0]]))
+  const routing = trackConnections(tracks, depth, trackOf, forks, merges, dimmedBranches)
+  reduceLaneCrossings(tracks, initialLaneCount, originTracks, routing, 'columns')
+  let laneCount = initialLaneCount > 2 ? compactLanes(tracks, initialLaneCount) : initialLaneCount
+
+  if (laneCount > 3) {
+    const children = new Map<Track, Track[]>()
+    for (const routes of forks.values()) {
+      for (const { parent, child } of routes) {
+        const source = tracks[trackOf[parent]]
+        const branches = children.get(source) ?? []
+        branches.push(tracks[trackOf[child]])
+        children.set(source, branches)
+      }
+    }
+    compactLanes(tracks, laneCount, children)
+  }
+
+  reduceLaneCrossings(tracks, laneCount, originTracks, routing, 'overlapping tracks')
+
+  // Relocation can empty a column. Closing those gaps preserves every crossing.
+  const usedLanes = [...new Set(tracks.map(track => track.lane))].sort((a, b) => a - b)
+  if (usedLanes.length < laneCount) {
+    const compact = new Map(usedLanes.map((lane, index) => [lane, index]))
+    for (const track of tracks) track.lane = compact.get(track.lane)!
+    laneCount = usedLanes.length
+  }
 
   // One horizontal line per parent and side. Disjoint spans can use the same height.
   function groupRoutes(rows: Map<number, Route[]>) {
@@ -700,11 +860,6 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     }
     previousBottom = y[row] + Math.max(0, levels - 1) * lineSpacing + (extraLabelSpace.get(row) ?? 0)
   }
-
-  // A branch ref alone can fork from a shared commit. Changes makes that fork active.
-  const changesParents = new Set([...changesIndexes].map(index => parents[index][0]))
-  const dimmedBranches = new Set(branchIndexes.filter(index =>
-    !changesParents.has(index) && trackOf[index] !== trackOf[parents[index][0]]))
 
   const byLane: GraphNode[][] = Array.from({ length: laneCount }, () => [])
   const nodes: GraphNode[] = records.map(({ oid, parents }, index) => {
@@ -807,7 +962,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       ...(disappearing ? { removing: true } : {}) })
   }
   const routeDashed = (route: Route) => changesIndexes.has(route.child)
-  const routeDimmed = (route: Route) => dimmedBranches.has(route.child)
+  const routeDimmed = routing.forkDimmed
   for (const [row, { groups }] of forkRows) {
     const gap = mergeBands.has(row) ? lineSpacing : forkOffset
     for (const { routes, level } of groups) {
@@ -868,7 +1023,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     const entries = routes.map(route => {
       const base = nodes[route.parent]
       const splitY = node.y + radius
-      const dimmed = railTop[base.color] < splitY
+      const dimmed = routing.mergeDimmed(route)
       const x = base.x + direction * radius
       const id = 'merge:' + graphNodeKey(base) + ':' + graphNodeKey(node)
       curve(id, { x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },

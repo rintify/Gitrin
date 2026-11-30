@@ -21,15 +21,18 @@ export function copyMenuItem(value: string, label: string, copy?: CopyText, keyb
 }
 
 export function copyFilePath(path: string, copy?: CopyText) {
-  const label = '相対パス'
+  return copyTarget(path, '相対パス', copy)
+}
+
+export function copyTarget(value: string, label: string, copy?: CopyText) {
   return {
-    'data-copy-value': copy ? path : undefined,
+    'data-copy-value': copy ? value : undefined,
     'data-copy-label': copy ? label : undefined,
-    oncopy: (event: ClipboardEvent) => copy?.(path, label, event),
+    oncopy: (event: ClipboardEvent) => copy?.(value, label, event),
     keydown(event: KeyboardEvent) {
       if (!copy || !copyShortcut(event)) return false
       event.preventDefault()
-      copy(path, label)
+      copy(value, label)
       return true
     },
   }

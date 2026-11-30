@@ -1,12 +1,15 @@
 <script lang="ts">
   import { fadeView, slideView } from '../ui/motion'
   import * as api from '../api'
+  import type { CopyText } from '../clipboard'
+  import CopyButton from '../ui/CopyButton.svelte'
   import { askText } from '../ui/dialog'
   import WorktreeForm from './WorktreeForm.svelte'
   import { worktreeRemovalState } from './removeWorktree'
   import type { Branch, RunAction, Snapshot } from '../api'
-  let { snapshot, mode, run, busy, close, openWorktree, onRemoveWorktree, onDeleteBranch }: {
+  let { snapshot, mode, run, busy, close, copyText, openWorktree, onRemoveWorktree, onDeleteBranch }: {
     snapshot: Snapshot; mode: 'trees' | 'branches'
+    copyText: CopyText
     openWorktree?: (path: string, newWindow: boolean) => Promise<boolean>
     onRemoveWorktree: (path: string) => Promise<void>
     onDeleteBranch?: (branch: Branch) => void
@@ -22,7 +25,7 @@
       {#each snapshot.worktrees as tree (tree.path)}
         {@const removalState = worktreeRemovalState(snapshot, tree)}
         <div class="manage-row" transition:slideView>
-          <div class="grow"><strong>{api.shortRef(tree.branch) || 'detached HEAD'}</strong><small>{tree.path}</small></div>
+          <div class="grow"><strong>{api.shortRef(tree.branch) || 'detached HEAD'}</strong><small class="copyable">{tree.path}</small></div>
           <button disabled={busy || tree.path === snapshot.root || tree.bare || tree.prunable}
             onclick={async () => { if (await openWorktree?.(tree.path, false)) close() }}>
             {tree.path === snapshot.root ? '現在地' : '開く'}
@@ -31,6 +34,7 @@
             <button class="danger" transition:fadeView disabled={busy || removalState === 'disabled'}
               onclick={() => onRemoveWorktree(tree.path)}>ワークツリーを削除</button>
           {/if}
+          <CopyButton value={tree.path} label="ワークツリーのパス" {copyText} />
         </div>
       {/each}
     </div>
@@ -54,6 +58,7 @@
             if (name && name !== item.name) await run({ kind: 'rename_branch', branch: item.reference, name })
           }}>改名</button>
           <button class="danger" disabled={busy || occupied.has(item.reference)} onclick={() => onDeleteBranch?.(item)}>削除</button>
+          {#if !item.upstream}<CopyButton value={item.oid} label="コミットID" {copyText} />{/if}
         </div>
       {/each}
       {#if !locals.length}<p class="muted" transition:slideView>最初のコミットを作成するとブランチが表示されます</p>{/if}

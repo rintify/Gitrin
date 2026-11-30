@@ -2,15 +2,16 @@
   import { untrack } from 'svelte'
   import * as api from '../api'
   import type { Commit, DiffSource, FileDiff, Selection } from '../api'
-  import { copyFilePath, copyShortcut, type CopyText } from '../clipboard'
+  import { copyFilePath, type CopyText } from '../clipboard'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import DiffView from '../diff/DiffView.svelte'
   import DiffViewButtons from '../diff/DiffViewButtons.svelte'
   import FileStatus from '../files/FileStatus.svelte'
   import FileTree from '../files/FileTree.svelte'
   import { filePathActions } from '../files/fileActions'
-  import { copyCommand } from '../ui/shortcuts'
   import Icon from '../ui/Icon.svelte'
+  import CopyButton from '../ui/CopyButton.svelte'
+  import GitHubLink from '../github/GitHubLink.svelte'
   import InspectorHeader from '../ui/InspectorHeader.svelte'
   import RevisionPair from './RevisionPair.svelte'
   import CommitMarkdown from './CommitMarkdown.svelte'
@@ -19,10 +20,10 @@
   import MenuPanel from '../ui/MenuPanel.svelte'
 
   let { visible, oid, comparison = null, comparisonVersion, historyRange = null, selectionCount = 0, parent = $bindable(0),
-    waiting = false, subject, commitTitle, swap, clear, graphLayout = false, compact = false, onexpand, copyText, report, onsearchpath }: {
+    waiting = false, subject, githubCommunication, commitTitle, swap, clear, graphLayout = false, compact = false, onexpand, copyText, report, onsearchpath }: {
     visible: boolean; oid: string | null; comparison?: [Selection, Selection] | null; comparisonVersion?: string; parent?: number
     historyRange?: { oldest: string; newest: string } | null; selectionCount?: number; copyText?: CopyText
-    subject?: string; waiting?: boolean; report?: (error: unknown) => void
+    subject?: string; githubCommunication?: boolean; waiting?: boolean; report?: (error: unknown) => void
     onsearchpath?: (path: string) => void
     commitTitle?: (oid: string) => string | undefined; swap?: () => void; clear?: () => void; graphLayout?: boolean; compact?: boolean; onexpand?: () => void
   } = $props()
@@ -162,12 +163,18 @@
 <div class="inspection-region motion-region loading-region" bind:this={region} aria-busy={loading || waiting}>
   <LoadingSpinner pending={loading || waiting} label="詳細を読み込み中" />
   {#if graphLayout}
-    <InspectorHeader kind={headerOid ? 'commit' : 'compare'} subject={headerSubject} />
+    <InspectorHeader kind={headerOid ? 'commit' : 'compare'} subject={headerSubject}>
+      {#snippet action()}
+        {#if headerOid && githubCommunication !== undefined && report}
+          <GitHubLink kind="commit" value={headerOid} communication={githubCommunication} {report} />
+        {/if}
+      {/snippet}
+    </InspectorHeader>
   {/if}
   <div class="inspection-content" bind:this={content} inert={sourcePending}>
   {#if shownComparison}
     <div class="comparison-summary">
-      <RevisionPair kind="compare" source={shownComparison[0]} target={shownComparison[1]} {commitTitle} {swap} />
+      <RevisionPair kind="compare" source={shownComparison[0]} target={shownComparison[1]} {commitTitle} {swap} {copyText} />
       <button class="quiet" onclick={clear}><Icon name="close" size={12} />比較を解除</button>
     </div>
   {/if}
@@ -189,7 +196,7 @@
         {:else if shownSource}
           <div>
             {#if changes.length}
-              <FileTree scroller={fileList} files={changes} pathFor={file => file.path}
+              <FileTree scroller={fileList} files={changes} {copyText} pathFor={file => file.path}
                 ondirectorymenu={(event, path) => toggleFileMenu(event, path, true)}>
                 {#snippet row(file, label)}
                   {@const pathCopy = copyFilePath(file.path, copyText)}
@@ -223,6 +230,7 @@
         <header class="panel-title inspect-files">
           <Icon name="file" /><h2 class="copyable" title={selectedFile}>{selectedFile}</h2>
           <DiffViewButtons view={diffView} />
+          <CopyButton value={selectedFile} label="相対パス" {copyText} />
         </header>
         {@render diffBody()}
       {:else if presented?.detailsError}
@@ -262,24 +270,11 @@
           <dt>作成日</dt>
           <dd><time class="copyable" datetime={details.date} title={details.date}>{dateLabel(details.date)}</time></dd>
         </div>
-        <div>
+        <div class="commit-id">
           <dt>コミットID</dt>
-          <dd>
-            {#if copyText}
-              <button type="button" class="quiet copy-id" title={'完全なIDをコピー · ' + details.oid}
-                aria-label="完全なコミットIDをコピー" data-copy-value={details.oid} data-copy-label="コミットID"
-                aria-keyshortcuts={copyCommand.aria}
-                onkeydown={event => {
-                  if (!copyShortcut(event)) return
-                  event.preventDefault()
-                  copyText?.(details.oid, 'コミットID')
-                }}
-                onclick={() => details && copyText(details.oid, 'コミットID')}>
-                <code>{api.shortOid(details.oid)}</code><Icon name="copy" size={13} /><kbd class="shortcut" aria-hidden="true">{copyCommand.label}</kbd>
-              </button>
-            {:else}
-              <code class="copyable" title={details.oid}>{api.shortOid(details.oid)}</code>
-            {/if}
+          <dd class="copy-value">
+            <code class="copyable" title={details.oid}>{api.shortOid(details.oid)}</code>
+            <CopyButton value={details.oid} label="コミットID" {copyText} showShortcut />
           </dd>
         </div>
       </dl>
@@ -354,6 +349,7 @@
   .history-file.active:hover { background: var(--selection-strong); }
   .history-file-path { flex: 1; }
   .inspect-files { justify-content: flex-start; }
+  .inspect-files h2 { flex: 1; }
   .inspect-files > :global(svg) { flex: none; }
   .inspect-title { padding: 20px 17px 14px; }
   .inspect-title h2 { margin: 0; font-size: 18px; line-height: 1.4; overflow-wrap: anywhere; }
@@ -362,8 +358,7 @@
   .metadata dt { color: var(--muted); font-size: 11px; margin-bottom: 3px; }
   .metadata dd { margin: 0; line-height: 1.45; }
   .author-email { color: var(--muted); display: block; font-size: 11px; }
-  .copy-id { min-height: 22px; padding: 2px 5px; margin: -2px 0 0 -5px; gap: 5px; }
-  .copy-id :global(svg) { color: var(--muted); }
+  .commit-id { flex: 1 1 150px; }
   .merge-comparison { min-width: 0; margin: 0; padding: 0; border: 0; }
   .merge-comparison legend { display: flex; align-items: center; gap: 5px; padding: 0; font-weight: 650; font-size: 11px; }
   .merge-comparison p { margin: 4px 0 7px; color: var(--muted); font-size: 11px; line-height: 1.45; }

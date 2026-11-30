@@ -67,7 +67,7 @@ export interface PullConversation {
   oid: string | null
   kind: string
   messages: PullMessage[]
-  file?: string
+  file?: { path: string; line: number | null }
   resolved?: boolean
 }
 
@@ -141,7 +141,7 @@ export function conversation(pull: PullRequest, comments: PullMessage[], reviews
     const line = first.originalLine ?? first.line
     result.push({
       number, oid: first.originalCommit?.oid ?? first.commit?.oid ?? null, kind: '行コメント',
-      messages: lines, file: first.path + (line === null ? '' : ':' + line), resolved: thread.isResolved,
+      messages: lines, file: { path: first.path, line }, resolved: thread.isResolved,
     })
   }
   return result.sort((a, b) => a.messages[0].createdAt.localeCompare(b.messages[0].createdAt))

@@ -15,6 +15,7 @@
   import SelectMenu from './lib/ui/SelectMenu.svelte'
   import SyncButton from './lib/ui/SyncButton.svelte'
   import Icon from './lib/ui/Icon.svelte'
+  import CopyButton from './lib/ui/CopyButton.svelte'
   import Modal from './lib/ui/Modal.svelte'
   import Dialogs from './lib/ui/Dialogs.svelte'
   import CommitDialog from './lib/commits/CommitDialog.svelte'
@@ -805,12 +806,13 @@
         {#if recent.length}
           <ul class="recent-list">
             {#each recent as root (root)}
-              <li>
-                <button type="button" class="recent-worktree" title={root} disabled={busy} onclick={() => openWorkspace(root, 'open')}>
+              <li class="copy-value">
+                <button type="button" class="recent-worktree grow" title={root} disabled={busy} onclick={() => openWorkspace(root, 'open')}>
                   <Icon name="worktree" size={18} />
                   <span class="recent-path"><strong class="truncate">{api.basename(root)}</strong><small class="truncate">{root}</small></span>
                   <Icon name="right" size={14} />
                 </button>
+                <CopyButton value={root} label="ワークツリーのパス" {copyText} />
               </li>
             {/each}
           </ul>

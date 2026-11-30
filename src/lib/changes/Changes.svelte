@@ -22,6 +22,7 @@
   import { executeShortcut } from '../ui/shortcuts'
   import Dropdown from '../ui/Dropdown.svelte'
   import Icon from '../ui/Icon.svelte'
+  import CopyButton from '../ui/CopyButton.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
@@ -522,7 +523,7 @@
       </div>
     </header>
     <div class="file-list" bind:this={fileList} onscroll={() => treeMenu.close()}>
-      <FileTree bind:this={fileTree} scroller={fileList} {files} pathFor={entry => entry.file.path} keyFor={entry => entry.key}
+      <FileTree bind:this={fileTree} scroller={fileList} {files} {copyText} pathFor={entry => entry.file.path} keyFor={entry => entry.key}
         ondirectorymenu={(event, path) => toggleTreeMenu(event, { kind: 'directory', path })}>
         {#snippet row({ file, key, resolvedOnly }, label)}
           {@const status = file.conflict ? '!' : resolvedOnly ? 'resolved'
@@ -594,6 +595,7 @@
         {#if !detail}
           <DiffViewButtons view={diffView} />
         {/if}
+        <CopyButton value={file.path} label="相対パス" {copyText} />
       </header>
       <div class="loading-body motion-region" bind:this={detailRegion} aria-busy={loading}>
         <div class="detail-content" bind:this={detailContent}>

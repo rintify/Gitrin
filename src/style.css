@@ -97,6 +97,8 @@ button:disabled:is(.tone-add, .tone-remove, .tone-change):not(.primary),
 .shortcut-button-label > svg { flex: none; }
 .shortcut-button > .shortcut { margin-left: 0; }
 .spacer, .grow { flex: 1; min-width: 0; }
+.copy-value { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.copy-value > .copyable { min-width: 0; overflow-wrap: anywhere; }
 .truncate { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
 .active { background: var(--selection); }
 .button-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

@@ -878,7 +878,7 @@ pub fn check_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_oid(oid: &str) -> Result<()> {
+pub fn check_oid(oid: &str) -> Result<()> {
     if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("完全なコミット ID が必要です".into());
     }

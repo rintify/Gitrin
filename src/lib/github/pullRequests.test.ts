@@ -70,7 +70,7 @@ test('PR conversation uses commit time for comments and review targets for revie
   const entries = conversation(pull, [comment], [review], [{ thread, comments: [first, reply] }])
   assert.deepEqual(entries.map(entry => [entry.number, entry.oid]), [[42, 'B'], [42, 'old'], [42, 'A']])
   assert.deepEqual(entries[2].messages.map(entry => entry.id), ['line comment', 'reply'])
-  assert.equal(entries[2].file, 'src/app.ts:2')
+  assert.deepEqual(entries[2].file, { path: 'src/app.ts', line: 2 })
   assert.equal(entries[2].resolved, true)
   const anotherPull = { ...pull, summary: { ...summary, number: 43 } }
   assert.equal(conversation(anotherPull, [comment], [], [])[0].number, 43)

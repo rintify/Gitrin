@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { branchNodeKey, changesNodeKey, checkoutNodeKey, graphColor, graphNodeKey, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphBranch, type GraphStroke, type TopologyNode } from './graph.ts'
+import { branchNodeKey, changesNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphBranch, type GraphStroke, type TopologyNode } from './graph.ts'
 import { graphTransition } from './graphMotion.ts'
 import { graphOrigin, revealOffset, rowPitch, zoomCamera } from './graphViewport.ts'
 import { parseDiff } from '../diff/diff.ts'
@@ -54,6 +54,39 @@ test('Changes follows the checked out ref across same-commit switches and detach
       : stroke.id.startsWith('leg:head:'))))
     assert.ok(strokes.some(stroke => stroke.dashed && stroke.arrow && stroke.y2 === changes.y))
   }
+})
+
+test('origin and its synchronized tracking branches share one node and keep their ref keys', () => {
+  const rows = parseTopology('ahead shared\nshared root\nroot\n')
+  const origin = branch('origin/main', 'shared', true)
+  const main = { ...branch('main', 'shared'), upstream: origin.reference }
+  const local = { ...branch('release', 'shared'), upstream: origin.reference }
+  const ahead = { ...branch('next', 'ahead'), upstream: origin.reference }
+  const unrelated = branch('topic', 'shared')
+  const defaultTips = { local: main.oid, remote: origin.oid, localReference: main.reference, remoteReference: origin.reference }
+  const changes = [changesAt('shared', [], local.reference)]
+  const refs = [local, origin, ahead, unrelated, main]
+  const graph = layoutWorkspaceGraph(rows, [origin.oid], defaultTips, changes, refs)
+  const key = branchNodeKey(main.reference)
+  const tip = graph.locate(key)!
+  const { nodes, strokes } = graph.view(all)
+  assert.equal(tip.x, graphOrigin.x)
+  assert.equal(tip.remote, true)
+  assert.equal(graphNodeKey(tip), key)
+  assert.equal(nodes.filter(node => node.branch).length, 3)
+  for (const ref of [local, origin]) {
+    assert.equal(graph.locate(branchNodeKey(ref.reference)), tip)
+    assert.ok(graphNodeHasKey(tip, branchNodeKey(ref.reference)))
+  }
+  for (const ref of [ahead, unrelated]) {
+    assert.notEqual(graph.locate(branchNodeKey(ref.reference)), tip)
+  }
+  assert.ok(strokes.some(stroke => stroke.dashed && stroke.x2 === tip.x && stroke.y2 === tip.y))
+
+  const preview = layoutWorkspaceGraph(rows, [origin.oid], defaultTips, changes, refs,
+    undefined, undefined, main.reference)
+  assert.deepEqual(preview.deletionBounds(key)?.tip, { x: tip.x, y: tip.y })
+  assert.ok(!preview.view(all).strokes.some(stroke => stroke.removing))
 })
 
 test('only the unshared fork without commits or Changes is dimmed', () => {
@@ -384,7 +417,7 @@ test('later work on a merged side branch forks at the merged parent in both grap
     assert.notEqual(next.x, source.x)
     assert.equal(graph.locate('L')!.x, next.x)
     const { strokes } = graph.view(all)
-    const fork = strokes.find(stroke => stroke.controls && stroke.x1 === source.x
+    const fork = strokes.find(stroke => stroke.id.startsWith('fork:pr91:') && stroke.controls && stroke.x1 === source.x
       && stroke.y1 < source.y && stroke.y1 > next.y)!
     assert.ok(fork)
     assert.equal(!!fork.removing, graph === preview)
@@ -393,6 +426,18 @@ test('later work on a merged side branch forks at the merged parent in both grap
     assert.ok(strokes.some(stroke => stroke.arrow && !stroke.removing && stroke.y2 === merge.y
       && stroke.x1 === arrival.x2))
   }
+})
+
+test('origin wins a lane tie but stays outside a merge it would cross', () => {
+  function layout(history: string, tip: string) {
+    const remote = branch('origin/topic', tip, true)
+    return layoutWorkspaceGraph(parseTopology(history), [tip], { local: 'main', remote: null }, [], [remote])
+  }
+  const siblings = layout('main base\na root\nz root\nbase root\nroot\n', 'z')
+  assert.ok(siblings.locate('z')!.x < siblings.locate('a')!.x)
+  const merge = layout('main aa\naa merge\nmerge af source\nL D\nD source\nsource root\naf root\nroot\n', 'L')
+  assert.ok(merge.locate('merge')!.x < merge.locate('source')!.x)
+  assert.ok(merge.locate('source')!.x < merge.locate('D')!.x)
 })
 
 test('a merge from an older ancestor uses just the two commit columns', () => {

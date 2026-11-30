@@ -352,31 +352,8 @@ async fn open_external(
             let path = argument.as_deref().ok_or("パスを選択してください")?;
             return local_path::open_changed_path(&repo, path, kind == "reveal");
         }
+        let url = github::external_url(&repo, &kind, argument.as_deref())?;
         network::require_enabled()?;
-        let base = github::remote_url(&repo)?.ok_or("GitHub のリモートが見つかりません")?;
-        let url = match kind.as_str() {
-            "repo" => base,
-            "commit" => format!(
-                "{base}/commit/{}",
-                repo.oid(argument.as_deref().unwrap_or(""))?
-            ),
-            "pr" => {
-                let name = repo.branch().ok_or("作業ブランチを開いてください")?;
-                let name = name.trim_start_matches("refs/heads/");
-                let encoded = name
-                    .bytes()
-                    .map(|byte| {
-                        if byte.is_ascii_alphanumeric() || b"-_.".contains(&byte) {
-                            (byte as char).to_string()
-                        } else {
-                            format!("%{byte:02X}")
-                        }
-                    })
-                    .collect::<String>();
-                format!("{base}/compare/{encoded}?expand=1")
-            }
-            _ => return Err("GitHub のリンクを選択してください".into()),
-        };
         open::that_detached(url).map_err(|e| e.to_string())
     })
     .await

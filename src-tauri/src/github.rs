@@ -120,19 +120,78 @@ fn publish(
     Ok(url)
 }
 
+fn named_remote_url(repo: &Repository, remote: &str) -> Option<String> {
+    let url = repo.git.text(&["remote", "get-url", "--", remote]).ok()?;
+    gitrin_core::github_url(&url)
+}
+
 pub fn remote_url(repo: &Repository) -> Result<Option<String>> {
     let mut base = None;
     for remote in repo.remotes()? {
-        if let Ok(url) = repo.git.text(&["remote", "get-url", "--", &remote]) {
-            if let Some(url) = gitrin_core::github_url(&url) {
-                base = Some(url);
-                if remote == "origin" {
-                    break;
-                }
+        if let Some(url) = named_remote_url(repo, &remote) {
+            base = Some(url);
+            if remote == "origin" {
+                break;
             }
         }
     }
     Ok(base)
+}
+
+pub fn external_url(repo: &Repository, kind: &str, argument: Option<&str>) -> Result<String> {
+    if kind == "branch" {
+        let reference = argument.ok_or("リモートブランチを選択してください")?;
+        let branch = repo.find_branch(reference)?;
+        if !branch.remote {
+            return Err("リモートブランチを選択してください".into());
+        }
+        let remotes = repo.remotes()?;
+        let (remote, name) = remotes
+            .iter()
+            .filter_map(|remote| {
+                let suffix = branch.name.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+                Some((remote.as_str(), suffix))
+            })
+            .max_by_key(|(remote, _)| remote.len())
+            .ok_or("ブランチのリモートが見つかりません")?;
+        let base = named_remote_url(repo, remote)
+            .ok_or("このブランチのリモートは GitHub ではありません")?;
+        return Ok(format!("{base}/tree/{}", encode_ref(name, true)));
+    }
+
+    let base = remote_url(repo)?.ok_or("GitHub のリモートが見つかりません")?;
+    match kind {
+        "repo" => Ok(base),
+        "commit" => {
+            let oid = argument.unwrap_or("");
+            gitrin_core::repository::check_oid(oid)?;
+            Ok(format!("{base}/commit/{oid}"))
+        }
+        "pr" => {
+            let name = repo.branch().ok_or("作業ブランチを開いてください")?;
+            let name = name.trim_start_matches("refs/heads/");
+            Ok(format!(
+                "{base}/compare/{}?expand=1",
+                encode_ref(name, false)
+            ))
+        }
+        _ => Err("GitHub のリンクを選択してください".into()),
+    }
+}
+
+fn encode_ref(name: &str, keep_slashes: bool) -> String {
+    name.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric()
+                || b"-_.".contains(&byte)
+                || (keep_slashes && byte == b'/')
+            {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -257,4 +316,65 @@ fn pull_request_page(
         .filter(|value| value.is_object())
         .cloned()
         .ok_or_else(|| "GitHub の PR データが見つかりません".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_branch_link_uses_the_named_remote_and_escapes_the_branch_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = gitrin_core::init(dir.path()).unwrap();
+        repo.git
+            .write(&[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "-m",
+                "initial",
+            ])
+            .unwrap();
+        for (remote, url) in [
+            ("origin", "https://github.com/example/fork.git"),
+            ("org", "https://github.com/example/other.git"),
+            ("org/upstream", "git@github.com:upstream/project.git"),
+            ("local", "https://example.invalid/my/repo.git"),
+        ] {
+            repo.git.write(&["remote", "add", remote, url]).unwrap();
+        }
+
+        let branch = "refs/remotes/org/upstream/feature/日本語#50%";
+        let local = "refs/remotes/local/main";
+        for reference in [branch, local] {
+            repo.git.write(&["update-ref", reference, "HEAD"]).unwrap();
+        }
+
+        assert_eq!(
+            external_url(&repo, "branch", Some(branch)).unwrap(),
+            "https://github.com/upstream/project/tree/feature/%E6%97%A5%E6%9C%AC%E8%AA%9E%2350%25"
+        );
+        assert!(external_url(&repo, "branch", Some(local)).is_err());
+        assert!(external_url(&repo, "branch", repo.branch().as_deref()).is_err());
+    }
+
+    #[test]
+    fn full_commit_id_can_link_to_github_before_the_object_is_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = gitrin_core::init(dir.path()).unwrap();
+        repo.git
+            .write(&["remote", "add", "origin", "https://github.com/example/project.git"])
+            .unwrap();
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        assert!(repo.oid(oid).is_err());
+        assert_eq!(
+            external_url(&repo, "commit", Some(oid)).unwrap(),
+            format!("https://github.com/example/project/commit/{oid}")
+        );
+        assert!(external_url(&repo, "commit", Some("12345678")).is_err());
+    }
 }

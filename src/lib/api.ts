@@ -191,7 +191,7 @@ export const conflictPatch = (path: string) => invoke<string>('conflict_patch', 
 export const pickFolder = (start: string | null) => invoke<string | null>('pick_folder', { start })
 export const openWorkspace = (path: string, mode: 'open' | 'clone' | 'init', remote?: string) =>
   invoke<void>('open_workspace', { path, mode, remote })
-export const external = (kind: 'repo' | 'pr' | 'commit' | 'editor' | 'reveal', argument?: string) =>
+export const external = (kind: 'repo' | 'pr' | 'branch' | 'commit' | 'editor' | 'reveal', argument?: string) =>
   invoke<void>('open_external', { kind, argument })
 
 export const shortRef = (reference: string | null) => reference?.replace(/^refs\/(heads|remotes)\//, '') ?? ''

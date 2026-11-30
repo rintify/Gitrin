@@ -2,12 +2,17 @@
   import { slideView } from '../ui/motion'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import Icon from '../ui/Icon.svelte'
+  import CopyButton from '../ui/CopyButton.svelte'
+  import GitHubLink from './GitHubLink.svelte'
   import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitMarkdown from '../commits/CommitMarkdown.svelte'
+  import type { CopyText } from '../clipboard'
   import { openWebLink } from '../api'
   import { pullState, type PullCommit, type PullConversation, type PullRequest } from './pullRequests'
 
-  let { pull, commit, oid, entries, loading, error, retry, showPull, seek, report }: {
+  let { pull, commit, oid, entries, loading, error, retry, showPull, seek, report, copyText, githubCommunication }: {
+    copyText: CopyText
+    githubCommunication?: boolean
     pull?: PullRequest
     commit?: PullCommit
     oid?: string
@@ -26,10 +31,20 @@
 
 <aside aria-label={summary ? 'PR の会話' : commit ? 'コミットの詳細' : 'コミットの会話'}>
   {#if commit && !summary}
-    <InspectorHeader subject={commit.messageHeadline || 'メッセージなし'} />
+    <InspectorHeader subject={commit.messageHeadline || 'メッセージなし'}>
+      {#snippet action()}
+        {#if githubCommunication !== undefined}
+          <GitHubLink kind="commit" value={commit.oid} communication={githubCommunication} {report} />
+        {/if}
+      {/snippet}
+    </InspectorHeader>
   {:else}
   <header>
     <span>{summary ? 'PR #' + summary.number : 'コミットの会話'}</span>
+    {#if summary}<CopyButton value={String(summary.number)} label="PR番号" {copyText} />
+    {:else if oid && githubCommunication !== undefined}
+      <GitHubLink kind="commit" value={oid} communication={githubCommunication} {report} />
+    {/if}
   </header>
   {/if}
   <div class="panel-body loading-region" aria-busy={loading}>
@@ -47,10 +62,10 @@
     {:else if commit}
       <h2>{commit.messageHeadline}</h2>
       <p class="meta">{commit.author?.name ?? '不明'} · {date(commit.committedDate)}</p>
-      <p class="sha copyable">{commit.oid}</p>
+      {@render copyValue(commit.oid, 'コミットID')}
       {#if commit.messageBody}<CommitMarkdown body={commit.messageBody} />{/if}
     {:else if oid}
-      <p class="sha copyable">{oid}</p>
+      {@render copyValue(oid, 'コミットID')}
     {/if}
 
     {#each entries as entry (entry.number + '/' + entry.messages[0].id)}
@@ -60,8 +75,8 @@
           <strong>{entry.kind}</strong>
           {#if entry.resolved !== undefined}<span>{entry.resolved ? '解決済み' : '未解決'}</span>{/if}
         </div>
-        {#if entry.file}<p class="sha copyable">{entry.file}</p>{/if}
-        {#if summary && entry.oid}<p class="sha copyable" title={entry.oid}>{entry.oid}</p>{/if}
+        {#if entry.file}{@render copyValue(entry.file.path, '相対パス', entry.file.path + (entry.file.line === null ? '' : ':' + entry.file.line))}{/if}
+        {#if summary && entry.oid}{@render copyValue(entry.oid, 'コミットID')}{/if}
         {#each entry.messages as message (message.id)}
           <article transition:slideView>
             <div class="byline">
@@ -78,6 +93,10 @@
     {#if summary && !entries.length && !loading && !error}<p class="meta" transition:slideView>会話はまだありません</p>{/if}
   </div>
 </aside>
+
+{#snippet copyValue(value: string, label: string, display = value)}
+  <p class="sha copy-value"><span class="copyable">{display}</span><CopyButton {value} {label} {copyText} /></p>
+{/snippet}
 
 <style>
   aside { display: flex; flex-direction: column; height: 100%; }

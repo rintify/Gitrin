@@ -1,19 +1,23 @@
-import { graphOrigin, lanePitch, rowPitch, type Point } from './graphViewport.ts'
+import { branchLabelPitch, graphOrigin, lanePitch, rowPitch, type Point } from './graphViewport.ts'
 import type { PullGraphData, PullMerge } from '../github/pullRequests.ts'
 import type { Branch, DefaultBranchTips, WorktreeChanges } from '../api.ts'
 
 export interface TopologyNode { oid: string; parents: string[] }
-export type GraphBranch = Pick<Branch, 'reference' | 'oid' | 'name' | 'remote'>
+export type GraphBranch = Pick<Branch, 'reference' | 'oid' | 'name' | 'remote'> & Partial<Pick<Branch, 'upstream'>>
 export type GraphNode = {
   x: number; y: number; color: number; remote: boolean; parents: number
   dimmed?: boolean; githubOnly?: boolean; incomingLeft?: boolean; incomingRight?: boolean
   changesPath?: string
-} & ({ oid: string | null; branch?: undefined } | { oid: null; branch: GraphBranch })
+} & ({ oid: string | null; branch?: undefined; branchAliases?: undefined }
+  | { oid: null; branch: GraphBranch; branchAliases?: GraphBranch[] })
 
 export const branchNodeKey = (reference: string) => 'branch:' + reference
 export const changesNodeKey = (path: string) => 'changes:' + path
 export const graphNodeKey = ({ oid, branch, changesPath }: GraphNode) =>
   branch ? branchNodeKey(branch.reference) : changesPath !== undefined ? changesNodeKey(changesPath) : oid ?? ''
+
+export const graphNodeHasKey = (node: GraphNode, key: string) =>
+  graphNodeKey(node) === key || !!node.branchAliases?.some(branch => branchNodeKey(branch.reference) === key)
 
 export function checkoutNodeKey(branch: string | null, head: string | null, refs: ReadonlyMap<string, GraphBranch>) {
   return branch && head && refs.get(branch)?.oid === head ? branchNodeKey(branch) : head
@@ -123,6 +127,66 @@ function layoutLanes(tracks: LaneSpan[]) {
     occupied.push(track)
   }
   return lanes
+}
+
+// An adjacent column swap only changes crossings at connectors ending in those
+// two columns. Compare disjoint pairs in alternating passes to bound layout time.
+function reduceLaneCrossings(tracks: Track[], laneCount: number, depth: Uint32Array,
+  trackOf: Int32Array, forks: Map<number, Route[]>, merges: Map<number, Route[]>, origin: Set<number>) {
+  if (laneCount < 2) return
+  const columns = Array.from({ length: laneCount }, () => [] as Track[])
+  const top = tracks.map(track => depth[track.top])
+  const bottom = tracks.map(track => depth[track.bottom])
+  const connections = tracks.map(() => [] as { other: Track; row: number }[])
+  for (const rows of [forks, merges]) {
+    for (const [row, routes] of rows) {
+      const crossingRow = rows === forks ? row - .5 : row
+      for (const { child, parent } of routes) {
+        const a = tracks[trackOf[child]]
+        const b = tracks[trackOf[parent]]
+        connections[a.color].push({ other: b, row: crossingRow })
+        connections[b.color].push({ other: a, row: crossingRow })
+        top[b.color] = Math.min(top[b.color], crossingRow)
+        bottom[a.color] = Math.max(bottom[a.color], crossingRow)
+      }
+    }
+  }
+  for (const track of tracks) columns[track.lane].push(track)
+  for (const column of columns) column.sort((a, b) => a.start - b.start)
+  function crossingChange(column: Track[], neighbor: Track[], direction: number) {
+    let change = 0
+    for (const track of column) {
+      for (const { other, row } of connections[track.color]) {
+        if (other.lane === neighbor[0].lane) continue
+        const rail = neighbor[atOrBelow(neighbor, row, item => bottom[item.color])]
+        if (rail && top[rail.color] < row && row < bottom[rail.color]) {
+          change += direction * Math.sign(other.lane - track.lane) > 0 ? -1 : 1
+        }
+      }
+    }
+    return change
+  }
+  const originCount = (column: Track[]) => column.reduce((sum, track) => sum + Number(origin.has(track.color)), 0)
+  const weights = columns.map(originCount)
+  let idle = 0
+  for (let pass = 0; pass < 16 && idle < 2; pass++) {
+    let moved = false
+    for (let i = pass % 2; i + 1 < laneCount; i += 2) {
+      const left = columns[i]
+      const right = columns[i + 1]
+      const change = crossingChange(left, right, 1) + crossingChange(right, left, -1)
+      if (change > 0 || (change === 0 && (left.some(track => track.color === 0) || weights[i] >= weights[i + 1]))) continue
+      columns[i] = right
+      columns[i + 1] = left
+      for (const track of right) track.lane = i
+      for (const track of left) track.lane = i + 1
+      const leftWeight = weights[i]
+      weights[i] = weights[i + 1]
+      weights[i + 1] = leftWeight
+      moved = true
+    }
+    idle = moved ? 0 : idle + 1
+  }
 }
 
 export const mergeArrowHalfHeight = 7
@@ -322,8 +386,32 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   defaultBranchTips: DefaultBranchTips | null = null, removed?: Set<string>, pullMerges?: PullMerge[], virtual?: VirtualNodes) {
   const combined = pullMerges?.length ? withPullMerges(topology, pullMerges) : undefined
   const branchByKey = new Map(virtual?.branches.map(branch => [branchNodeKey(branch.reference), branch]))
+  const tracking = new Map<string, GraphBranch[]>()
+  for (const branch of branchByKey.values()) {
+    if (branch.remote || !branch.upstream?.startsWith('refs/remotes/origin/')) continue
+    const upstream = branchByKey.get(branchNodeKey(branch.upstream))
+    if (!upstream?.remote || upstream.oid !== branch.oid) continue
+    const group = tracking.get(upstream.reference) ?? [upstream]
+    group.push(branch)
+    tracking.set(upstream.reference, group)
+  }
+  const aliasesByKey = new Map<string, GraphBranch[]>()
+  const aliasKeys = new Map<string, string>()
+  for (const group of tracking.values()) {
+    const primary = group.find(branch => branch.reference === defaultBranchTips?.localReference)
+      ?? group[1]
+    const key = branchNodeKey(primary.reference)
+    const aliases = [...group.slice(1).filter(branch => branch !== primary), group[0]]
+    aliasesByKey.set(key, aliases)
+    for (const alias of aliases) {
+      const aliasKey = branchNodeKey(alias.reference)
+      aliasKeys.set(aliasKey, key)
+      branchByKey.delete(aliasKey)
+    }
+  }
+  const layoutKey = (key: string) => aliasKeys.get(key) ?? key
   const changesByKey = new Map(virtual?.changes.map(change => [changesNodeKey(change.path), change]))
-  const input = [...changesByKey].map(([oid, { parents }]) => ({ oid, parents }))
+  const input = [...changesByKey].map(([oid, { parents }]) => ({ oid, parents: parents.map(layoutKey) }))
   for (const [key, branch] of branchByKey) input.push({ oid: key, parents: [branch.oid] })
   const records = input.concat(combined?.topology ?? topology)
   // A commit always sorts before its parents. Use the OID to break ties independently of rev-list's roots.
@@ -338,7 +426,9 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     generation.get(b.oid)! - generation.get(a.oid)! || (a.oid < b.oid ? -1 : Number(a.oid > b.oid)))
   const byOid = new Map(records.map(({ oid }, index) => [oid, index]))
   const removedKey = virtual?.removedReference && branchNodeKey(virtual.removedReference)
-  const removing = removed?.size || removedKey ? records.map(({ oid }) => oid === removedKey || !!removed?.has(oid)) : undefined
+  const removesBranchNode = removedKey && !aliasesByKey.has(layoutKey(removedKey))
+  const removing = removed?.size || removesBranchNode
+    ? records.map(({ oid }) => (removesBranchNode && oid === removedKey) || !!removed?.has(oid)) : undefined
   const parents = records.map(record => record.parents
     .map(oid => byOid.get(oid) ?? -1))
   const published = new Uint8Array(records.length)
@@ -369,7 +459,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   const remoteDefault = defaultBranchTips?.remote == null ? undefined : byOid.get(defaultBranchTips.remote)
   const remoteReference = defaultBranchTips?.remoteReference
   const remoteNode = remoteReference && remoteDefault !== undefined
-    ? byOid.get(branchNodeKey(remoteReference)) : undefined
+    ? byOid.get(layoutKey(branchNodeKey(remoteReference))) : undefined
   // Seed the first track with the named remote ref, including its arrow and first-parent history.
   let defaultIndex = remoteNode ?? remoteDefault ?? localDefault
   if (remoteNode === undefined && localDefault !== undefined && remoteDefault !== undefined) {
@@ -473,6 +563,14 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     })
   }
   const laneCount = layoutLanes(tracks)
+  const originTracks = new Set<number>()
+  for (const branch of virtual?.branches ?? []) {
+    if (branch.remote && branch.reference.startsWith('refs/remotes/origin/')) {
+      originTracks.add(trackOf[byOid.get(layoutKey(branchNodeKey(branch.reference)))!])
+      originTracks.add(trackOf[byOid.get(branch.oid)!])
+    }
+  }
+  reduceLaneCrossings(tracks, laneCount, depth, trackOf, forks, merges, originTracks)
 
   // One horizontal line per parent and side. Disjoint spans can use the same height.
   function groupRoutes(rows: Map<number, Route[]>) {
@@ -520,6 +618,11 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   }
   const offsets = new Uint32Array(records.length)
   const y = new Float64Array(maxDepth + 1)
+  const extraLabelSpace = new Map<number, number>()
+  for (const [key, aliases] of aliasesByKey) {
+    const row = depth[byOid.get(key)!]
+    extraLabelSpace.set(row, Math.max(extraLabelSpace.get(row) ?? 0, aliases.length * branchLabelPitch))
+  }
   let previousBottom = graphOrigin.y - rowPitch
   for (let row = 0; row < y.length; row++) {
     const forksHere = forkRows.get(row)?.levels ?? 0
@@ -533,7 +636,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       occupied.push({ right: item.right, level })
       offsets[item.index] = level * lineSpacing
     }
-    previousBottom = y[row] + Math.max(0, levels - 1) * lineSpacing
+    previousBottom = y[row] + Math.max(0, levels - 1) * lineSpacing + (extraLabelSpace.get(row) ?? 0)
   }
 
   // A branch ref alone can fork from a shared commit. Changes makes that fork active.
@@ -545,11 +648,12 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   const nodes: GraphNode[] = records.map(({ oid, parents }, index) => {
     const { lane, color } = tracks[trackOf[index]]
     const branch = branchByKey.get(oid)
+    const branchAliases = aliasesByKey.get(oid)
     const position = { x: laneX(lane), y: y[depth[index]] + offsets[index], color,
-      remote: branch?.remote ?? !!published[index],
+      remote: branch ? branch.remote || !!branchAliases?.some(alias => alias.remote) : !!published[index],
       parents: combined?.gitParents.get(oid)?.length ?? parents.length }
     const change = changesByKey.get(oid)
-    const node = branch ? { ...position, oid: null, branch, dimmed: dimmedBranches.has(index) }
+    const node = branch ? { ...position, oid: null, branch, branchAliases, dimmed: dimmedBranches.has(index) }
       : change ? { ...position, oid: null, changesPath: change.path } : { ...position, oid }
     byLane[lane].push(node)
     return node
@@ -789,7 +893,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     return { nodes: visibleNodes, strokes }
   }
 
-  function locate(key: string) { return key ? nodes[byOid.get(key) ?? -1] : undefined }
+  function locate(key: string) { return key ? nodes[byOid.get(layoutKey(key)) ?? -1] : undefined }
   function deletionBounds(key: string): (GraphBounds & { tip: Point }) | undefined {
     const tip = locate(key)
     if (!tip) return

@@ -1,10 +1,13 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
+  import type { CopyText } from '../clipboard'
   import { selectionLabel, type Selection } from '../api'
   import Icon from '../ui/Icon.svelte'
+  import CopyButton from '../ui/CopyButton.svelte'
 
-  let { kind, source, target, commitTitle, picker, swap, emptyLabel }: {
+  let { kind, source, target, commitTitle, picker, swap, emptyLabel, copyText }: {
     kind: 'compare' | 'merge'; source: Selection; target?: Selection | null
+    copyText?: CopyText
     commitTitle?: (oid: string) => string | undefined; picker?: Snippet; swap?: () => void; emptyLabel?: string
   } = $props()
   const merging = $derived(kind === 'merge')
@@ -31,6 +34,7 @@
     <span class="value" title={selection?.kind === 'commit' ? [subject, selection.oid].filter(Boolean).join(' · ') : value}>
       <Icon name={selection?.kind ?? (merging ? 'branch' : 'target')} size={14} />
       <strong class="truncate">{subject || value || emptyLabel || 'グラフで選択'}</strong>
+      {#if selection?.kind === 'commit'}<CopyButton value={selection.oid} label="コミットID" {copyText} />{/if}
     </span>
     {/if}
   </div>
@@ -43,7 +47,7 @@
   .selectable:hover { background: #262625; border-color: var(--color-change); }
   .role { display: block; color: #aaa; font-size: 10px; line-height: 15px; }
   .role code { margin-left: 6px; color: var(--dim); font-size: 10px; }
-  .value { display: flex; align-items: center; gap: 6px; height: 20px; }
+  .value { display: flex; align-items: center; gap: 6px; min-height: 24px; }
   .value :global(svg) { flex: none; color: #aaa; }
   .value strong { flex: 1; font: 550 12px/18px var(--mono); }
   .pending strong { color: #b8b8b8; font: 12px var(--sans); }

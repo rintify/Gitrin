@@ -1,14 +1,16 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import Icon from './Icon.svelte'
 
-  let { kind = 'commit', subject }: {
-    kind?: 'commit' | 'branch' | 'compare' | 'worktree'; subject: string
+  let { kind = 'commit', subject, action }: {
+    kind?: 'commit' | 'branch' | 'compare' | 'worktree'; subject: string; action?: Snippet
   } = $props()
 </script>
 
 <header class="inspector-bar">
   <Icon name={kind} size={14} />
   <strong class="truncate" title={subject}>{subject}</strong>
+  {@render action?.()}
 </header>
 
 <style>

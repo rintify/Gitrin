@@ -1,6 +1,8 @@
 <script lang="ts">
   import { shortOid, shortRef, type Branch, type Snapshot } from '../api'
   import type { CopyText } from '../clipboard'
+  import CopyButton from '../ui/CopyButton.svelte'
+  import GitHubLink from '../github/GitHubLink.svelte'
   import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitList from '../history/CommitList.svelte'
 
@@ -11,17 +13,31 @@
 </script>
 
 <section class="branch-overview appear" aria-label="ブランチの詳細">
-  <InspectorHeader kind="branch" subject={branch.name} />
+  <InspectorHeader kind="branch" subject={branch.name}>
+    {#snippet action()}
+      {#if branch.remote && snapshot.remotes.length}
+        <GitHubLink kind="branch" value={branch.reference} {communication} {report} />
+      {/if}
+    {/snippet}
+  </InspectorHeader>
   <div class="branch-info">
     <div class="branch-status">
       <span>{branch.remote ? 'リモートブランチ' : 'ローカルブランチ'}</span>
       {#if snapshot.branch === branch.reference}<strong>現在のブランチ</strong>{/if}
     </div>
     <dl>
-      <dt>先端コミット</dt><dd><code title={branch.oid}>{shortOid(branch.oid)}</code></dd>
+      <dt>先端コミット</dt>
+      <dd class="copy-value">
+        <code class="copyable" title={branch.oid}>{shortOid(branch.oid)}</code>
+        <CopyButton value={branch.oid} label="コミットID" {copyText} />
+      </dd>
       {#if !branch.remote}<dt>追跡先</dt><dd>{branch.upstream ? shortRef(branch.upstream) : '未設定'}</dd>{/if}
       {#each snapshot.worktrees.filter(tree => tree.branch === branch.reference) as tree (tree.path)}
-        <dt>ワークツリー</dt><dd class="copyable">{tree.path}</dd>
+        <dt>ワークツリー</dt>
+        <dd class="copy-value">
+          <span class="copyable" title={tree.path}>{tree.path}</span>
+          <CopyButton value={tree.path} label="ワークツリーのパス" {copyText} />
+        </dd>
       {/each}
     </dl>
   </div>

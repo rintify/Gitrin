@@ -1,12 +1,14 @@
 <script lang="ts">
   import type { Branch, Selection } from '../api'
+  import type { CopyText } from '../clipboard'
   import RevisionPair from '../commits/RevisionPair.svelte'
   import Dropdown from '../ui/Dropdown.svelte'
   import Icon from '../ui/Icon.svelte'
   import { fadeView } from '../ui/motion'
 
-  let { kind, source, target, commitTitle, candidates, selectTarget, cancel, execute, busy }: {
+  let { kind, source, target, commitTitle, copyText, candidates, selectTarget, cancel, execute, busy }: {
     kind: 'merge' | 'compare'; source: Selection; target: Branch | undefined
+    copyText: CopyText
     commitTitle: (oid: string) => string | undefined
     candidates: Branch[]; selectTarget: (reference: string) => void
     cancel: () => void; execute: () => void; busy: boolean
@@ -24,7 +26,7 @@
     </div>
   </div>
   <div class="route">
-    <RevisionPair {kind} {source} {commitTitle} target={target && { kind: 'branch', reference: target.reference }}
+    <RevisionPair {kind} {source} {commitTitle} {copyText} target={target && { kind: 'branch', reference: target.reference }}
       emptyLabel={merging ? 'ブランチを選択' : 'グラフで選択'} picker={merging ? branchPicker : undefined} />
   </div>
   <div class="actions">

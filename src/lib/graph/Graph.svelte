@@ -3,11 +3,11 @@
   import { crossfade } from 'svelte/transition'
   import * as api from '../api'
   import type { Branch, BranchDeletionPreview, GraphLabel, RunAction, Selection, Snapshot } from '../api'
-  import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
+  import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import { graphTransition, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
   import { drawGraphEdges } from './drawGraphEdges'
-  import { branchArrow, graphOrigin, initialCamera, lanePitch, midpoint, revealOffset, zoomCamera, type Camera, type Point } from './graphViewport'
+  import { branchArrow, branchLabelPitch, graphOrigin, initialCamera, lanePitch, midpoint, revealOffset, zoomCamera, type Camera, type Point } from './graphViewport'
   import { askConfirm, askText } from '../ui/dialog'
   import type { CopyText } from '../clipboard'
   import { createPullRequestGraph } from '../github/pullRequestGraph.svelte'
@@ -20,6 +20,7 @@
   import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Icon from '../ui/Icon.svelte'
+  import CopyButton from '../ui/CopyButton.svelte'
   import Avatar from '../ui/Avatar.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import Dropdown from '../ui/Dropdown.svelte'
@@ -149,6 +150,7 @@
   const retainedByPull = $derived(new Set(sentPulls?.commits.map(commit => commit.oid)))
   let pullContext = ''
   const selectedNumber = $derived(pullPanel && 'number' in pullPanel ? pullPanel.number : undefined)
+  const githubCommunication = $derived(snapshot.remotes.length ? communication : undefined)
   const selectedPull = $derived(pulls.requests.find(pull => pull.summary.number === selectedNumber))
   const panelOid = $derived(pullPanel && 'oid' in pullPanel ? pullPanel.oid : undefined)
   const anchorKey = $derived.by(() => {
@@ -276,7 +278,7 @@
     const extraHeads = worktreeHeads
     const changes = Array.from(changesByPath.values(), ({ path, branch, head, mergeHeads }) => ({ path, branch, head, mergeHeads }))
     const updated = JSON.stringify([current.root, current.branch, current.head, current.defaultBranchTips,
-      current.branches.map(branch => [branch.reference, branch.oid]), extraHeads, changes,
+      current.branches.map(branch => [branch.reference, branch.oid, branch.upstream]), extraHeads, changes,
       worktrees.map(tree => [tree.path, tree.branch, tree.head])])
     if (updated !== fingerprint) {
       fingerprint = updated
@@ -308,7 +310,7 @@
   $effect(() => {
     const request = arrived
     if (!visible || loading || !request?.target || request.id !== pendingSeek?.id) return
-    if (!frame.nodes.some(node => graphNodeKey(node) === request.key && !node.leaving && node.opacity !== 0)) return
+    if (!frame.nodes.some(node => graphNodeHasKey(node, request.key) && !node.leaving && node.opacity !== 0)) return
     const target = request.target
     untrack(() => {
       finishSeek()
@@ -481,7 +483,7 @@
       markReady()
     }
     instance.onerror = () => failed('コミットグラフを読み込めませんでした')
-    const graphBranches = current.branches.map(({ reference, name, oid, remote }) => ({ reference, name, oid, remote }))
+    const graphBranches = current.branches.map(({ reference, name, oid, remote, upstream }) => ({ reference, name, oid, remote, upstream }))
     const tips = Array.from(new Set([
       ...(current.head ? [current.head] : []),
       ...graphBranches.map(branch => branch.oid), ...extraHeads,
@@ -869,9 +871,13 @@
       return items
     }
     const details: MenuItem = { label: '詳細を表示', icon: selection.kind === 'branch' ? 'branch' : 'commit', action: () => choose(selection) }
-    const external: MenuItem = { label: 'GitHub で開く', icon: 'external', action: () => api.external('commit', selectionOid(selection) ?? undefined).catch(report) }
-    if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) return [details, external]
     const branch = selection.kind === 'branch' ? branches.get(selection.reference) : undefined
+    const external: MenuItem = {
+      label: 'GitHub で開く', icon: 'external', disabled: !githubCommunication,
+      action: () => branch?.remote ? api.external('branch', branch.reference).catch(report)
+        : api.external('commit', selectionOid(selection) ?? undefined).catch(report),
+    }
+    if (selection.kind === 'commit' && graph.nodes.some(node => node.oid === selection.oid && node.githubOnly)) return [details, external]
     const items: MenuItem[] = [
       details,
       { label: 'ここから比較', icon: 'compare', action: () => startOperation('compare', selection) },
@@ -922,9 +928,13 @@
   }
 
   const worktreeMarkerOffset = (node: GraphNode) => node.incomingLeft ? -18 : 0
+  function nodeWorktrees(node: GraphNode) {
+    const trees = worktreesAt.get(graphNodeKey(node)) ?? []
+    if (!node.branchAliases) return trees
+    return trees.concat(node.branchAliases.flatMap(branch => worktreesAt.get(branchNodeKey(branch.reference)) ?? []))
+  }
   const worktreeMarkers = $derived(frame.nodes.flatMap(node => {
-    const key = graphNodeKey(node)
-    return !node.leaving && (key === shownHead || worktreesAt.has(key))
+    return !node.leaving && ((shownHead && graphNodeHasKey(node, shownHead)) || nodeWorktrees(node).length)
       ? [{ x: node.x, y: node.y + worktreeMarkerOffset(node) }] : []
   }).sort((a, b) => a.y - b.y))
   const pullBadgeHeight = 18
@@ -947,7 +957,8 @@
   function nodeLabelOffset(node: GraphNode) {
     const halfHeight = 10
     const center = node.incomingRight ? -19 : 0
-    return belowWorktreeMarkers(node, center - halfHeight, 2 * halfHeight) + halfHeight
+    const height = 2 * halfHeight + (node.branchAliases?.length ?? 0) * branchLabelPitch
+    return belowWorktreeMarkers(node, center - halfHeight, height) + halfHeight
   }
 
   function screenPoint(point: Point): Point {
@@ -958,7 +969,7 @@
     const selectedKey = single?.kind === 'branch' ? branchNodeKey(single.reference) : single?.oid
     for (const key of [selectedKey, selectedWorktree && targetKey({ kind: 'worktree', path: selectedWorktree }), shownHead]) {
       if (!key) continue
-      const node = graph.nodes.find(item => graphNodeKey(item) === key)
+      const node = graph.nodes.find(item => graphNodeHasKey(item, key))
       if (!node) continue
       const point = screenPoint(node)
       if (point.x >= 0 && point.x < width && point.y >= 0 && point.y < height) return point
@@ -1076,7 +1087,7 @@
 
 <div class="graph" class:merge-picking={!!mergeSource}>
   {#if operation}
-    <GraphOperationBar kind={operation.kind} source={operation.source} target={mergeTarget} {candidates} {commitTitle}
+    <GraphOperationBar kind={operation.kind} source={operation.source} target={mergeTarget} {candidates} {commitTitle} {copyText}
       {selectTarget} cancel={cancelOperation} execute={executeMerge} {busy} />
   {/if}
   <div class="graph-canvas-region">
@@ -1096,10 +1107,9 @@
     {#if deletion?.ready}
       <canvas class="deletion-edges" transition:fadeView bind:this={deletionCanvas} aria-hidden="true"></canvas>
     {/if}
-    <div class="world" class:overview style:--unit={camera.scale + 'px'} style:--pr-badge-height={pullBadgeHeight}>
+    <div class="world" class:overview style:--unit={camera.scale + 'px'} style:--pr-badge-height={pullBadgeHeight} style:--branch-label-pitch={branchLabelPitch}>
       {#each frame.nodes as node (graphNodeKey(node))}
         {@const point = screenPoint(node)}
-        {@const key = graphNodeKey(node)}
         {@const labelY = nodeLabelOffset(node)}
         <div class="vertex" style:--label-y={labelY}
           inert={node.leaving || node.opacity === 0} style:opacity={node.opacity} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(node.color)}>
@@ -1115,53 +1125,56 @@
               <span class="node-label"><span class="truncate">{title}</span></span>
             </button>
           {:else}
-            {@const branch = node.branch}
             {@const oid = node.oid}
-            {@const selection: Selection = branch ? { kind: 'branch', reference: branch.reference } : { kind: 'commit', oid: oid! }}
-            {@const anchor = branch ? key : 'commit:' + oid}
-            {@const selected = selectionIndex(selection) !== -1 || anchorKey === anchor}
-            {@const role = roleLabel(selection)}
-            {@const head = key === shownHead}
-            {@const trees = worktreesAt.get(key) ?? []}
+            {@const head = !!shownHead && graphNodeHasKey(node, shownHead)}
+            {@const trees = nodeWorktrees(node)}
             {@const missingCurrentTree = head && !trees.some(tree => tree.path === snapshot.root)}
             {@const remoteCommit = oid ? pulls.labels.get(oid) : undefined}
             {@const label = oid ? labels.get(oid) ?? (remoteCommit && {
               oid: remoteCommit.oid, title: remoteCommit.messageHeadline, author: remoteCommit.author?.name ?? '',
             }) : undefined}
             {@const count = oid ? pulls.envelopes.get(oid)?.reduce((sum, entry) => sum + entry.messages.length, 0) ?? 0 : 0}
-            {@const description = branch ? branch.name + ' · ブランチ' : (label?.title || api.shortOid(oid!)) + ' · ' + api.shortOid(oid!)}
-            {@const target = !!branch && canMergeInto(branch)}
-            <div class="commit-row">
-              <button class="node" data-anchor={anchor} class:heads={head}
-                class:branch-node={!!branch} class:remote-branch={branch?.remote} class:dimmed-branch={node.dimmed} class:selected={selected} class:endpoint={!!role} class:target
-                class:published={!branch && (node.remote || node.githubOnly)} class:pr-highlight={!!oid && highlighted.has(oid)}
-                class:merge-node={node.parents > 1}
-                class:removing={branch ? deletion?.ready && branch.reference === deletion.branch.reference : !!oid && deletingOids.has(oid)}
-                title={branch?.reference ?? description}
-                aria-label={description + (head ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
-                aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected || (!!branch && branch.reference === operation?.target)}
-                disabled={mergeSource ? !target || busy : !!operation && node.githubOnly}
-                onclick={event => clickNode(event, selection)}
-                oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
-                {#if branch}
-                  {@const { halfWidth, tip, tail, notch, strokeWidth } = branchArrow}
-                  <svg class="node-dot branch-arrow" viewBox={[-halfWidth, tip, 2 * halfWidth, tail - tip].join(' ')} stroke-width={strokeWidth} aria-hidden="true">
-                    <polygon points={`0,${tip} ${halfWidth},${tail} 0,${notch} ${-halfWidth},${tail}`} />
-                  </svg>
-                {:else}
-                  <span class="node-dot" aria-hidden="true"></span>
-                {/if}
-                <span class="node-label">
-                  {#if branch}<Icon name="branch" size={14 * camera.scale} />
-                  {:else if label}<Avatar name={label.author} size={18 * camera.scale} online={communication && visible}
-                    profile={remoteCommit?.author?.user?.avatarUrl} />{/if}
-                  <span class="truncate">{branch ? branch.name : label ? label.title || 'メッセージなし' : api.shortOid(oid!)}</span>
-                </span>
-                {#if role}<sup>{role}</sup>{/if}
-              </button>
+            {@const commitDescription = oid ? (label?.title || api.shortOid(oid)) + ' · ' + api.shortOid(oid) : ''}
+            <div class="commit-row" class:branch-labels={!!node.branchAliases}>
+              {#each [node.branch, ...(node.branchAliases ?? [])] as branch, index (branch?.reference)}
+                {@const selection: Selection = branch ? { kind: 'branch', reference: branch.reference } : { kind: 'commit', oid: oid! }}
+                {@const anchor = branch ? branchNodeKey(branch.reference) : 'commit:' + oid}
+                {@const selected = selectionIndex(selection) !== -1 || anchorKey === anchor}
+                {@const role = roleLabel(selection)}
+                {@const branchHead = branch ? anchor === shownHead : head}
+                {@const target = !!branch && canMergeInto(branch)}
+                {@const description = branch ? branch.name + ' · ブランチ' : commitDescription}
+                <button class="node" data-anchor={anchor} class:heads={branchHead}
+                  class:branch-node={!!branch} class:branch-alias={index > 0} class:remote-branch={!!branch && node.remote} class:dimmed-branch={node.dimmed} class:selected={selected} class:endpoint={!!role} class:target
+                  class:published={!branch && (node.remote || node.githubOnly)} class:pr-highlight={!!oid && highlighted.has(oid)}
+                  class:merge-node={node.parents > 1}
+                  class:removing={branch ? deletion?.ready && branch.reference === deletion.branch.reference : !!oid && deletingOids.has(oid)}
+                  title={branch?.reference ?? description}
+                  aria-label={description + (branchHead ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
+                  aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected || (!!branch && branch.reference === operation?.target)}
+                  disabled={mergeSource ? !target || busy : !!operation && node.githubOnly}
+                  onclick={event => clickNode(event, selection)}
+                  oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
+                  {#if branch && index === 0}
+                    {@const { halfWidth, tip, tail, notch, strokeWidth } = branchArrow}
+                    <svg class="node-dot branch-arrow" viewBox={[-halfWidth, tip, 2 * halfWidth, tail - tip].join(' ')} stroke-width={strokeWidth} aria-hidden="true">
+                      <polygon points={`0,${tip} ${halfWidth},${tail} 0,${notch} ${-halfWidth},${tail}`} />
+                    </svg>
+                  {:else if !branch}
+                    <span class="node-dot" aria-hidden="true"></span>
+                  {/if}
+                  <span class="node-label">
+                    {#if branch}<Icon name="branch" size={14 * camera.scale} />
+                    {:else if label}<Avatar name={label.author} size={18 * camera.scale} online={communication && visible}
+                      profile={remoteCommit?.author?.user?.avatarUrl} />{/if}
+                    <span class="truncate">{branch ? branch.name : label ? label.title || 'メッセージなし' : api.shortOid(oid!)}</span>
+                  </span>
+                  {#if role}<sup>{role}</sup>{/if}
+                </button>
+              {/each}
               {#if oid && count > 0}
                 <button class="pr-mail quiet" data-anchor={'mail:' + oid} data-graph-control title={count + ' 件の PR メッセージ'}
-                  aria-label={description + ' · ' + count + ' 件の PR メッセージ'} disabled={!!operation || !!deletion}
+                  aria-label={commitDescription + ' · ' + count + ' 件の PR メッセージ'} disabled={!!operation || !!deletion}
                   aria-pressed={anchorKey === 'mail:' + oid}
                   onclick={() => selectPullTarget({ oid, details: false })}>
                   <Icon name="mail" size={Math.max(10, 13 * camera.scale)} />{count}
@@ -1298,14 +1311,22 @@
           loading={conversationPulls.some(pull => pulls.reading === pull.summary.number)}
           error={failedConversation && pulls.errors.get(failedConversation.summary.number)}
           retry={() => failedConversation && pulls.retry(failedConversation.summary.number)}
-          showPull={openPull} {seek} {report} />
+          showPull={openPull} {seek} {report} {copyText} {githubCommunication} />
       {:else if inspectedWorktree}
         <section aria-label="ワークツリーの詳細">
           <InspectorHeader kind="worktree" subject={api.basename(inspectedWorktree.path)} />
           <dl class="worktree-details">
-            <dt>パス</dt><dd class="copyable">{inspectedWorktree.path}</dd>
+            <dt>パス</dt><dd class="copy-value">
+              <span class="copyable">{inspectedWorktree.path}</span>
+              <CopyButton value={inspectedWorktree.path} label="ワークツリーのパス" {copyText} />
+            </dd>
             <dt>ブランチ</dt><dd>{api.shortRef(inspectedWorktree.branch) || 'detached HEAD'}</dd>
-            <dt>HEAD</dt><dd><code title={inspectedWorktree.head}>{api.shortOid(inspectedWorktree.head)}</code></dd>
+            <dt>HEAD</dt><dd class="copy-value">
+              {#if inspectedWorktree.head}
+                <code class="copyable" title={inspectedWorktree.head}>{api.shortOid(inspectedWorktree.head)}</code>
+                <CopyButton value={inspectedWorktree.head} label="コミットID" {copyText} />
+              {/if}
+            </dd>
           </dl>
         </section>
       {:else if selectedBranch && single}
@@ -1315,7 +1336,7 @@
       {:else if single}
         {#key JSON.stringify(choice)}
           <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
-            comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {commitTitle} {copyText}
+            comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {commitTitle} {copyText} {githubCommunication}
             graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => setNodes([...choice].reverse())} clear={() => setNodes(choice.slice(-1))} />
         {/key}
       {/if}
@@ -1329,7 +1350,7 @@
 {#if manage && visible}
   <Modal title={manage === 'trees' ? 'ワークツリー' : 'ローカルブランチ'}
     icon={manage === 'trees' ? 'worktree' : 'branch'} wide onclose={() => manage = null}>
-    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} onRemoveWorktree={removeWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
+    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} {copyText} onRemoveWorktree={removeWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
   </Modal>
 {/if}
 {#if worktreeSource && visible}
@@ -1356,6 +1377,12 @@
     left: calc(-11 * var(--unit)); top: calc(-14 * var(--unit)); gap: calc(4 * var(--unit));
   }
   .commit-row .node { position: relative; left: auto; top: auto; }
+  .branch-labels { flex-direction: column; align-items: flex-start; gap: 0;
+    top: calc(-.5 * var(--branch-label-pitch) * var(--unit)); }
+  .branch-labels .node { height: calc(var(--branch-label-pitch) * var(--unit)); top: calc(var(--label-y) * var(--unit)); }
+  .branch-labels .node-label, .branch-labels .node sup { transform: none; }
+  .branch-labels .branch-arrow { transform: translateY(calc(-1 * var(--label-y) * var(--unit))); }
+  .branch-labels .branch-alias { padding-left: calc(28 * var(--unit)); }
   .pr-mail { pointer-events: auto; color: #d9c4ff; gap: 3px; min-height: 0; padding: 1px 3px;
     background: #181222; font: max(9px, calc(10 * var(--unit))) var(--mono); }
   .overview .pr-mail:not([aria-pressed="true"]) { display: none; }
@@ -1390,7 +1417,7 @@
   }
   .remote-branch .branch-arrow { fill: currentColor; }
   .dimmed-branch .branch-arrow { opacity: var(--dimmed-opacity); }
-  .branch-node.removing .branch-arrow { color: var(--deletion-color); }
+  .commit-row:not(.branch-labels) .branch-node.removing .branch-arrow { color: var(--deletion-color); }
   .worktree-markers { --marker-space: calc(132 * var(--unit)); --marker-gap: calc(5 * var(--unit));
     position: absolute; display: flex; align-items: center;
     width: max-content; max-width: var(--marker-space); gap: var(--marker-gap);
@@ -1426,16 +1453,20 @@
 
   .overview .node-label, .overview .pr-badges { display: none; }
   .overview :is(.heads,.selected,.target,.removing,.worktree-node) .node-label { display: flex; }
+  .overview .branch-labels:has(:is(.heads,.selected,.target,.removing)) .node-label { display: flex; }
+  .overview .branch-labels:not(:has(:is(.heads,.selected,.target,.removing))) .branch-alias { display: none; }
   .overview .pr-badges:has(.pr-badge.active) { display: flex; }
   .overview .node-dot:not(.branch-arrow) { width: calc(19 * var(--unit)); height: calc(19 * var(--unit)); margin-left: calc(-2.5 * var(--unit)); }
-  .deletion-edges, .node.removing .node-dot { animation: deletion-pulse 1.1s ease-in-out infinite; }
+  .deletion-edges, .commit-row:not(.branch-labels) .node.removing .node-dot,
+  .branch-labels .node.removing .node-label { animation: deletion-pulse 1.1s ease-in-out infinite; }
   .node.removing .node-label { color: var(--deletion-color); }
   .node.removing .node-dot:not(.branch-arrow) {
     border-color: var(--deletion-color); outline: 1px solid var(--deletion-color); outline-offset: 2px;
   }
   @keyframes deletion-pulse { 50% { opacity: .22; } }
   @media (prefers-reduced-motion: reduce) {
-    .deletion-edges, .node.removing .node-dot { animation: none; }
+    .deletion-edges, .commit-row:not(.branch-labels) .node.removing .node-dot,
+    .branch-labels .node.removing .node-label { animation: none; }
   }
   .graph-tools { position: absolute; top: 15px; left: 16px; right: 16px; display: grid; justify-items: center; pointer-events: none; }
   .graph-mode { grid-area: 1 / 1; pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 8px 9px 8px 14px; background: #eee; color: #080808; border-radius: 2px; box-shadow: 0 8px 22px #000b; }
@@ -1446,7 +1477,7 @@
   .graph-management { pointer-events: auto; }
   .graph-navigation { display: flex; flex-wrap: wrap; gap: 6px; pointer-events: auto; }
   .worktree-form { padding: 16px 20px 20px; width: min(480px, 85vw); }
-  .worktree-details { display: grid; grid-template-columns: max-content 1fr; gap: 5px 12px; margin: 12px; overflow-wrap: anywhere; }
+  .worktree-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 12px; overflow-wrap: anywhere; }
   .worktree-details dt { color: var(--muted); }
   .worktree-details dd { margin: 0; }
   .graph-controls { display: flex; align-items: center; gap: 2px; padding: 4px; pointer-events: auto; background: #151515; box-shadow: 0 0 0 1px #383838, 0 8px 24px #000; border-radius: 2px; }

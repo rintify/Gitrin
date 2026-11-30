@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { branchNodeKey, changesNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphBranch, type GraphStroke, type TopologyNode } from './graph.ts'
 import { graphTransition } from './graphMotion.ts'
-import { graphOrigin, revealOffset, rowPitch, zoomCamera } from './graphViewport.ts'
+import { graphOrigin, lanePitch, revealOffset, rowPitch, zoomCamera } from './graphViewport.ts'
 import { parseDiff } from '../diff/diff.ts'
 
 const commit = (oid: string, ...parents: string[]): TopologyNode => ({ oid, parents })
@@ -426,6 +426,41 @@ test('later work on a merged side branch forks at the merged parent in both grap
     assert.ok(strokes.some(stroke => stroke.arrow && !stroke.removing && stroke.y2 === merge.y
       && stroke.x1 === arrival.x2))
   }
+})
+
+test('crossing reduction keeps the default remote in the leftmost lane through nested merges', () => {
+  const rows = parseTopology('3 0 2\n2 1 0\n1 0\n0\n')
+  const remote = branch('origin/main', '1', true)
+  const tips = { local: null, remote: remote.oid, remoteReference: remote.reference }
+  const graph = layoutWorkspaceGraph(rows, [remote.oid], tips, [], [remote])
+  for (const key of [branchNodeKey(remote.reference), remote.oid]) {
+    assert.equal(graph.locate(key)?.x, graphOrigin.x)
+  }
+})
+
+test('a short sibling branch reuses the first side lane after crossing reduction', () => {
+  const rows = parseTopology('6 2\n5 2\n4 1\n3 0 1\n2 1\n1 0\n0\n')
+  const graph = layoutGraph(rows, [], { remote: '6', local: null })
+  assert.equal(graph.locate('6')?.x, graphOrigin.x)
+  assert.equal(graph.locate('5')?.x, graphOrigin.x + lanePitch)
+})
+
+test('a branch can pass an occupied middle column to use a free inner lane', () => {
+  const rows = parseTopology('7 1 2\n6 2 4\n5 0\n4 2\n3 2 1\n2 1\n1 0\n0\n')
+  const graph = layoutGraph(rows, [], { remote: '7', local: null })
+  assert.equal(graph.locate('7')?.x, graphOrigin.x)
+  assert.equal(graph.locate('5')?.x, graphOrigin.x + lanePitch)
+})
+
+test('a whole first-parent segment fits in the lane freed just above its first commit', () => {
+  const rows = parseTopology('5 3\n4 3\n3 2 1\n2 1\n1 0\n0\n')
+  const graph = layoutGraph(rows, [], { remote: '5', local: null })
+  const lane = graphOrigin.x + lanePitch
+  for (const oid of ['4', '1', '0']) assert.equal(graph.locate(oid)?.x, lane)
+  const top = graph.locate('1')!.y
+  const bottom = graph.locate('0')!.y
+  assert.ok(graph.view(all).strokes.some(stroke => stroke.x1 === lane && stroke.x2 === lane
+    && stroke.y1 <= top && stroke.y2 >= bottom))
 })
 
 test('origin wins a lane tie but stays outside a merge it would cross', () => {

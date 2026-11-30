@@ -133,7 +133,7 @@ function layoutLanes(tracks: LaneSpan[]) {
 // two columns. Compare disjoint pairs in alternating passes to bound layout time.
 function reduceLaneCrossings(tracks: Track[], laneCount: number, depth: Uint32Array,
   trackOf: Int32Array, forks: Map<number, Route[]>, merges: Map<number, Route[]>, origin: Set<number>) {
-  if (laneCount < 2) return
+  if (laneCount < 3) return
   const columns = Array.from({ length: laneCount }, () => [] as Track[])
   const top = tracks.map(track => depth[track.top])
   const bottom = tracks.map(track => depth[track.bottom])
@@ -171,11 +171,12 @@ function reduceLaneCrossings(tracks: Track[], laneCount: number, depth: Uint32Ar
   let idle = 0
   for (let pass = 0; pass < 16 && idle < 2; pass++) {
     let moved = false
-    for (let i = pass % 2; i + 1 < laneCount; i += 2) {
+    // Column zero is reserved for the primary first-parent history.
+    for (let i = 1 + pass % 2; i + 1 < laneCount; i += 2) {
       const left = columns[i]
       const right = columns[i + 1]
       const change = crossingChange(left, right, 1) + crossingChange(right, left, -1)
-      if (change > 0 || (change === 0 && (left.some(track => track.color === 0) || weights[i] >= weights[i + 1]))) continue
+      if (change > 0 || (change === 0 && weights[i] >= weights[i + 1])) continue
       columns[i] = right
       columns[i + 1] = left
       for (const track of right) track.lane = i
@@ -187,6 +188,64 @@ function reduceLaneCrossings(tracks: Track[], laneCount: number, depth: Uint32Ar
     }
     idle = moved ? 0 : idle + 1
   }
+}
+
+// Keep occupied stretches in place and fill each gap with whole tracks from
+// farther right. The minimum end in each subtree rules out tracks too long
+// for the gap without scanning every remaining branch.
+function compactLanes(tracks: Track[], laneCount: number) {
+  const pending = tracks.slice(1).sort((a, b) => a.start - b.start || a.lane - b.lane)
+  const columns = Array.from({ length: laneCount }, () => [] as Track[])
+  let width = 1
+  while (width < pending.length) width *= 2
+  const ends = new Float64Array(width * 2).fill(Infinity)
+  const positions = new Int32Array(tracks.length)
+  for (const [index, track] of pending.entries()) {
+    positions[track.color] = width + index
+    ends[width + index] = track.end
+    columns[track.lane].push(track)
+  }
+  for (let i = width - 1; i > 0; i--) ends[i] = Math.min(ends[i * 2], ends[i * 2 + 1])
+
+  function place(track: Track, lane: number) {
+    track.lane = lane
+    let i = positions[track.color]
+    ends[i] = Infinity
+    while (i > 1) {
+      i >>= 1
+      ends[i] = Math.min(ends[i * 2], ends[i * 2 + 1])
+    }
+  }
+
+  function firstFit(i: number, left: number, right: number, first: number, limit: number): Track | undefined {
+    if (right < first || ends[i] >= limit) return
+    if (left === right) return pending[left]
+    const mid = (left + right) >>> 1
+    return firstFit(i * 2, left, mid, first, limit) ?? firstFit(i * 2 + 1, mid + 1, right, first, limit)
+  }
+
+  let used = 1
+  for (let lane = 1; lane < laneCount; lane++) {
+    const anchors = columns[lane].filter(track => track.lane === lane)
+    for (const anchor of anchors) place(anchor, lane)
+    let start = -Infinity
+    for (let i = 0; i <= anchors.length; i++) {
+      const limit = anchors[i]?.start ?? Infinity
+      let first = atOrBelow(pending, start, track => track.start)
+      let track = firstFit(1, 0, width - 1, first, limit)
+      while (track) {
+        place(track, lane)
+        used = lane + 1
+        first = atOrBelow(pending, track.end + .5, item => item.start)
+        track = firstFit(1, 0, width - 1, first, limit)
+      }
+      if (i < anchors.length) {
+        used = lane + 1
+        start = anchors[i].end + .5
+      }
+    }
+  }
+  return used
 }
 
 export const mergeArrowHalfHeight = 7
@@ -558,11 +617,13 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
         track.start = Math.min(track.start, depth[child])
       } else {
         const track = tracks[trackOf[child]]
-        track.end = Math.max(track.end, depth[parent])
+        track.end = Math.max(track.end, depth[parent] - .5)
+        const base = tracks[trackOf[parent]]
+        base.start = Math.min(base.start, depth[parent] - .5)
       }
     })
   }
-  const laneCount = layoutLanes(tracks)
+  const initialLaneCount = layoutLanes(tracks)
   const originTracks = new Set<number>()
   for (const branch of virtual?.branches ?? []) {
     if (branch.remote && branch.reference.startsWith('refs/remotes/origin/')) {
@@ -570,7 +631,8 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       originTracks.add(trackOf[byOid.get(branch.oid)!])
     }
   }
-  reduceLaneCrossings(tracks, laneCount, depth, trackOf, forks, merges, originTracks)
+  reduceLaneCrossings(tracks, initialLaneCount, depth, trackOf, forks, merges, originTracks)
+  const laneCount = initialLaneCount > 2 ? compactLanes(tracks, initialLaneCount) : initialLaneCount
 
   // One horizontal line per parent and side. Disjoint spans can use the same height.
   function groupRoutes(rows: Map<number, Route[]>) {

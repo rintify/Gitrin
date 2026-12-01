@@ -255,6 +255,8 @@ pub enum Action {
         parent: Option<usize>,
     },
     Squash {
+        #[serde(default)]
+        expected: Option<HistoryTarget>,
         commits: Vec<String>,
         title: String,
         body: String,

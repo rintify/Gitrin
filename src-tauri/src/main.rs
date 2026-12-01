@@ -217,6 +217,22 @@ async fn check_history_rewrite(
 }
 
 #[tauri::command]
+async fn squash_candidates(window: WebviewWindow, expected: HistoryTarget) -> Result<Vec<String>> {
+    let repo = window.state::<AppState>().require(window.label())?;
+    worker(move || repo.squash_candidates(&expected)).await
+}
+
+#[tauri::command]
+async fn squash_messages(
+    window: WebviewWindow,
+    expected: HistoryTarget,
+    commits: Vec<String>,
+) -> Result<Vec<Draft>> {
+    let repo = window.state::<AppState>().require(window.label())?;
+    worker(move || repo.squash_messages(&expected, &commits)).await
+}
+
+#[tauri::command]
 async fn diff_files(
     window: WebviewWindow,
     state: State<'_, AppState>,
@@ -670,6 +686,8 @@ fn main() {
             other_unpushed_count,
             commit_info,
             check_history_rewrite,
+            squash_candidates,
+            squash_messages,
             diff_files,
             diff_text,
             diff_context,

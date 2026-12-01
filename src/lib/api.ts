@@ -131,7 +131,7 @@ export type Action =
   | { kind: 'reset_tracking'; root: string; directory?: string }
   | { kind: 'revert' | 'cherry_pick'; oid: string; parent: number | null }
   | { kind: 'revert_through'; oid: string; expected: HistoryTarget }
-  | ({ kind: 'squash'; commits: string[] } & Draft)
+  | ({ kind: 'squash'; commits: string[]; expected: HistoryTarget } & Draft)
   | { kind: 'move'; selection: Selection; create_tracking: boolean }
   | { kind: 'merge'; source: Selection; target: string }
   | { kind: 'create_branch'; name: string; start: Selection | null }
@@ -181,6 +181,9 @@ export const publishGithub = (name: string, login: string, isPrivate: boolean, e
   invoke<string>('publish_github', { name, login, private: isPrivate, expected })
 export const commit = (oid: string) => invoke<Commit>('commit_info', { oid })
 export const checkHistoryRewrite = (oid: string) => invoke<void>('check_history_rewrite', { oid })
+export const squashCandidates = (expected: HistoryTarget) => invoke<string[]>('squash_candidates', { expected })
+export const squashMessages = (expected: HistoryTarget, commits: string[]) =>
+  invoke<Draft[]>('squash_messages', { expected, commits })
 export const files = (source: DiffSource) => invoke<FileDiff[]>('diff_files', { source })
 export const diff = (source: DiffSource, file: FileDiff) =>
   invoke<string>('diff_text', { source, path: file.path, oldPath: file.oldPath })

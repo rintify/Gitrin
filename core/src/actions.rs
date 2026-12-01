@@ -219,10 +219,11 @@ impl Repository {
             Action::RevertThrough { oid, expected } => self.revert_through(&oid, &expected)?,
             Action::CherryPick { oid, parent } => self.pick("cherry-pick", &oid, parent)?,
             Action::Squash {
+                expected,
                 commits,
                 title,
                 body,
-            } => self.squash(commits, &title, &body)?,
+            } => self.squash(expected.as_ref(), &commits, &title, &body)?,
             Action::Move {
                 selection,
                 create_tracking,
@@ -267,7 +268,6 @@ impl Repository {
                 if repo.branch().as_deref() != Some(&target) {
                     repo.git.write(&["switch", "--no-guess", &branch.name])?;
                 }
-                out.worktree = Some(pathname(&repo.root)?.into());
                 repo.git
                     .write(&["merge", "--no-edit", "--no-autostash", &selection])?;
             }

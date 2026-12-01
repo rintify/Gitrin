@@ -826,7 +826,7 @@
         {/if}
       </div>
       <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}>
-        <Graph visible={page === 'Graph'} {communication} {snapshot} {busy} {run} {report} {openWorktree}
+        <Graph visible={page === 'Graph'} {communication} {snapshot} {draft} {busy} {run} {report} {openWorktree}
           locate={shownPage === 'Graph' ? locate : null} {showWorktreeChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} />
       </div>
       </div>

@@ -4,7 +4,9 @@
   import * as api from '../api'
   import { openHarness } from '../ai/api'
   import { openWorktree as openInIde } from '../ide/api'
-  import type { Branch, BranchDeletionPreview, EditBranchAction, GraphLabel, RunAction, Selection, Snapshot } from '../api'
+  import type { Branch, BranchDeletionPreview, Draft, EditBranchAction, GraphLabel, RunAction, Selection, Snapshot } from '../api'
+  import { createHistoryEdits, type HistoryContext } from '../history/historyEdits.svelte'
+  import { remoteTipKey } from '../repositoryRefs'
   import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import { graphTransition, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
@@ -35,8 +37,8 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, snapshot, communication, busy, run, report, locate, onready, openWorktree, showWorktreeChanges, onsearchpath, copyText }: {
-    visible: boolean; snapshot: Snapshot; communication: boolean; busy: boolean; run: RunAction
+  let { visible, snapshot, draft, communication, busy, run, report, locate, onready, openWorktree, showWorktreeChanges, onsearchpath, copyText }: {
+    visible: boolean; snapshot: Snapshot; draft: Draft; communication: boolean; busy: boolean; run: RunAction
     openWorktree: (path: string, newWindow: boolean) => Promise<boolean>
     showWorktreeChanges: (path: string) => void
     onsearchpath: (path: string) => void
@@ -71,8 +73,29 @@
   let loadingLabels = $state(false)
   let locating = $state(false)
   let inspector = $state(false)
-  let operation = $state.raw<{ kind: 'compare' | 'merge'; source: Selection; target?: string } | null>(null)
-  const mergeSource = $derived(operation?.kind === 'merge' ? operation.source : null)
+  type SelectionOperation = { kind: 'compare' | 'merge'; source: Selection; target?: string }
+  type SquashOperation = {
+    kind: 'squash'; context: HistoryContext; remoteTips: string
+    candidates: Map<string, number> | null; selected: ReadonlySet<string>; preparing: boolean
+  }
+  let operation = $state.raw<SelectionOperation | SquashOperation | null>(null)
+  const selectionOperation = $derived(operation?.kind !== 'squash' ? operation : null)
+  const squash = $derived(operation?.kind === 'squash' ? operation : null)
+  const mergeSource = $derived(selectionOperation?.kind === 'merge' ? selectionOperation.source : null)
+  const remoteTips = $derived(remoteTipKey(snapshot.branches))
+  const squashBlocked = $derived(snapshot.operation ? '進行中の操作を続行または中止してください'
+    : snapshot.changes.length ? '未コミットの変更をコミットまたは Stash してください' : undefined)
+  const squashReady = $derived.by(() => {
+    if (!squash?.candidates || squash.selected.size < 2) return false
+    let first = Infinity
+    let last = -1
+    for (const oid of squash.selected) {
+      const index = squash.candidates.get(oid)!
+      first = Math.min(first, index)
+      last = Math.max(last, index)
+    }
+    return last - first + 1 === squash.selected.size
+  })
   type PullTarget = { number: number; anchorKey: string } | { oid: string; details: boolean }
   type GraphSelection = { kind: 'nodes'; nodes: Selection[] } | { kind: 'worktree'; path: string } | { kind: 'pull'; target: PullTarget }
   let selection = $state.raw<GraphSelection | null>(null)
@@ -82,6 +105,8 @@
   type MenuTarget = Selection | Extract<GraphTarget, { kind: 'worktree' }>
   const contextMenu = createContextMenu<MenuTarget>()
   const menu = $derived(contextMenu.current)
+  const historyEdits = createHistoryEdits(() => ({ snapshot, draft, busy }),
+    () => visible && menu && isUndoTarget(menu.item) ? snapshot.head : null, action => run(action), error => report(error))
   let deletion = $state.raw<{ id: number; branch: Branch; plan?: BranchDeletionPreview; ready?: boolean } | null>(null)
   let deletionCancel = $state<HTMLButtonElement>()
   let deletionId = 0
@@ -143,7 +168,7 @@
   const worktreesByPath = $derived(new Map(worktrees.map(tree => [tree.path, tree])))
   const inspectedWorktree = $derived(selectedWorktree ? worktreesByPath.get(selectedWorktree) : undefined)
   const worktreeHeads = $derived(extraWorktreeHeads(worktrees, snapshot))
-  const mergeTarget = $derived(operation?.target ? branches.get(operation.target) : undefined)
+  const mergeTarget = $derived(selectionOperation?.target ? branches.get(selectionOperation.target) : undefined)
   const candidates = $derived(mergeSource ? snapshot.branches.filter(branch => canMergeInto(branch)) : [])
   const selectedBranch = $derived(!comparison && single?.kind === 'branch' ? branches.get(single.reference) : undefined)
   const [sendRef, receiveRef] = crossfade({ duration: () => reducedMotion() ? 0 : 280 })
@@ -294,6 +319,11 @@
     if (!visible) untrack(() => { cancelSeek(); finishTransition(); closeDeletion(); operation = null; contextMenu.close(); worktreeSource = null; editingBranch = null })
   })
   $effect(() => {
+    if (squash && (!historyEdits.matches(squash.context) || squash.remoteTips !== remoteTips || squashBlocked)) {
+      operation = null
+    }
+  })
+  $effect(() => {
     const request = locate
     if (!visible || !request || request.stamp === handled) return
     handled = request.stamp
@@ -419,7 +449,7 @@
     layoutReady = false
     loading = true
     loadingLabels = false
-    operation = null
+    if (switchedWorktree || !squash) operation = null
     const rename = branchRename
     const renamed = rename && !branches.has(rename.from) && branches.has(rename.to)
     if (renamed) branchRename = undefined
@@ -691,6 +721,10 @@
   function selectionOid(selection: Selection) {
     return selection.kind === 'commit' ? selection.oid : branches.get(selection.reference)?.oid ?? null
   }
+  function isUndoTarget(selection: MenuTarget) {
+    return !!snapshot.branch && (selection.kind === 'commit' ? selection.oid === snapshot.head
+      : selection.kind === 'branch' && selection.reference === snapshot.branch && selectionOid(selection) === snapshot.head)
+  }
   function commitTitle(oid: string) { return labels.get(oid)?.title }
   function same(a: Selection, b: Selection) {
     return a.kind === 'commit' ? b.kind === 'commit' && a.oid === b.oid : b.kind === 'branch' && a.reference === b.reference
@@ -716,7 +750,7 @@
 
   function selectTarget(reference: string) {
     const branch = branches.get(reference)
-    if (operation && !busy && branch && canMergeInto(branch)) operation = { ...operation, target: reference }
+    if (selectionOperation && !busy && branch && canMergeInto(branch)) operation = { ...selectionOperation, target: reference }
   }
 
   function executeMerge() {
@@ -740,10 +774,59 @@
     viewport?.focus({ preventScroll: true })
   }
 
+  async function startSquash(source: Selection) {
+    const context = historyEdits.target()
+    if (!context || busy || squashBlocked) return
+    cancelSeek()
+    cancelAnimationFrame(cameraFrame)
+    const current: SquashOperation = { kind: 'squash', context, remoteTips, candidates: null, selected: new Set(), preparing: false }
+    operation = current
+    viewport?.focus({ preventScroll: true })
+    const oid = selectionOid(source)
+    try {
+      const commits = await api.squashCandidates(context.expected)
+      if (operation !== current) return
+      const candidates = new Map(commits.length < 2 ? [] : commits.map((id, index) => [id, index]))
+      operation = { ...current, candidates, selected: new Set(oid && candidates.has(oid) ? [oid] : []) }
+    } catch (error) {
+      if (operation !== current) return
+      cancelOperation()
+      report(error)
+    }
+  }
+
+  function toggleSquash(oid: string) {
+    if (busy || !squash?.candidates?.has(oid) || squash.preparing) return
+    const selected = new Set(squash.selected)
+    if (selected.has(oid)) selected.delete(oid)
+    else selected.add(oid)
+    operation = { ...squash, selected }
+  }
+
+  async function prepareSquash() {
+    if (busy || !squash || squash.preparing || !squashReady || !historyEdits.validate(squash.context)) return
+    const current = { ...squash, preparing: true }
+    const commits = [...current.selected]
+    operation = current
+    try {
+      const messages = await api.squashMessages(current.context.expected, commits)
+      if (operation !== current) return
+      const picking = { ...current, preparing: false }
+      operation = picking
+      historyEdits.squash(current.context, commits, messages, () => {
+        if (operation === picking) cancelOperation()
+      })
+    } catch (error) {
+      if (operation !== current) return
+      operation = { ...current, preparing: false }
+      report(error)
+    }
+  }
+
   function roleLabel(selection: Selection) {
-    if (operation) {
-      if (same(selection, operation.source)) return operation.kind === 'merge' ? '取り込み元' : '変更前'
-      if (selection.kind === 'branch' && selection.reference === operation.target) return '取り込み先'
+    if (selectionOperation) {
+      if (same(selection, selectionOperation.source)) return selectionOperation.kind === 'merge' ? '取り込み元' : '変更前'
+      if (selection.kind === 'branch' && selection.reference === selectionOperation.target) return '取り込み先'
     } else if (comparison && inspector) {
       if (same(selection, comparison[0])) return '変更前'
       if (same(selection, comparison[1])) return '変更後'
@@ -753,6 +836,10 @@
 
   function choose(selection: Selection, multiple = false, showInspector = true) {
     if (deletion) return
+    if (squash) {
+      if (selection.kind === 'commit') toggleSquash(selection.oid)
+      return
+    }
     if (mergeSource) {
       if (selection.kind === 'branch') selectTarget(selection.reference)
       return
@@ -764,9 +851,9 @@
       return
     }
     parent = 0
-    if (operation) {
-      if (same(selection, operation.source)) return
-      setNodes([operation.source, selection])
+    if (selectionOperation) {
+      if (same(selection, selectionOperation.source)) return
+      setNodes([selectionOperation.source, selection])
       operation = null
     } else if (multiple) {
       setNodes(selectionIndex(selection) !== -1 ? choice.filter(item => !same(item, selection)) : [...choice.slice(-1), selection])
@@ -935,6 +1022,11 @@
       ...(branch ? [{ label: 'ワークツリーを作成', icon: 'worktree', tone: 'add', disabled: busy,
         action: () => { worktreeSource = branch },
       } satisfies MenuItem] : []),
+      ...(snapshot.head && isUndoTarget(selection) ? [historyEdits.undoItem(snapshot.head, api.commit)] : []),
+      ...(snapshot.head && snapshot.branch ? [{
+        label: 'コミットをまとめる', term: 'Squash', icon: 'merge', tone: 'change' as const,
+        disabled: busy || !!squashBlocked, title: squashBlocked, action: () => startSquash(selection),
+      }] : []),
       { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', tone: 'change', divider: true, disabled: busy, action: () => pick('cherry_pick', selection) },
       { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', disabled: busy, action: () => pick('revert', selection) },
       external,
@@ -1123,6 +1215,7 @@
   if (event.key === 'Escape' && visible && operation && !event.defaultPrevented && !document.querySelector('[role=menu], dialog[open]')) {
     event.preventDefault()
     cancelOperation()
+    return
   }
   if (event.key === 'Escape' && visible && panelTarget && !menu && !document.querySelector('[role=menu], dialog[open]')) closePanel()
   if (event.key === 'Escape' && visible && deletion && !busy) {
@@ -1132,8 +1225,11 @@
 }} />
 
 <div class="graph" class:merge-picking={!!mergeSource}>
-  {#if operation}
-    <GraphOperationBar kind={operation.kind} source={operation.source} target={mergeTarget} {candidates} {commitTitle} {copyText}
+  {#if squash}
+    <GraphOperationBar kind="squash" {copyText} cancel={cancelOperation} execute={prepareSquash} busy={busy || squash.preparing}
+      squashCount={squash.selected.size} squashAvailable={squash.candidates?.size} {squashReady} />
+  {:else if selectionOperation}
+    <GraphOperationBar kind={selectionOperation.kind} source={selectionOperation.source} target={mergeTarget} {candidates} {commitTitle} {copyText}
       {selectTarget} cancel={cancelOperation} execute={executeMerge} {busy} />
   {/if}
   <div class="graph-canvas-region">
@@ -1185,20 +1281,24 @@
               {#each [node.branch, ...(node.branchAliases ?? [])] as branch, index (branch?.reference)}
                 {@const selection: Selection = branch ? { kind: 'branch', reference: branch.reference } : { kind: 'commit', oid: oid! }}
                 {@const anchor = branch ? branchNodeKey(branch.reference) : 'commit:' + oid}
-                {@const selected = selectionIndex(selection) !== -1 || anchorKey === anchor}
-                {@const role = roleLabel(selection)}
+                {@const selected = squash ? !!oid && squash.selected.has(oid) : selectionIndex(selection) !== -1 || anchorKey === anchor}
+                {@const markedArrow = !!branch && index === 0 && !squash && (selected ||
+                  node.branchAliases?.some(alias => selectionIndex({ kind: 'branch', reference: alias.reference }) !== -1))}
+                {@const role = squash ? '' : roleLabel(selection)}
                 {@const branchHead = branch ? anchor === shownHead : head}
                 {@const target = !!branch && canMergeInto(branch)}
                 {@const description = branch ? branch.name + ' · ブランチ' : commitDescription}
                 <button class="node" data-anchor={anchor} class:heads={branchHead}
                   class:branch-node={!!branch} class:branch-alias={index > 0} class:remote-branch={!!branch && node.remote} class:dimmed-branch={node.dimmed} class:selected={selected} class:endpoint={!!role} class:target
+                  class:marked-arrow={markedArrow}
                   class:published={!branch && (node.remote || node.githubOnly)} class:pr-highlight={!!oid && highlighted.has(oid)}
                   class:merge-node={node.parents > 1}
                   class:removing={branch ? deletion?.ready && branch.reference === deletion.branch.reference : !!oid && deletingOids.has(oid)}
                   title={branch?.reference ?? description}
                   aria-label={description + (branchHead ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
-                  aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected || (!!branch && branch.reference === operation?.target)}
-                  disabled={mergeSource ? !target || busy : !!operation && node.githubOnly}
+                  aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected || (!!branch && branch.reference === selectionOperation?.target)}
+                  disabled={squash ? !oid || !squash.candidates?.has(oid) || busy || squash.preparing
+                    : mergeSource ? !target || busy : !!operation && node.githubOnly}
                   onclick={event => clickNode(event, selection)}
                   oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
                   {#if branch && index === 0}
@@ -1235,7 +1335,7 @@
                   <button class="worktree-marker" class:current-worktree={current} data-anchor={worktreeAnchor(tree)} data-graph-control
                     in:receiveRef={{ key: 'worktree:' + tree.path }} out:sendRef={{ key: 'worktree:' + tree.path }}
                     aria-label={(current ? '現在のワークツリー · ' : 'ワークツリー · ') + tree.path} title={tree.path}
-                    aria-pressed={selectedWorktree === tree.path} aria-haspopup="menu" disabled={!!operation || !!deletion}
+                    aria-pressed={!squash && selectedWorktree === tree.path} aria-haspopup="menu" disabled={!!operation || !!deletion}
                     onclick={event => clickNode(event, { kind: 'worktree', path: tree.path })}
                     oncontextmenu={event => showMenu(event, { kind: 'worktree', path: tree.path })}
                     onkeydown={event => keyboardMenu(event, { kind: 'worktree', path: tree.path })}>
@@ -1453,7 +1553,8 @@
   }
   .node:hover:not(:disabled), .node:active:not(:disabled) { background: transparent; }
   .node-dot { width: calc(14 * var(--unit)); height: calc(14 * var(--unit)); border: max(1px, calc(2 * var(--unit))) solid var(--track);
-    border-radius: 50%; background: #000; flex: 0 0 auto; }
+    border-radius: 50%; background: #000; flex: 0 0 auto;
+    transition: border-color var(--view-duration) ease-out, background-color var(--view-duration) ease-out; }
   .worktree-node .node-dot {
     display: flex; align-items: center; justify-content: center; border: 0;
     color: var(--track); font-size: max(10px, calc(16 * var(--unit))); line-height: 1;
@@ -1485,12 +1586,11 @@
   button.worktree-marker:hover:not(:disabled), button.worktree-marker:active:not(:disabled),
   button.worktree-marker[aria-pressed="true"] { background: transparent; text-decoration: underline; }
   .node-label { display: flex; align-items: center; gap: calc(6 * var(--unit)); text-align: left; width: max-content;
-    max-width: calc(203 * var(--unit)); font-size: calc(12 * var(--unit)); font-weight: 400; }
+    max-width: calc(203 * var(--unit)); font-size: calc(12 * var(--unit)); font-weight: 400;
+    transition: color var(--view-duration) ease-out; }
   .node-label > :global(svg) { flex: none; }
   .node-label, .pr-mail, .node sup { transform: translateY(calc(var(--label-y) * var(--unit))); }
   .node:hover:not(:disabled) .node-label { color: #fff; text-decoration: underline; }
-  .node.selected .node-label { color: var(--accent-hover); }
-  .node.selected .node-dot { border-color: color-mix(in srgb, var(--track) 75%, white); }
   .node sup { padding: 1px 4px; white-space: nowrap; border-radius: 3px; background: #2b2f34;
     color: #e8e9ea; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
   .merge-picking .endpoint { opacity: 1; }
@@ -1502,6 +1602,10 @@
   .node.target .node-label { color: #efdf9c; }
   .node.target .branch-arrow { color: #bdab69; }
   .node.target:is(:hover,.endpoint) .branch-arrow { color: var(--color-change); }
+  .node.selected .node-label, .node.marked-arrow .branch-arrow, .worktree-marker[aria-pressed="true"] { color: #fff; }
+  .node.marked-arrow .branch-arrow { opacity: 1; }
+  .node.selected:not(.branch-node) .node-dot { border-color: #fff; }
+  .node.selected.published .node-dot { background-color: #fff; }
 
   .overview .node-label, .overview .pr-badges { display: none; }
   .overview :is(.heads,.selected,.target,.removing,.worktree-node) .node-label { display: flex; }

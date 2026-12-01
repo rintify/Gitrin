@@ -1187,6 +1187,34 @@ fn browses_other_refs_and_compares_without_changing_checkout() {
 }
 
 #[test]
+fn successful_merge_updates_the_linked_worktree_without_requesting_its_window() {
+    let f = Fixture::new();
+    f.file("base", "base\n");
+    f.commit("base");
+    let linked = f.link("feature");
+    put(&linked.root, "local", "local change\n");
+    linked.git.write(&["add", "local"]).unwrap();
+    linked.git.write(&["commit", "-m", "local"]).unwrap();
+    let linked_head = linked.head().unwrap();
+    f.file("incoming", "incoming change\n");
+    let source = f.commit("incoming");
+
+    let result = act_with_plan(
+        &f.repo,
+        Action::Merge {
+            source: Selection::Commit { oid: source.clone() },
+            target: "refs/heads/feature".into(),
+        },
+    ).unwrap();
+
+    assert_eq!(result.outcome, OperationOutcome::Completed);
+    assert!(result.worktree.is_none());
+    assert_eq!(f.repo.head().as_deref(), Some(source.as_str()));
+    let merged = linked.head().unwrap();
+    assert_eq!(linked.commit(&merged).unwrap().parents, [linked_head, source]);
+}
+
+#[test]
 fn merge_targets_the_linked_worktree_and_resolves_each_block() {
     let f = Fixture::new();
     f.file("a", "base\n");
@@ -1197,16 +1225,15 @@ fn merge_targets_the_linked_worktree_and_resolves_each_block() {
     put(&linked.root, "a", "current\n");
     linked.git.write(&["commit", "-am", "current"]).unwrap();
     let linked_head = linked.head().unwrap();
-    assert_eq!(
-        act_with_plan(
+    let result = act_with_plan(
         &f.repo,
         Action::Merge {
             source: Selection::Commit { oid: from.clone() },
-            target: "refs/heads/feature".into()
-        }
-        ).unwrap().outcome,
-        OperationOutcome::Conflicts,
-    );
+            target: "refs/heads/feature".into(),
+        },
+    ).unwrap();
+    assert_eq!(result.outcome, OperationOutcome::Conflicts);
+    assert_eq!(result.worktree.as_deref(), linked.root.to_str());
     assert_eq!(f.repo.head().unwrap(), from);
     let stopped = linked.snapshot().unwrap();
     assert_eq!(stopped.operation.as_deref(), Some("merge"));
@@ -1681,6 +1708,55 @@ fn remote_fetch_pull_push_and_published_rewrite_protection() {
 }
 
 #[test]
+fn squash_candidates_stop_at_published_commits_and_merges() {
+    let f = Fixture::new();
+    f.file("base", "base\n");
+    let base = f.commit("base");
+    f.repo.git.write(&["branch", "side", &base]).unwrap();
+    f.file("main", "main\n");
+    let main = f.commit("main");
+    f.repo.git.write(&["switch", "side"]).unwrap();
+    f.file("side", "side\n");
+    let side = f.commit("side");
+    f.repo.git.write(&["switch", "main"]).unwrap();
+    f.repo.git.write(&["merge", "--no-edit", "side"]).unwrap();
+    let merge = f.repo.head().unwrap();
+    f.file("a", "first\n");
+    let first = f.commit("first");
+    f.file("b", "second\n");
+    let second = f.commit("second");
+    f.file("c", "third\n");
+    let third = f.commit("third");
+    let expected = HistoryTarget { branch: "refs/heads/main".into(), head: third.clone() };
+    assert_eq!(f.repo.squash_candidates(&expected).unwrap(), [third.clone(), second.clone(), first.clone()]);
+    assert!(f.repo.squash_messages(&expected, &[third.clone(), first.clone()]).is_err());
+    for excluded in [&main, &side, &merge] {
+        assert!(f.repo.squash_messages(&expected, &[first.clone(), excluded.clone()]).is_err());
+    }
+
+    f.repo.git.write(&["update-ref", "refs/remotes/origin/main", &first]).unwrap();
+    assert_eq!(f.repo.squash_candidates(&expected).unwrap(), [third.clone(), second.clone()]);
+    assert!(f.repo.squash_messages(&expected, &[second.clone(), first.clone()]).is_err());
+    let commits = vec![second, third.clone()];
+    let messages = f.repo.squash_messages(&expected, &commits).unwrap();
+    assert_eq!(messages.iter().map(|draft| draft.title.as_str()).collect::<Vec<_>>(), ["third", "second"]);
+
+    // A branch at the same commit still has a different rewrite target.
+    f.repo.git.write(&["switch", "-c", "other"]).unwrap();
+    let squash = |expected| Action::Squash {
+        expected: Some(expected), commits: commits.clone(), title: "combined".into(), body: String::new(),
+    };
+    assert!(act(&f.repo, squash(expected.clone())).unwrap_err().contains("履歴が変わりました"));
+    assert_eq!(f.repo.head().as_deref(), Some(third.as_str()));
+    f.repo.git.write(&["switch", "main"]).unwrap();
+    act(&f.repo, squash(expected)).unwrap();
+    let combined = f.repo.commit(&f.repo.head().unwrap()).unwrap();
+    assert_eq!(combined.title, "combined");
+    assert_eq!(combined.parents, [first]);
+    assert_eq!(f.repo.git.text(&["diff", "--name-only", &third, "HEAD"]).unwrap(), "");
+}
+
+#[test]
 fn undo_squash_revert_and_shared_stash() {
     let f = Fixture::new();
     f.file("a", "first\n");
@@ -1699,6 +1775,7 @@ fn undo_squash_revert_and_shared_stash() {
     act(
         &f.repo,
         Action::Squash {
+            expected: None,
             commits: vec![second, third],
             title: "both".into(),
             body: "details".into(),

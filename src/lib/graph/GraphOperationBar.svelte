@@ -6,31 +6,47 @@
   import Icon from '../ui/Icon.svelte'
   import { fadeView } from '../ui/motion'
 
-  let { kind, source, target, commitTitle, copyText, candidates, selectTarget, cancel, execute, busy }: {
-    kind: 'merge' | 'compare'; source: Selection; target: Branch | undefined
+  let { kind, source, target, commitTitle, copyText, candidates = [], selectTarget, cancel, execute, busy,
+    squashCount = 0, squashAvailable, squashReady = false }: {
+    kind: 'merge' | 'compare' | 'squash'; source?: Selection; target?: Branch
     copyText: CopyText
-    commitTitle: (oid: string) => string | undefined
-    candidates: Branch[]; selectTarget: (reference: string) => void
+    commitTitle?: (oid: string) => string | undefined
+    candidates?: Branch[]; selectTarget?: (reference: string) => void
     cancel: () => void; execute: () => void; busy: boolean
+    squashCount?: number; squashAvailable?: number; squashReady?: boolean
   } = $props()
   const merging = $derived(kind === 'merge')
+  const squashing = $derived(kind === 'squash')
+  const title = $derived(merging ? 'マージ' : squashing ? 'コミットをまとめる' : '変更を比較')
 </script>
 
-<section class="bar" class:merging transition:fadeView aria-label={merging ? 'マージの設定' : '比較対象の選択'}>
+<section class="bar" class:editing={merging || squashing} transition:fadeView aria-label={title}>
   <div class="heading">
-    <span class="emblem"><Icon name={kind} size={19} /></span>
-    <div><h2>{merging ? 'マージ' : '変更を比較'}</h2>
+    <span class="emblem"><Icon name={squashing ? 'merge' : kind} size={19} /></span>
+    <div><h2>{title}</h2>
       <p aria-live="polite">{merging
         ? !candidates.length ? '取り込み先の候補がありません' : target ? '取り込み先を確認して実行' : 'グラフか一覧から取り込み先を選択'
+        : squashing
+        ? squashAvailable === undefined ? '候補を確認中…'
+          : !squashAvailable ? 'まとめられるコミットがありません'
+          : busy ? 'コミットメッセージを読み込み中…'
+          : squashReady ? squashCount + ' 件を選択中'
+          : squashCount + ' 件を選択中 · 連続する 2 件以上を選択'
         : 'グラフで変更後のコミットかブランチを選択'}</p>
     </div>
   </div>
-  <div class="route">
-    <RevisionPair {kind} {source} {commitTitle} {copyText} target={target && { kind: 'branch', reference: target.reference }}
-      emptyLabel={merging ? 'ブランチを選択' : 'グラフで選択'} picker={merging ? branchPicker : undefined} />
-  </div>
+  {#if kind !== 'squash' && source && commitTitle}
+    <div class="route">
+      <RevisionPair {kind} {source} {commitTitle} {copyText} target={target && { kind: 'branch', reference: target.reference }}
+        emptyLabel={merging ? 'ブランチを選択' : 'グラフで選択'} picker={merging ? branchPicker : undefined} />
+    </div>
+  {/if}
   <div class="actions">
-    {#if merging}<button class="primary tone-change" disabled={!target || busy} onclick={execute}><Icon name="merge" size={15} />マージを実行</button>{/if}
+    {#if merging}
+      <button class="primary tone-change" disabled={!target || busy} onclick={execute}><Icon name="merge" size={15} />マージを実行</button>
+    {:else if squashing}
+      <button class="primary tone-change" disabled={!squashReady || busy} onclick={execute}>まとめる</button>
+    {/if}
     <button class="dismiss quiet" title="キャンセル (Esc)" aria-label="キャンセル" onclick={cancel}><Icon name="close" size={16} /></button>
   </div>
 </section>
@@ -39,7 +55,7 @@
   <div class="branch-picker">
     <Dropdown icon="branch" title="取り込み先のローカルブランチ" label={target?.name ?? 'ブランチを選択'}
       disabled={busy || !candidates.length} items={candidates.map(branch => ({ label: branch.name,
-        checked: branch.reference === target?.reference, action: () => selectTarget(branch.reference) }))} />
+        checked: branch.reference === target?.reference, action: () => selectTarget?.(branch.reference) }))} />
   </div>
 {/snippet}
 
@@ -48,7 +64,7 @@
     display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; width: min(420px, calc(100% - 28px));
     padding: 11px; border: 1px solid #363638; border-radius: 8px; box-shadow: 0 6px 24px #0009;
     background: linear-gradient(110deg, #191a1d, #111214 62%); }
-  .merging { --ink: var(--color-change); --tint: #322e1c; }
+  .editing { --ink: var(--color-change); --tint: #322e1c; }
   .heading, .actions { display: flex; align-items: center; gap: 10px; }
 
   .heading h2 { margin: 0; font-size: 14px; font-weight: 650; }

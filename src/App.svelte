@@ -27,6 +27,7 @@
   import { fadeView, slideView } from './lib/ui/motion'
   import { remoteTipKey } from './lib/repositoryRefs'
   import { commandShortcut, executeShortcut } from './lib/ui/shortcuts'
+  import { textInputAttributes } from './lib/ui/textInputAttributes'
 
   const pages = ['Changes', 'History', 'Graph'] as const
   type Page = typeof pages[number]
@@ -456,6 +457,7 @@
       commit_new_branch: '新規ブランチにコミット',
       move_after_branch_commit: '新規ブランチへ移動',
       reword: 'コミットメッセージの変更',
+      edit_branch: 'ブランチを編集',
       delete_branch: 'ブランチを削除',
       add_worktree: 'ワークツリーを作成',
       remove_worktree: 'ワークツリーを削除',
@@ -856,10 +858,10 @@
     icon={mode === 'clone' ? 'pull' : 'folder'} onclose={() => { if (!busy) workspaceOpen = false }}>
     <form class="dialog-content" onsubmit={event => { event.preventDefault(); void openWorkspace(path.trim(), mode, url) }}>
       {#if mode === 'clone'}
-        <label for="clone-url">リポジトリ URL</label><input id="clone-url" placeholder="https://github.com/owner/repository.git" bind:value={url} />
+        <label for="clone-url">リポジトリ URL</label><input {...textInputAttributes} id="clone-url" placeholder="https://github.com/owner/repository.git" bind:value={url} />
       {/if}
       <label for="workspace-path">{mode === 'clone' ? 'Clone 先のパス' : 'フォルダのパス'}</label>
-      <div class="path-entry"><input id="workspace-path" class="grow" bind:value={path} /><button type="button" disabled={busy || picking} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
+      <div class="path-entry"><input {...textInputAttributes} id="workspace-path" class="grow" bind:value={path} /><button type="button" disabled={busy || picking} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
       {#if mode === 'open' && recent.length}
         <section class="workspace-recent" aria-labelledby="workspace-recent-title">
           <h3 id="workspace-recent-title">最近開いたワークツリー</h3>
@@ -896,7 +898,7 @@
         {/if}
       </div>
       <label for="publish-name">リポジトリ名</label>
-      <input id="publish-name" bind:value={publishName} maxlength="100" required disabled={busy} />
+      <input {...textInputAttributes} id="publish-name" bind:value={publishName} maxlength="100" required disabled={busy} />
       <label class="publish-visibility"><input type="checkbox" bind:checked={publishPrivate} disabled={busy} />非公開リポジトリ</label>
       {#if !publishPrivate}<p class="tone-change" transition:slideView>公開リポジトリは誰でも閲覧できます</p>{/if}
       {#if publishError || githubError}<p class="publish-error tone-remove copyable" role="alert" transition:slideView>{publishError || githubError}</p>{/if}

@@ -3,45 +3,39 @@ use crate::process::mac_open;
 use gitrin_core::{
     git::Result,
     repository::{canonical, check_path},
-    Repository,
 };
+#[cfg(windows)]
+use std::process::Command;
 use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
 };
-#[cfg(windows)]
-use std::process::Command;
 
-pub fn open_changed_path(repo: &Repository, relative: &str, reveal: bool) -> Result<()> {
+fn worktree_path(root: &Path, relative: &str) -> Result<PathBuf> {
     let relative = relative.trim_end_matches('/');
     check_path(relative)?;
-    let prefix = format!("{relative}/");
-    let matches = |path: &str| path == relative || path.starts_with(&prefix);
-    if !repo.status()?.iter().any(|file| matches(&file.path))
-        && !repo
-            .snapshot()?
-            .resolved_conflicts
-            .iter()
-            .any(|path| matches(path))
-    {
-        return Err("Changes で対象を選び直してください".into());
-    }
+    Ok(root.join(relative))
+}
 
-    let target = repo.root.join(relative);
-    if reveal {
-        let (path, directory) = reveal_target(&repo.root, &target)?;
-        return reveal_in_file_manager(&path, directory);
-    }
-    let path = canonical(&target)?;
-    if !path.starts_with(&repo.root) || !(path.is_dir() || path.is_file()) {
+pub fn editor_target(root: &Path, relative: &str) -> Result<(PathBuf, bool)> {
+    let path = canonical(&worktree_path(root, relative)?)?;
+    if !path.starts_with(root) {
         return Err("対象を開けません".into());
     }
-
-    if path.is_dir() {
-        crate::ide::open_folder_in_editor(&path)
-    } else {
-        open_file_in_editor(&path)
+    let kind = path
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .file_type();
+    if !(kind.is_dir() || kind.is_file()) {
+        return Err("対象を開けません".into());
     }
+    Ok((path, kind.is_dir()))
+}
+
+pub fn reveal_in_worktree(root: &Path, relative: &str) -> Result<()> {
+    let target = worktree_path(root, relative)?;
+    let (path, directory) = reveal_target(root, &target)?;
+    reveal_in_file_manager(&path, directory)
 }
 
 fn reveal_target(root: &Path, mut path: &Path) -> Result<(PathBuf, bool)> {
@@ -78,7 +72,7 @@ fn reveal_in_file_manager(path: &Path, directory: bool) -> Result<()> {
         } else {
             &["-R"]
         };
-        return mac_open(args, path);
+        return mac_open(args, &[path]);
     }
 
     #[cfg(windows)]
@@ -105,21 +99,6 @@ fn reveal_in_file_manager(path: &Path, directory: bool) -> Result<()> {
     .map_err(|error| error.to_string())
 }
 
-fn open_file_in_editor(path: &Path) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    return mac_open(&["-t"], path);
-
-    #[cfg(windows)]
-    return Command::new("notepad.exe")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| error.to_string());
-
-    #[cfg(not(any(windows, target_os = "macos")))]
-    open::that_detached(path).map_err(|error| error.to_string())
-}
-
 #[cfg(all(test, unix))]
 #[test]
 fn reveal_selects_the_symlink_and_falls_back_for_deleted_files() {
@@ -133,4 +112,34 @@ fn reveal_selects_the_symlink_and_falls_back_for_deleted_files() {
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(revealed_link.unwrap(), (link, false));
     assert_eq!(revealed_parent.unwrap(), (root, true));
+}
+
+#[cfg(test)]
+#[test]
+fn editor_targets_resolve_inside_the_current_worktree() {
+    use std::fs;
+
+    let base = tempfile::tempdir().unwrap();
+    let root = canonical(base.path()).unwrap();
+    let main = root.join("main");
+    let linked = root.join("linked 日本語");
+    for worktree in [&main, &linked] {
+        fs::create_dir_all(worktree.join("src")).unwrap();
+        fs::write(worktree.join("src/file.txt"), b"unchanged").unwrap();
+    }
+    assert_eq!(
+        editor_target(&linked, "src/file.txt").unwrap(),
+        (linked.join("src/file.txt"), false)
+    );
+    assert_eq!(
+        editor_target(&linked, "src/").unwrap(),
+        (linked.join("src"), true)
+    );
+    assert!(editor_target(&linked, "src/missing.txt").is_err());
+    assert!(editor_target(&linked, "../main/src/file.txt").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(main.join("src/file.txt"), linked.join("outside")).unwrap();
+        assert!(editor_target(&linked, "outside").is_err());
+    }
 }

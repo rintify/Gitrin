@@ -70,12 +70,12 @@ impl Editor {
     }
 }
 
-pub fn open(path: &Path, editor: Option<Editor>) -> Result<()> {
+pub fn open(paths: &[&Path], editor: Option<Editor>) -> Result<()> {
     if let Some(editor) = editor {
-        open_first(path, &[editor])
+        open_first(paths, &[editor])
             .map_err(|error| format!("{} で開けませんでした\n{error}", editor.label()))
     } else {
-        open_first(path, &EDITORS)
+        open_first(paths, &EDITORS)
     }
 }
 
@@ -98,18 +98,18 @@ pub fn validate_application(application: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn open_application(path: &Path, application: &Path) -> Result<()> {
+pub fn open_application(paths: &[&Path], application: &Path) -> Result<()> {
     validate_application(application)?;
     #[cfg(target_os = "macos")]
-    let opened = crate::process::mac_open(["-a".as_ref(), application.as_os_str()], path);
+    let opened = crate::process::mac_open(["-a".as_ref(), application.as_os_str()], paths);
     #[cfg(not(target_os = "macos"))]
-    let opened = spawn_editor(application.as_os_str(), path);
+    let opened = spawn_editor(application.as_os_str(), paths);
     opened.map_err(|error| format!("{} で開けませんでした\n{error}", application.display()))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn spawn_editor(executable: &OsStr, path: &Path) -> io::Result<()> {
-    let mut child = Command::new(executable).arg(path).spawn()?;
+fn spawn_editor(executable: &OsStr, paths: &[&Path]) -> io::Result<()> {
+    let mut child = Command::new(executable).args(paths).spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -121,11 +121,11 @@ fn unavailable() -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn open_first(path: &Path, editors: &[Editor]) -> Result<()> {
+fn open_first(paths: &[&Path], editors: &[Editor]) -> Result<()> {
     use crate::process::mac_open;
 
     for editor in editors {
-        match mac_open(&["-b", editor.bundle()], path) {
+        match mac_open(&["-b", editor.bundle()], paths) {
             Ok(()) => return Ok(()),
             Err(error) if editors.len() == 1 => return Err(error),
             Err(_) => {}
@@ -135,9 +135,9 @@ fn open_first(path: &Path, editors: &[Editor]) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn open_first(path: &Path, editors: &[Editor]) -> Result<()> {
+fn open_first(paths: &[&Path], editors: &[Editor]) -> Result<()> {
     let executable = windows_folder_editor(editors).ok_or_else(unavailable)?;
-    spawn_editor(executable.as_os_str(), path).map_err(|error| error.to_string())
+    spawn_editor(executable.as_os_str(), paths).map_err(|error| error.to_string())
 }
 
 #[cfg(windows)]
@@ -175,9 +175,9 @@ fn windows_folder_editor(editors: &[Editor]) -> Option<PathBuf> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn open_first(path: &Path, editors: &[Editor]) -> Result<()> {
+fn open_first(paths: &[&Path], editors: &[Editor]) -> Result<()> {
     for editor in editors {
-        match spawn_editor(OsStr::new(editor.command()), path) {
+        match spawn_editor(OsStr::new(editor.command()), paths) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),

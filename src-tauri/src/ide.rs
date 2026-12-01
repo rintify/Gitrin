@@ -121,22 +121,21 @@ pub async fn open_worktree_ide(
     path: PathBuf,
 ) -> Result<()> {
     let current = state.require(window.label())?;
-    let settings = settings_path(&window)?;
     crate::worker(move || {
         let target = resolve_worktree(&current, &path)?;
-        match Settings::load(&settings)?.editor {
-            Some(Selection::Application { application }) => {
-                editor::open_application(&target.root, &application)
-            }
-            Some(Selection::Preset(editor)) => editor::open(&target.root, Some(editor)),
-            None => editor::open(&target.root, None),
-        }
+        open_paths(&window, &[&target.root])
     })
     .await
 }
 
-pub fn open_folder_in_editor(path: &Path) -> Result<()> {
-    editor::open(path, None)
+pub fn open_paths(window: &WebviewWindow, paths: &[&Path]) -> Result<()> {
+    match Settings::load(&settings_path(window)?)?.editor {
+        Some(Selection::Application { application }) => {
+            editor::open_application(paths, &application)
+        }
+        Some(Selection::Preset(editor)) => editor::open(paths, Some(editor)),
+        None => editor::open(paths, None),
+    }
 }
 
 #[cfg(test)]

@@ -70,10 +70,10 @@
 <main aria-label="IDE 設定">
   <div class="settings-content">
     <div class="choice">
-      <span>ワークツリーを開く IDE</span>
+      <span>ファイルやワークツリーを開く IDE</span>
       {#if presets.length}
         <div class="choice-controls">
-          <SelectMenu label="ワークツリーを開く IDE" bind:value={editor} {options} disabled={busy} />
+          <SelectMenu label="ファイルやワークツリーを開く IDE" bind:value={editor} {options} disabled={busy} />
           <button class="quiet choose" disabled={busy} onclick={chooseApplication}>アプリを選択…</button>
         </div>
         {#if editor === applicationChoice}

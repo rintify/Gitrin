@@ -1,6 +1,6 @@
 use gitrin_core::{
     git::{decode, Git},
-    model::{Action, ConflictFileAction, ConflictSide, DiffSource, Draft, HistoryTarget, OperationOutcome, Search, Selection},
+    model::{Action, BranchTrackingEdit, ConflictFileAction, ConflictSide, DiffSource, Draft, HistoryTarget, OperationOutcome, Search, Selection},
     Repository,
 };
 use std::{fs, path::Path, sync::atomic::AtomicBool};
@@ -78,6 +78,87 @@ fn act_with_plan(
     action: Action,
 ) -> gitrin_core::git::Result<gitrin_core::model::ActionResult> {
     repo.run_operation(action, Some(auto_plan(repo)), &AtomicBool::new(false))
+}
+
+#[test]
+fn edits_branch_name_and_tracking_in_a_linked_worktree() {
+    let f = Fixture::new();
+    f.file("file", "base\n");
+    let head = f.commit("Base");
+    let linked = f.link("topic");
+    f.repo.git.write(&["remote", "add", "origin", "."]).unwrap();
+    let remote = "refs/remotes/origin/releases/next";
+    f.repo.git.write(&["update-ref", remote, &head]).unwrap();
+    f.repo.git.write(&["branch", "--set-upstream-to", "refs/heads/main", "topic"]).unwrap();
+    linked.git.write(&["config", "branch.topic.description", "Description"]).unwrap();
+    fs::write(linked.root.join("file"), "uncommitted\n").unwrap();
+
+    act(&f.repo, Action::EditBranch {
+        branch: "refs/heads/topic".into(),
+        name: "release/next".into(),
+        tracking: Some(BranchTrackingEdit {
+            expected: Some("refs/heads/main".into()),
+            upstream: Some(remote.into()),
+        }),
+    }).unwrap();
+    let reference = "refs/heads/release/next";
+    assert!(f.repo.find_branch("refs/heads/topic").is_err());
+    assert_eq!(linked.branch().as_deref(), Some(reference));
+    let edited = f.repo.find_branch(reference).unwrap();
+    assert_eq!(edited.oid, head);
+    assert_eq!(edited.upstream.as_deref(), Some(remote));
+    assert_eq!(edited.upstream_remote.as_deref(), Some("origin"));
+    assert_eq!(edited.upstream_ref.as_deref(), Some("refs/heads/releases/next"));
+    assert_eq!(linked.git.text(&["config", "branch.release/next.description"]).unwrap(), "Description");
+    assert_eq!(fs::read_to_string(linked.root.join("file")).unwrap(), "uncommitted\n");
+
+    f.repo.git.write(&["update-ref", "-d", remote]).unwrap();
+    act(&linked, Action::EditBranch {
+        branch: reference.into(),
+        name: "renamed".into(),
+        tracking: None,
+    }).unwrap();
+    let reference = "refs/heads/renamed";
+    assert_eq!(linked.branch().as_deref(), Some(reference));
+    assert_eq!(linked.find_branch(reference).unwrap().upstream.as_deref(), Some(remote));
+
+    act(&linked, Action::EditBranch {
+        branch: reference.into(),
+        name: "renamed".into(),
+        tracking: Some(BranchTrackingEdit { expected: Some(remote.into()), upstream: None }),
+    }).unwrap();
+    assert_eq!(linked.find_branch(reference).unwrap().upstream, None);
+}
+
+#[test]
+fn branch_edit_errors_preserve_the_branch_name_and_upstream() {
+    let f = Fixture::new();
+    f.file("file", "base\n");
+    let head = f.commit("Base");
+    f.repo.git.write(&["branch", "--track", "topic", "main"]).unwrap();
+    let unconfigured = "refs/remotes/unconfigured/topic";
+    f.repo.git.write(&["update-ref", unconfigured, &head]).unwrap();
+    let reference = "refs/heads/topic";
+    let upstream = "refs/heads/main";
+
+    for (name, expected, target) in [
+        ("main", Some(upstream), None),
+        ("renamed", Some(upstream), Some("refs/remotes/origin/missing")),
+        ("renamed", Some(upstream), Some(unconfigured)),
+        ("renamed", Some(upstream), Some(reference)),
+        ("renamed", None, None),
+    ] {
+        let result = act(&f.repo, Action::EditBranch {
+            branch: reference.into(),
+            name: name.into(),
+            tracking: Some(BranchTrackingEdit { expected: expected.map(str::to_owned), upstream: target.map(str::to_owned) }),
+        });
+        assert!(result.is_err(), "accepted {name:?} and {target:?}");
+        assert!(f.repo.find_branch("refs/heads/renamed").is_err());
+        let branch = f.repo.find_branch(reference).unwrap();
+        assert_eq!(branch.oid, head);
+        assert_eq!(branch.upstream.as_deref(), Some(upstream));
+    }
 }
 
 #[test]

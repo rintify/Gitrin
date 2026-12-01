@@ -4,7 +4,7 @@
   import * as api from '../api'
   import { openHarness } from '../ai/api'
   import { openWorktree as openInIde } from '../ide/api'
-  import type { Branch, BranchDeletionPreview, GraphLabel, RunAction, Selection, Snapshot } from '../api'
+  import type { Branch, BranchDeletionPreview, EditBranchAction, GraphLabel, RunAction, Selection, Snapshot } from '../api'
   import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import { graphTransition, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
@@ -18,6 +18,7 @@
   import GraphOperationBar from './GraphOperationBar.svelte'
   import GraphJump from './GraphJump.svelte'
   import { extraWorktreeHeads, graphWorktrees, type GraphLocation, type GraphTarget, type GraphWorktree } from './graphTargets'
+  import BranchEditDialog from './BranchEditDialog.svelte'
   import BranchInspector from './BranchInspector.svelte'
   import InspectorHeader from '../ui/InspectorHeader.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
@@ -44,6 +45,8 @@
   } = $props()
 
   let manage = $state<'branches' | 'trees' | null>(null)
+  let editingBranch = $state.raw<Branch | null>(null)
+  let branchRename: { from: string; to: string } | undefined
   let worktreeSource = $state.raw<Branch | null>(null)
   let camera = $state.raw<Camera>(initialCamera)
   let width = $state(0)
@@ -288,7 +291,7 @@
     }
   })
   $effect(() => {
-    if (!visible) untrack(() => { cancelSeek(); finishTransition(); closeDeletion(); operation = null; contextMenu.close(); worktreeSource = null })
+    if (!visible) untrack(() => { cancelSeek(); finishTransition(); closeDeletion(); operation = null; contextMenu.close(); worktreeSource = null; editingBranch = null })
   })
   $effect(() => {
     const request = locate
@@ -403,6 +406,8 @@
       finishTransition()
       contextMenu.close()
       worktreeSource = null
+      editingBranch = null
+      branchRename = undefined
     }
     if (pendingSeek) {
       cancelAnimationFrame(cameraFrame)
@@ -415,9 +420,14 @@
     loading = true
     loadingLabels = false
     operation = null
+    const rename = branchRename
+    const renamed = rename && !branches.has(rename.from) && branches.has(rename.to)
+    if (renamed) branchRename = undefined
     if (selection?.kind === 'nodes') {
-      const remaining = choice.filter(node => node.kind === 'commit' || branches.has(node.reference))
-      if (remaining.length !== choice.length) setNodes(remaining)
+      const nodes = renamed ? choice.map(node => node.kind === 'branch' && node.reference === rename.from
+        ? { ...node, reference: rename.to } : node) : choice
+      const remaining = nodes.filter(node => node.kind === 'commit' || branches.has(node.reference))
+      if (nodes !== choice || remaining.length !== choice.length) setNodes(remaining)
       if (!remaining.length) inspector = false
     } else if (selectedWorktree && !worktreesByPath.has(selectedWorktree)) {
       selection = null
@@ -793,6 +803,15 @@
     await run({ kind, oid, parent: mainline })
   }
 
+  async function editBranch(action: EditBranchAction, onError: (message: string) => void) {
+    const to = 'refs/heads/' + action.name
+    const rename = action.branch !== to ? { from: action.branch, to } : undefined
+    if (rename) branchRename = rename
+    const saved = await run(action, onError)
+    if (!saved && branchRename === rename) branchRename = undefined
+    return saved
+  }
+
   async function startDeletion(branch: Branch) {
     if (busy || deletion) return
     manage = null
@@ -922,7 +941,10 @@
     ]
     if (branch && !branch.remote) {
       items.push({
-        label: 'ローカルブランチを削除', icon: 'trash', tone: 'remove', divider: true,
+        label: 'ブランチを編集', icon: 'edit', tone: 'change', divider: true, disabled: busy,
+        action: () => { editingBranch = branch },
+      }, {
+        label: 'ローカルブランチを削除', icon: 'trash', tone: 'remove',
         disabled: busy || snapshot.worktrees.some(tree => tree.branch === branch.reference),
         action: () => startDeletion(branch),
       })
@@ -1374,8 +1396,14 @@
 {#if manage && visible}
   <Modal title={manage === 'trees' ? 'ワークツリー' : 'ローカルブランチ'}
     icon={manage === 'trees' ? 'worktree' : 'branch'} wide onclose={() => manage = null}>
-    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} {copyText} onRemoveWorktree={removeWorktree} onDeleteBranch={startDeletion} close={() => manage = null} />
+    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} {copyText} onRemoveWorktree={removeWorktree}
+      onEditBranch={branch => editingBranch = branch} onDeleteBranch={startDeletion} close={() => manage = null} />
   </Modal>
+{/if}
+{#if editingBranch && visible}
+  {#key editingBranch}
+    <BranchEditDialog branch={editingBranch} branches={snapshot.branches} {busy} onedit={editBranch} onclose={() => editingBranch = null} />
+  {/key}
 {/if}
 {#if worktreeSource && visible}
   <Modal title="ワークツリーを作成" icon="worktree" onclose={() => { if (!busy) worktreeSource = null }}>

@@ -7,11 +7,12 @@
   import WorktreeForm from './WorktreeForm.svelte'
   import { worktreeRemovalState } from './removeWorktree'
   import type { Branch, RunAction, Snapshot } from '../api'
-  let { snapshot, mode, run, busy, close, copyText, openWorktree, onRemoveWorktree, onDeleteBranch }: {
+  let { snapshot, mode, run, busy, close, copyText, openWorktree, onRemoveWorktree, onEditBranch, onDeleteBranch }: {
     snapshot: Snapshot; mode: 'trees' | 'branches'
     copyText: CopyText
     openWorktree?: (path: string, newWindow: boolean) => Promise<boolean>
     onRemoveWorktree: (path: string) => Promise<void>
+    onEditBranch: (branch: Branch) => void
     onDeleteBranch?: (branch: Branch) => void
     run: RunAction; busy: boolean; close: () => void
   } = $props()
@@ -53,10 +54,7 @@
           <button disabled={busy || occupied.has(item.reference)} onclick={async () => {
             if (await run({ kind: 'move', selection: { kind: 'branch', reference: item.reference }, create_tracking: false })) close()
           }}>{snapshot.branch === item.reference ? '現在地' : '移動'}</button>
-          <button disabled={busy} onclick={async () => {
-            const name = await askText('ブランチの新しい名前', item.name)
-            if (name && name !== item.name) await run({ kind: 'rename_branch', branch: item.reference, name })
-          }}>改名</button>
+          <button class="tone-change" disabled={busy} onclick={() => onEditBranch(item)}>ブランチを編集</button>
           <button class="danger" disabled={busy || occupied.has(item.reference)} onclick={() => onDeleteBranch?.(item)}>削除</button>
           {#if !item.upstream}<CopyButton value={item.oid} label="コミットID" {copyText} />{/if}
         </div>

@@ -331,8 +331,16 @@ async fn open_external(
     let repo = state.require(window.label())?;
     worker(move || {
         if matches!(kind.as_str(), "editor" | "reveal") {
-            let path = argument.as_deref().ok_or("パスを選択してください")?;
-            return local_path::open_changed_path(&repo, path, kind == "reveal");
+            let relative = argument.as_deref().ok_or("パスを選択してください")?;
+            if kind == "reveal" {
+                return local_path::reveal_in_worktree(&repo.root, relative);
+            }
+            let (path, directory) = local_path::editor_target(&repo.root, relative)?;
+            return if directory {
+                ide::open_paths(&window, &[&path])
+            } else {
+                ide::open_paths(&window, &[&repo.root, &path])
+            };
         }
         let url = github::external_url(&repo, &kind, argument.as_deref())?;
         network::require_enabled()?;

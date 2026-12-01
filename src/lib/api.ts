@@ -110,6 +110,13 @@ type OperationOutcome = { kind: 'completed' | 'conflicts' | 'name_branch' | 'dis
   | { kind: 'discarded_with_submodules'; paths: string[] }
   | { kind: 'organize'; paths: string[]; reason: string; target: string | null }
 
+export type EditBranchAction = {
+  kind: 'edit_branch'
+  branch: string
+  name: string
+  tracking?: { expected: string | null; upstream: string | null }
+}
+
 export type Action =
   | ({ kind: 'commit'; amend: boolean; include: string[]; planned_lines?: { path: string; patch: string; lines: number[] }[]; expected?: HistoryTarget } & Draft)
   | ({ kind: 'commit_new_branch'; name: string; head: string | null; branch: string | null; version: string; include: string[]; planned_lines: { path: string; patch: string; lines: number[] }[] } & Draft)
@@ -128,7 +135,7 @@ export type Action =
   | { kind: 'move'; selection: Selection; create_tracking: boolean }
   | { kind: 'merge'; source: Selection; target: string }
   | { kind: 'create_branch'; name: string; start: Selection | null }
-  | { kind: 'rename_branch'; branch: string; name: string }
+  | EditBranchAction
   | { kind: 'delete_branch'; branch: string; preview: string }
   | { kind: 'add_worktree'; path: string; branch: string; create: boolean; source?: string; open_in_new_window?: boolean }
   | { kind: 'remove_worktree'; path: string }

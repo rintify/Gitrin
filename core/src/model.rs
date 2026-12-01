@@ -198,6 +198,12 @@ pub struct PlannedLines {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct BranchTrackingEdit {
+    pub expected: Option<String>,
+    pub upstream: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Commit {
@@ -268,6 +274,11 @@ pub enum Action {
     RenameBranch {
         branch: String,
         name: String,
+    },
+    EditBranch {
+        branch: String,
+        name: String,
+        tracking: Option<BranchTrackingEdit>,
     },
     DeleteBranch {
         branch: String,

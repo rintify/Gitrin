@@ -21,6 +21,7 @@
   import { copyShortcut } from '../clipboard'
   import { copyCommand } from './shortcuts'
   import { flyView } from './motion'
+  import { textInputAttributes } from './textInputAttributes'
   let { items, title, close, point, anchor, anchorEdge = 'left', search }: {
     items: MenuItem[]; title?: string; close: (restore?: boolean) => void
     point?: { x: number; y: number }; anchor?: HTMLElement
@@ -151,9 +152,9 @@
     </button>
   {/snippet}
   {#if search}
-    <input bind:this={input} value={query} oninput={filter} type="text" role="combobox" aria-autocomplete="list"
+    <input {...textInputAttributes} bind:this={input} value={query} oninput={filter} type="text" role="combobox" aria-autocomplete="list"
       aria-controls={listId} aria-expanded="true" aria-activedescendant={activeOption}
-      aria-label={search} placeholder={search} autocomplete="off" />
+      aria-label={search} placeholder={search} />
     <div class="results" role="listbox" aria-label={title} id={listId} bind:this={list} bind:clientHeight={height}
       onscroll={event => scroll = event.currentTarget.scrollTop} style:--row-height={rowHeight + 'px'}>
       <div style:padding-top={first * rowHeight + 'px'} style:padding-bottom={(matches.length - end) * rowHeight + 'px'}>

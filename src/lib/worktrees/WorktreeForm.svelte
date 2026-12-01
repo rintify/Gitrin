@@ -3,6 +3,7 @@
   import type { Branch, RunAction, Snapshot } from '../api'
   import SelectMenu from '../ui/SelectMenu.svelte'
   import { fadeView } from '../ui/motion'
+  import { textInputAttributes } from '../ui/textInputAttributes'
 
   let { snapshot, source, busy, run, oncreated }: {
     snapshot: Snapshot; source?: Branch; busy: boolean; run: RunAction; oncreated?: (reference: string) => void
@@ -68,7 +69,7 @@
   {/if}
   <div class="branch-fields">
     {#if create}
-      <div class="branch-field" transition:fadeView><input placeholder="新しいブランチ名" aria-label="新しいブランチ名" bind:value={name} disabled={working} /></div>
+      <div class="branch-field" transition:fadeView><input {...textInputAttributes} placeholder="新しいブランチ名" aria-label="新しいブランチ名" bind:value={name} disabled={working} /></div>
     {:else if !source}
       <div class="branch-field" transition:fadeView><SelectMenu label="ブランチ" bind:value={existing} disabled={working} options={[
         { value: '', label: 'ブランチを選択' },
@@ -77,12 +78,12 @@
     {/if}
   </div>
   <label class="field">ワークツリー名
-    <input value={worktreeName} oninput={event => folderName = event.currentTarget.value} disabled={working}
+    <input {...textInputAttributes} value={worktreeName} oninput={event => folderName = event.currentTarget.value} disabled={working}
       aria-invalid={!validName} aria-describedby={!validName ? 'worktree-name-error' : undefined} />
   </label>
   {#if !validName}<small id="worktree-name-error" class="muted">フォルダ名を1つ入力してください</small>{/if}
   <label class="field">親フォルダ
-    <input placeholder="親フォルダの絶対パス" bind:value={parentFolder} disabled={working} />
+    <input {...textInputAttributes} placeholder="親フォルダの絶対パス" bind:value={parentFolder} disabled={working} />
   </label>
   <div class="button-row">
     <button type="button" disabled={working || picking} onclick={browse}>親フォルダを選択</button>

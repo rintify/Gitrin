@@ -293,10 +293,10 @@ impl Repository {
                 self.git.write(&args)?;
             }
             Action::RenameBranch { branch, name } => {
-                let branch = self.local_branch(&branch)?;
-                self.check_branch_name(&name)?;
-                self.git
-                    .write(&["branch", "-m", "--", &branch.name, &name])?;
+                self.edit_branch(&branch, &name, None)?;
+            }
+            Action::EditBranch { branch, name, tracking } => {
+                self.edit_branch(&branch, &name, tracking)?;
             }
             Action::DeleteBranch { branch, preview } => {
                 let name = branch
@@ -607,6 +607,42 @@ impl Repository {
             return Err("ローカルブランチを選択してください".into());
         }
         Ok(branch)
+    }
+
+    fn edit_branch(&self, reference: &str, name: &str, tracking: Option<BranchTrackingEdit>) -> Result<()> {
+        let branch = self.local_branch(reference)?;
+        let rename = name != branch.name;
+        let tracking = tracking.filter(|edit| edit.upstream != branch.upstream);
+        if let Some(tracking) = &tracking {
+            if tracking.expected != branch.upstream {
+                return Err("追跡先が変更されました\n現在の設定を確認し直してください".into());
+            }
+            if let Some(upstream) = &tracking.upstream {
+                if upstream == reference {
+                    return Err("編集中のブランチ自身は追跡先に指定できません".into());
+                }
+                self.find_branch(upstream)?;
+            }
+        }
+        if rename {
+            self.check_branch_name(name)?;
+            self.git.write(&["branch", "-m", "--", &branch.name, name])?;
+        }
+        if let Some(tracking) = tracking {
+            let result = match tracking.upstream.as_deref() {
+                Some(upstream) => self.git.write(&["branch", "--set-upstream-to", upstream, "--", name]),
+                None => self.git.write(&["branch", "--unset-upstream", "--", name]),
+            };
+            if let Err(error) = result {
+                if rename {
+                    if let Err(restore) = self.git.write(&["branch", "-m", "--", name, &branch.name]) {
+                        return Err(format!("{error}\nブランチ名を元に戻せませんでした\n{restore}"));
+                    }
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn switch_local(&self, branch: &Branch, out: &mut ActionResult) -> Result<()> {

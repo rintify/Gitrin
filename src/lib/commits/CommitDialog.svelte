@@ -6,6 +6,7 @@
   import { commitDialog } from '../ui/dialog'
   import { executeShortcut } from '../ui/shortcuts'
   import Modal from '../ui/Modal.svelte'
+  import { textInputAttributes } from '../ui/textInputAttributes'
 
   let { request: dialogRequest, communication }: { request: CommitDialogRequest; communication: boolean } = $props()
   const request = untrack(() => dialogRequest)
@@ -57,13 +58,13 @@
     {#if request.newBranch}
       <label for="commit-branch">新しいブランチ名</label>
       <!-- svelte-ignore a11y_autofocus -->
-      <input id="commit-branch" autofocus required disabled={submitting} bind:value={branchName} />
+      <input {...textInputAttributes} id="commit-branch" autofocus required disabled={submitting} bind:value={branchName} />
     {/if}
     <label for="commit-dialog-title">コミットのタイトル</label>
     <!-- svelte-ignore a11y_autofocus -->
-    <input id="commit-dialog-title" autofocus={!request.newBranch} required={!request.allowEmptyTitle} disabled={locked} bind:value={title} />
+    <input {...textInputAttributes} id="commit-dialog-title" autofocus={!request.newBranch} required={!request.allowEmptyTitle} disabled={locked} bind:value={title} />
     <label for="commit-dialog-body">Description（任意）</label>
-    <textarea id="commit-dialog-body" rows="5" disabled={locked} bind:value={body}></textarea>
+    <textarea {...textInputAttributes} id="commit-dialog-body" rows="5" disabled={locked} bind:value={body}></textarea>
     {#if generation?.error}<p class="tone-remove generation-error" role="alert">{generation.error}</p>{/if}
     <div class="dialog-buttons">
       {#if target}

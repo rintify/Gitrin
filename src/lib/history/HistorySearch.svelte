@@ -4,6 +4,7 @@
   import * as api from '../api'
   import type { Search } from '../api'
   import Icon from '../ui/Icon.svelte'
+  import { textInputAttributes } from '../ui/textInputAttributes'
 
   let { initial }: { initial: Search } = $props()
   let kind = $state(untrack(() => initial.kind))
@@ -49,7 +50,7 @@
   <label for="history-query">検索語</label>
   <div class="search-input">
     <!-- svelte-ignore a11y_autofocus -->
-    <input id="history-query" class="grow" autofocus bind:value={query}
+    <input {...textInputAttributes} id="history-query" class="grow" autofocus bind:value={query}
       oninput={schedule} oncompositionstart={() => { composing = true; clearTimeout(timer) }}
       oncompositionend={() => { composing = false; schedule() }} />
     <button type="button" class="icon quiet" aria-label="検索を解除" title="検索を解除"

@@ -15,11 +15,11 @@ pub struct Output {
 #[cfg(target_os = "macos")]
 pub fn mac_open(
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
-    path: &std::path::Path,
+    paths: &[&std::path::Path],
 ) -> Result<()> {
     let output = Command::new("/usr/bin/open")
         .args(args)
-        .arg(path)
+        .args(paths)
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() {

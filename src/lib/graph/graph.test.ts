@@ -117,6 +117,48 @@ test('only the unshared fork without commits or Changes is dimmed', () => {
   }
 })
 
+test('a merged branch previews its next commit on the same rail with a dimmed extension', () => {
+  const rows = parseTopology('newer merge\nmerge main side\nmain root\nside root\nroot\n')
+  const defaults = { local: 'newer', remote: null }
+  const [idleView, , committedView] = (['idle', 'changes', 'commit'] as const).map(state => {
+    const oid = state === 'commit' ? 'next' : 'side'
+    const ref = branch('origin/topic', oid, true)
+    const key = branchNodeKey(ref.reference)
+    const topology = state === 'commit' ? [commit('next', 'side'), ...rows] : rows
+    const changes = state === 'changes' ? [changesAt(oid, [], ref.reference)] : []
+    const graph = layoutWorkspaceGraph(topology, [oid], defaults, changes, [ref])
+    const tip = graph.locate(key)!
+    const side = graph.locate('side')!
+    const continuation = graph.locate(oid)!
+    const view = graph.view(all)
+    const { strokes } = view
+    const idle = state === 'idle'
+    assert.equal(tip.x, side.x)
+    assert.equal(continuation.x, side.x)
+    assert.equal(tip.color, side.color)
+    assert.equal(tip.dimmed, idle)
+    assert.ok(tip.y < graph.locate('merge')!.y)
+    const arrival = strokes.filter(stroke => stroke.id.startsWith('merge:side:merge:'))
+    assert.ok(arrival.some(stroke => stroke.arrow))
+    assert.ok(arrival.every(stroke => stroke.dimmed === !idle))
+    const rail = strokes.filter(stroke => stroke.x1 === side.x && stroke.x2 === side.x)
+    assert.ok(rail.some(stroke => stroke.y1 === tip.y && stroke.dimmed === idle))
+    assert.ok(rail.some(stroke => stroke.y1 <= side.y && side.y <= stroke.y2 && !stroke.dimmed))
+    if (state === 'changes') assert.ok(rail.some(stroke => stroke.dashed && stroke.y2 === tip.y))
+    if (idle) {
+      const preview = layoutWorkspaceGraph(rows, [oid], defaults, [], [ref], undefined, undefined, ref.reference)
+      const highlighted = preview.view(all).strokes.filter(stroke => stroke.removing)
+      assert.ok(highlighted.some(stroke => stroke.y1 === tip.y && stroke.dimmed))
+      assert.ok(highlighted.every(stroke => stroke.y2 < side.y))
+    }
+    return view
+  })
+  const animate = graphTransition(idleView, committedView)!
+  const mergeShaft = (view: ReturnType<typeof animate>) => view.strokes.find(stroke => stroke.id === 'merge:side:merge:shaft')!
+  assert.equal(mergeShaft(animate(committedView, .5)).dimmedMix, .5)
+  assert.equal(mergeShaft(animate(committedView, 1)).dimmed, true)
+})
+
 test('dirty worktrees sharing a commit have independent Changes nodes and edges', () => {
   const rows = parseTopology('head root\nside root\nroot\n')
   const branches = [branch('main', 'head'), branch('topic', 'head'), branch('clean', 'head')]
@@ -494,13 +536,14 @@ test('nested merge layout accepts a dimmed crossing and avoids full-opacity cros
 })
 
 test('origin wins a lane tie but stays outside a merge it would cross', () => {
-  function layout(history: string, tip: string) {
+  function layout(history: string, tip: string, refs: GraphBranch[] = []) {
     const remote = branch('origin/topic', tip, true)
-    return layoutWorkspaceGraph(parseTopology(history), [tip], { local: 'main', remote: null }, [], [remote])
+    return layoutWorkspaceGraph(parseTopology(history), [tip], { local: 'main', remote: null }, [], [remote, ...refs])
   }
   const siblings = layout('main base\na root\nz root\nbase root\nroot\n', 'z')
   assert.ok(siblings.locate('z')!.x < siblings.locate('a')!.x)
-  const merge = layout('main aa\naa merge\nmerge af source\nL D\nD source\nsource root\naf root\nroot\n', 'L')
+  const merge = layout('main aa\naa merge\nmerge af source\nL D\nD source\nsource root\naf root\nroot\n',
+    'L', [branch('origin/release', 'source', true)])
   assert.ok(merge.locate('merge')!.x < merge.locate('source')!.x)
   assert.ok(merge.locate('source')!.x < merge.locate('D')!.x)
 })

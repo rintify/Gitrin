@@ -24,7 +24,14 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
   }
   const removalColor = highlight && deletionCanvas
     ? getComputedStyle(deletionCanvas).getPropertyValue('--deletion-color').trim() : ''
-  const contextFor = (stroke: RenderedStroke) => stroke.removing && highlight ? highlight : stroke.dimmed ? dimmed : normal
+  const transitioningDim = strokes.some(stroke => stroke.dimmedMix !== undefined)
+  const dimmedRatio = transitioningDim
+    ? Number(getComputedStyle(dimmedCanvas).opacity) / (Number(getComputedStyle(canvas).opacity) || 1)
+    : 1
+  const contextFor = (stroke: RenderedStroke) => stroke.removing && highlight ? highlight
+    : stroke.dimmed && stroke.dimmedMix === undefined ? dimmed : normal
+  const alphaFor = (stroke: RenderedStroke, context: CanvasRenderingContext2D) =>
+    (stroke.opacity ?? 1) * (context === normal ? 1 - (stroke.dimmedMix ?? 0) * (1 - dimmedRatio) : 1)
   const vertical = strokes.filter(stroke => stroke.x1 === stroke.x2 && !stroke.controls && stroke.arrow === undefined && stroke.opacity !== 0)
   const dashedLine = [4, 4]
   const solidLine: number[] = []
@@ -37,7 +44,7 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
   }
   for (const stroke of vertical) {
     const context = contextFor(stroke)
-    context.globalAlpha = stroke.opacity ?? 1
+    context.globalAlpha = alphaFor(stroke, context)
     context.setLineDash(stroke.dashed ? dashedLine : solidLine)
     context.strokeStyle = context === highlight ? removalColor : graphColor(stroke.color)
     line(context, stroke.x1, stroke.y1, stroke.x2, stroke.y2)
@@ -48,7 +55,7 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
     if (drawn <= 0 || stroke.opacity === 0 || (x1 === stroke.x2 && !controls && arrow === undefined)) continue
     const x2 = x1 + (stroke.x2 - x1) * drawn
     const context = contextFor(stroke)
-    context.globalAlpha = stroke.opacity ?? 1
+    context.globalAlpha = alphaFor(stroke, context)
     context.setLineDash(stroke.dashed ? dashedLine : solidLine)
     const strokeColor = context === highlight ? removalColor : graphColor(color)
     context.strokeStyle = strokeColor

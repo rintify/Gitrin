@@ -5,6 +5,7 @@
   import * as ai from './api'
   import type { Harness, Model, Settings } from './api'
 
+  const harnessOptions = Object.entries(ai.harnessNames).map(([id, label]) => ({ value: id as Harness, label }))
   let settings = $state<Settings>()
   let models = $state.raw<Model[]>([])
   let selectable = $derived(models.filter(model => model.harness === settings?.harness))
@@ -74,9 +75,9 @@
       <label class="toggle"><input type="checkbox" bind:checked={settings.enabled} disabled={saving} />空欄コミットのメッセージを自動生成</label>
       <p class="hint">許可したリポジトリの差分、ファイル名、直近のコミットメッセージを送信します</p>
       <div class="choices">
-        <div>ハーネス
-          <SelectMenu label="ハーネス" bind:value={() => settings!.harness, value => selectModel(value)}
-            options={Object.entries(ai.harnessNames).map(([id, label]) => ({ value: id as Harness, label }))} disabled={saving} />
+        <div>生成用ハーネス
+          <SelectMenu label="生成用ハーネス" bind:value={() => settings!.harness, value => selectModel(value)}
+            options={harnessOptions} disabled={saving} />
         </div>
         <div>モデル
           <SelectMenu label="モデル" bind:value={() => settings!.model, value => selectModel(settings!.harness, value)}
@@ -86,6 +87,10 @@
           <SelectMenu label="エフォート" bind:value={settings.effort}
             options={efforts.map(value => ({ value, label: value }))} disabled={saving} />
         </div>
+      </div>
+      <div class="worktree-harness">ワークツリー起動用ハーネス
+        <SelectMenu label="ワークツリー起動用ハーネス" bind:value={settings.worktree_harness}
+          options={harnessOptions} disabled={saving} />
       </div>
     {/if}
     {#if repositories.length}
@@ -118,6 +123,8 @@
   .permission { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
   .permission small { color: var(--muted); }
   .choices { display: flex; flex-wrap: wrap; gap: 10px; }
-  .choices > div { min-width: 0; display: grid; flex: 1; gap: 5px; }
+  .choices > div, .worktree-harness { min-width: 0; display: grid; gap: 5px; }
+  .choices > div { flex: 1; }
+  .worktree-harness { align-self: start; }
   .diagnostic { white-space: pre-line; }
 </style>

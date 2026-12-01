@@ -132,28 +132,28 @@ function layoutLanes(tracks: LaneSpan[]) {
 }
 
 function trackConnections(tracks: Track[], depth: Uint32Array, trackOf: Int32Array,
-  forks: Map<number, Route[]>, merges: Map<number, Route[]>, dimmedBranches: Set<number>) {
-  const top = tracks.map(track => depth[track.top])
+  forks: Map<number, Route[]>, merges: Map<number, Route[]>, dimmedBranches: Set<number>,
+  fullOpacityHeads: number[]) {
+  const top = fullOpacityHeads.map(index => depth[index])
   const bottom = tracks.map(track => depth[track.bottom])
-  const railTop = top.slice()
   const forkDimmed = ({ child }: Route) => dimmedBranches.has(child)
   for (const [row, routes] of forks) {
     for (const route of routes) {
       const source = trackOf[route.parent]
-      railTop[source] = Math.min(railTop[source], row - .5)
       if (!forkDimmed(route)) top[source] = Math.min(top[source], row - .5)
     }
   }
   for (const [row, routes] of merges) {
     for (const { parent } of routes) {
       const source = trackOf[parent]
-      railTop[source] = Math.min(railTop[source], row)
       top[source] = Math.min(top[source], row)
     }
   }
-  // A merge leaves the rail dimmed if the rail already continues above it.
-  const mergeDimmed = ({ child, parent }: Route) =>
-    railTop[trackOf[parent]] < depth[child] || depth[tracks[trackOf[parent]].top] <= depth[child]
+  // A merge is dimmed when full-opacity history already continues above it.
+  function mergeDimmed({ child, parent }: Route) {
+    const source = trackOf[parent]
+    return top[source] < depth[child] || depth[fullOpacityHeads[source]] <= depth[child]
+  }
   const horizontals: TrackConnector[] = []
   const connections = tracks.map(() => [] as TrackConnection[])
   for (const rows of [forks, merges]) {
@@ -423,7 +423,8 @@ const radius = 22
 const tangent = radius * 0.552285 // cubic approximation of a quarter circle
 const laneX = (lane: number) => graphOrigin.x + lane * lanePitch
 
-function placeRows(parents: number[][], trackOf: Int32Array, synthetic: Set<number>) {
+function placeRows(parents: number[][], trackOf: Int32Array, changes: Set<number>,
+  namedTracks: Set<number>, branchAt: Map<number, number>) {
   const depth = new Uint32Array(parents.length)
   let maxDepth = 0
   // Place a merge between its source and the next commit on an established
@@ -435,7 +436,7 @@ function placeRows(parents: number[][], trackOf: Int32Array, synthetic: Set<numb
     parents[child].forEach((parent, order) => {
       if (parent < 0) return
       childCount[parent]++
-      if (order === 0 && !synthetic.has(child) && trackOf[child] === trackOf[parent]) continuation[parent] = child
+      if (order === 0 && !changes.has(child) && trackOf[child] === trackOf[parent]) continuation[parent] = child
       if (order > 0 || integrated[child] || trackOf[child] === 0) integrated[parent] = 1
     })
   }
@@ -446,8 +447,10 @@ function placeRows(parents: number[][], trackOf: Int32Array, synthetic: Set<numb
     for (const parent of parents[merge].slice(1)) {
       const next = continuation[parent]
       if (next === undefined || next < 0) continue
-      // New work off a previously merged side branch should visibly fork.
-      if (trackOf[next] !== 0 && !integrated[next]) continue
+      // Keep a named continuation straight unless another ref still names its source.
+      const ref = branchAt.get(parent)
+      const namedContinuation = namedTracks.has(trackOf[next]) && (ref === undefined || ref === next)
+      if (trackOf[next] !== 0 && !integrated[next] && !namedContinuation) continue
       const merges = mergesBelow.get(next) ?? []
       merges.push(merge)
       mergesBelow.set(next, merges)
@@ -692,7 +695,11 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       track.top = index
     } else follow(index)
   }
-  const { depth, maxDepth } = placeRows(parents, trackOf, synthetic)
+  const namedTracks = new Set<number>()
+  for (const index of branchIndexes) {
+    if (trackOf[index] === trackOf[parents[index][0]]) namedTracks.add(trackOf[index])
+  }
+  const { depth, maxDepth } = placeRows(parents, trackOf, changesIndexes, namedTracks, continuationBranch)
   // Reserve the source column up to the highest merge that reads from it.
   // Split the first-parent chain only if another commit would land on that line.
   const firstMergeRow = new Uint32Array(records.length).fill(maxDepth + 1)
@@ -763,11 +770,19 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       originTracks.add(trackOf[byOid.get(branch.oid)!])
     }
   }
-  // A branch ref alone can fork from a shared commit. Changes makes that fork active.
+  // Changes makes a branch active. An idle ref above a merge source is a
+  // preview of the continuation even when it shares the source's track.
   const changesParents = new Set([...changesIndexes].map(index => parents[index][0]))
-  const dimmedBranches = new Set(branchIndexes.filter(index =>
-    !changesParents.has(index) && trackOf[index] !== trackOf[parents[index][0]]))
-  const routing = trackConnections(tracks, depth, trackOf, forks, merges, dimmedBranches)
+  const dimmedBranches = new Set(branchIndexes.filter(index => {
+    const parent = parents[index][0]
+    return !changesParents.has(index) && (trackOf[index] !== trackOf[parent]
+      || (trackOf[index] !== 0 && firstMergeRow[parent] <= maxDepth))
+  }))
+  const fullOpacityHeads = tracks.map(({ top, color }) => {
+    const parent = parents[top][0]
+    return dimmedBranches.has(top) && trackOf[parent] === color ? parent : top
+  })
+  const routing = trackConnections(tracks, depth, trackOf, forks, merges, dimmedBranches, fullOpacityHeads)
   reduceLaneCrossings(tracks, initialLaneCount, originTracks, routing, 'columns')
   let laneCount = initialLaneCount > 2 ? compactLanes(tracks, initialLaneCount) : initialLaneCount
 
@@ -938,7 +953,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     const parent = parents[track.top][0]
     return trackOf[parent] === track.color ? nodes[parent].y : Infinity
   })
-  const fullOpacityRailTop = tracks.map(track => nodes[track.top].y)
+  const fullOpacityRailTop = fullOpacityHeads.map(index => nodes[index].y)
   function extendRail({ color, y: parentY }: GraphNode, y: number, dashed: boolean, dimmed: boolean, disappearing: boolean) {
     railTop[color] = Math.min(railTop[color], y)
     keepRail(color, y, parentY, disappearing)

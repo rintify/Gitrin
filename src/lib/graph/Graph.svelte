@@ -2,6 +2,7 @@
   import { onDestroy, tick, untrack } from 'svelte'
   import { crossfade } from 'svelte/transition'
   import * as api from '../api'
+  import { openHarness } from '../ai/api'
   import type { Branch, BranchDeletionPreview, GraphLabel, RunAction, Selection, Snapshot } from '../api'
   import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import { graphTransition, type GraphFrame } from './graphMotion'
@@ -865,11 +866,19 @@
     if (selection.kind === 'worktree') {
       const { path } = selection
       const tree = worktreesByPath.get(path)
-      const items: MenuItem[] = [{
-        label: 'ワークツリーに移動', icon: 'move', tone: 'change',
-        disabled: busy || path === snapshot.root || !tree,
-        action: () => openWorktree(path, false),
-      }]
+      const items: MenuItem[] = [
+        {
+          label: 'ワークツリーに移動', icon: 'move', tone: 'change',
+          disabled: busy || path === snapshot.root || !tree,
+          action: () => openWorktree(path, false),
+        },
+        {
+          label: 'ハーネス CLI で開く', icon: 'external',
+          title: communication ? 'AI 設定のワークツリー起動用ハーネスを使う' : '通信設定をオンにすると起動できます',
+          disabled: busy || !tree || !communication,
+          action: () => openHarness(path).catch(report),
+        },
+      ]
       const removalState = worktreeRemovalState(snapshot, tree)
       if (removalState !== 'hidden') {
         items.push({

@@ -613,6 +613,7 @@ fn main() {
             cancel,
             ai::ai_preferences,
             ai::save_ai_settings,
+            ai::open_worktree_harness,
             ai::ai_jobs,
             ai::answer_ai_prompt,
             ai::forget_ai_repository,

@@ -2,7 +2,7 @@ import { graphNodeKey, type GraphNode, type GraphStroke, type GraphView } from '
 import type { Point } from './graphViewport.ts'
 
 export type RenderedNode = GraphNode & { opacity?: number; leaving?: boolean }
-export type RenderedStroke = GraphStroke & { opacity?: number; drawn?: number }
+export type RenderedStroke = GraphStroke & { opacity?: number; drawn?: number; dimmedMix?: number }
 export interface GraphFrame { nodes: RenderedNode[]; strokes: RenderedStroke[] }
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n))
@@ -28,7 +28,7 @@ const shifted = (a: Point, b: Point) => a.x !== b.x || a.y !== b.y
 
 function strokeChanged(old: RenderedStroke, next: GraphStroke) {
   return old.x1 !== next.x1 || old.x2 !== next.x2 || old.y1 !== next.y1 || old.y2 !== next.y2
-    || (old.opacity ?? 1) !== 1 || (old.drawn ?? 1) !== 1
+    || (old.opacity ?? 1) !== 1 || (old.drawn ?? 1) !== 1 || old.dimmedMix !== undefined || !!old.dimmed !== !!next.dimmed
     || !!(old.controls && next.controls && (shifted(old.controls[0], next.controls[0]) || shifted(old.controls[1], next.controls[1])))
 }
 
@@ -68,6 +68,9 @@ export function graphTransition(from: GraphFrame, to: GraphView) {
         frame.x2 = mix(old.x2, stroke.x2, movement)
         frame.y2 = mix(old.y2, stroke.y2, movement)
         frame.opacity = mix(old.opacity ?? 1, 1, movement)
+        const fromDimmed = old.dimmedMix ?? Number(!!old.dimmed)
+        const toDimmed = Number(!!stroke.dimmed)
+        if (fromDimmed !== toDimmed && movement < 1) frame.dimmedMix = mix(fromDimmed, toDimmed, movement)
         if (old.controls && stroke.controls) frame.controls = [
           mixPoint(old.controls[0], stroke.controls[0], movement), mixPoint(old.controls[1], stroke.controls[1], movement),
         ]

@@ -5,6 +5,8 @@ use crate::{repository_state::OpenWorktree, settings_file::save_json, state::App
 use gitrin_core::{
     git::{network_active, network_ticket, Result},
     model::HistoryTarget,
+    repository::canonical,
+    Repository,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -64,7 +66,7 @@ fn show_window(app: &AppHandle, label: &str, title: &str) -> tauri::Result<()> {
     .title(title)
     .theme(Some(Theme::Dark))
     .background_color(Color(0, 0, 0, 255))
-    .inner_size(540., 290.)
+    .inner_size(540., if label == "ai-settings" { 330. } else { 290. })
     .min_inner_size(420., 240.)
     .center();
     #[cfg(windows)]
@@ -72,9 +74,10 @@ fn show_window(app: &AppHandle, label: &str, title: &str) -> tauri::Result<()> {
     builder.build()?.set_focus()
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Harness {
+    #[default]
     Codex,
     Claude,
 }
@@ -88,10 +91,36 @@ impl Harness {
     }
 }
 
+#[tauri::command]
+pub async fn open_worktree_harness(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    ai: State<'_, AiState>,
+    path: PathBuf,
+) -> Result<()> {
+    let current = state.require(window.label())?;
+    let harness = ai.0.lock().unwrap().settings.worktree_harness;
+    crate::worker(move || {
+        if !current.worktrees()?.iter().any(|tree| {
+            Path::new(&tree.path) == path && !tree.bare && !tree.prunable
+        }) {
+            return Err("グラフでワークツリーを選び直してください".into());
+        }
+        let target = Repository::open(&path)?;
+        if target.common != current.common || target.root != canonical(&path)? {
+            return Err("グラフでワークツリーを選び直してください".into());
+        }
+        cli::open_interactive(harness, &target.root)
+    })
+    .await
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Settings {
     enabled: bool,
     harness: Harness,
+    #[serde(default)]
+    worktree_harness: Harness,
     model: String,
     effort: String,
 }
@@ -101,6 +130,7 @@ impl Default for Settings {
         Self {
             enabled: false,
             harness: Harness::Codex,
+            worktree_harness: Harness::default(),
             model: "gpt-6-luna".into(),
             effort: "low".into(),
         }
@@ -444,8 +474,7 @@ fn generate_and_apply(
     if !network_active(ticket) || !repository_allowed(app, id, &repo.common)? {
         return Ok(Default::default());
     }
-    let program = cli::executable(settings.harness)
-        .ok_or_else(|| format!("{} CLI が見つかりません", settings.harness.command()))?;
+    let program = cli::executable(settings.harness)?;
     repo.check_rewrite(std::slice::from_ref(&target.head))?;
     let input = repo.commit_message_input(&target.head, cancel)?;
     let findings = secrets::detect(&input);
@@ -655,8 +684,10 @@ mod tests {
         )
         .unwrap();
         assert!(stored.settings.enabled && stored.settings.valid());
+        assert_eq!(stored.settings.worktree_harness, Harness::Codex);
         assert!(stored.repositories.is_empty());
 
+        stored.settings.worktree_harness = Harness::Claude;
         let dir = tempfile::tempdir().unwrap();
         stored.repositories.insert(
             dir.path().to_owned(),
@@ -668,6 +699,9 @@ mod tests {
         let file = dir.path().join("ai.json");
         save_json(&file, &stored).unwrap();
         let saved: StoredSettings = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert!(saved.settings.valid());
+        assert_eq!(saved.settings.harness, Harness::Codex);
+        assert_eq!(saved.settings.worktree_harness, Harness::Claude);
         let permission = &saved.repositories[dir.path()];
         assert!(permission.allowed);
         assert_eq!(permission.created, repository_created(dir.path()));

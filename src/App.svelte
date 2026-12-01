@@ -875,7 +875,7 @@
 {/if}
 
 {#if $commitDialog}
-  {#key $commitDialog}<CommitDialog request={$commitDialog} />{/key}
+  {#key $commitDialog}<CommitDialog request={$commitDialog} {communication} />{/key}
 {/if}
 
 {#if githubOpen}

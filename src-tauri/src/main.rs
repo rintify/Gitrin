@@ -615,6 +615,7 @@ fn main() {
             ai::save_ai_settings,
             ai::open_worktree_harness,
             ai::ai_jobs,
+            ai::regenerate_message,
             ai::answer_ai_prompt,
             ai::forget_ai_repository,
             ai::cancel_ai_job,

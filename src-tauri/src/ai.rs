@@ -4,8 +4,8 @@ mod secrets;
 use crate::{repository_state::OpenWorktree, settings_file::save_json, state::AppState};
 use gitrin_core::{
     git::{network_active, network_ticket, Result},
-    model::HistoryTarget,
-    repository::canonical,
+    model::{Draft, HistoryTarget},
+    repository::{canonical, check_oid},
     Repository,
 };
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use tauri::{
+    async_runtime::{channel, Sender},
+    ipc::Channel,
     webview::Color, AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
@@ -253,9 +255,15 @@ struct StoredSettings {
     repositories: BTreeMap<PathBuf, RepositoryPermission>,
 }
 
+#[derive(Clone)]
+struct MessageTarget {
+    branch: String,
+    oid: String,
+}
+
 struct Job {
     worktree: OpenWorktree,
-    target: HistoryTarget,
+    target: MessageTarget,
     settings: Settings,
     phase: Phase,
     owner: String,
@@ -263,6 +271,7 @@ struct Job {
     prompt: Option<Prompt>,
     answer: Option<Decision>,
     cancel: Arc<AtomicBool>,
+    draft_result: Option<Sender<Result<Option<Draft>>>>,
 }
 
 #[derive(Serialize)]
@@ -275,6 +284,7 @@ pub struct JobView {
     model: String,
     phase: Phase,
     prompt: Option<Prompt>,
+    manual: bool,
 }
 
 #[derive(Default)]
@@ -311,14 +321,32 @@ impl AiState {
         worktree: OpenWorktree,
         target: HistoryTarget,
     ) {
-        let Ok(ticket) = network_ticket() else { return };
+        let target = MessageTarget {
+            branch: target.branch,
+            oid: target.head,
+        };
+        let _ = self.enqueue_job(app, owner, worktree, target, None);
+    }
+
+    fn enqueue_job(
+        &self,
+        app: &AppHandle,
+        owner: &str,
+        worktree: OpenWorktree,
+        target: MessageTarget,
+        draft_result: Option<Sender<Result<Option<Draft>>>>,
+    ) -> Result<u64> {
+        let ticket = network_ticket()?;
         let common = worktree.repo.common.clone();
         let mut state = self.0.lock().unwrap();
         let denied = state.repositories.get(&common).is_some_and(|permission| {
             !permission.allowed && permission.created == repository_created(&common)
         });
-        if !state.settings.enabled || denied {
-            return;
+        if denied {
+            return Err("このリポジトリの AI 送信は拒否されています".into());
+        }
+        if draft_result.is_none() && !state.settings.enabled {
+            return Err("AI 自動生成はオフです".into());
         }
         let start = state.running.insert(common.clone());
         let id = state.next;
@@ -336,6 +364,7 @@ impl AiState {
                 prompt: None,
                 answer: None,
                 cancel: Arc::new(AtomicBool::new(false)),
+                draft_result,
             },
         );
         drop(state);
@@ -344,13 +373,45 @@ impl AiState {
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || run_queue(app, common));
         }
+        Ok(id)
     }
+}
+
+#[tauri::command]
+pub async fn regenerate_message(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    ai: State<'_, AiState>,
+    root: PathBuf,
+    branch: String,
+    oid: String,
+    started: Channel<u64>,
+) -> Result<Option<Draft>> {
+    check_oid(&oid)?;
+    let worktree = state.require_worktree(window.label())?;
+    if worktree.repo.root != root {
+        return Err("作業リポジトリが変わりました\n対象のコミットを選び直してください".into());
+    }
+    let (sender, mut result) = channel(1);
+    let app = window.app_handle();
+    let id = ai.enqueue_job(
+        app,
+        window.label(),
+        worktree,
+        MessageTarget { branch, oid },
+        Some(sender),
+    )?;
+    if started.send(id).is_err() {
+        cancel_ai_job(app.clone(), ai, id);
+        return Ok(None);
+    }
+    result.recv().await.unwrap_or(Ok(None))
 }
 
 fn run_queue(app: AppHandle, common: PathBuf) {
     let ai = app.state::<AiState>();
     loop {
-        let (id, worktree, target, settings, cancel, ticket) = {
+        let (id, worktree, target, settings, cancel, ticket, manual) = {
             let mut state = ai.0.lock().unwrap();
             let Some((id, job)) = state
                 .jobs
@@ -368,19 +429,41 @@ fn run_queue(app: AppHandle, common: PathBuf) {
                 job.settings.clone(),
                 job.cancel.clone(),
                 job.ticket,
+                job.draft_result.is_some(),
             )
         };
         changed(&app);
-        let result = generate_and_apply(&app, id, &worktree, &target, &settings, &cancel, ticket);
+        let generated = generate_message(
+            &app, id, &worktree.repo, &target, &settings, &cancel, ticket,
+        );
+        if manual {
+            let job = ai.0.lock().unwrap().jobs.remove(&id).unwrap();
+            let result = if cancel.load(Ordering::Acquire) || !network_active(ticket) {
+                Ok(None)
+            } else {
+                generated
+            };
+            if let Some(sender) = job.draft_result {
+                let _ = sender.try_send(result);
+            }
+            changed(&app);
+            continue;
+        }
+        let result = generated.and_then(|draft| match draft {
+            Some(draft) => apply_generated_message(&app, id, &worktree, &target, &cancel, draft),
+            None => Ok(Default::default()),
+        });
         let mut state = ai.0.lock().unwrap();
         state.jobs.remove(&id);
         let updated = match result {
             Ok(oids) => {
                 for job in state.jobs.values_mut().filter(|job| {
-                    job.worktree.repo.common == common && job.target.branch == target.branch
+                    job.draft_result.is_none()
+                        && job.worktree.repo.common == common
+                        && job.target.branch == target.branch
                 }) {
-                    if let Some(new) = oids.get(&job.target.head) {
-                        job.target.head.clone_from(new);
+                    if let Some(new) = oids.get(&job.target.oid) {
+                        job.target.oid.clone_from(new);
                     }
                 }
                 !oids.is_empty()
@@ -413,7 +496,7 @@ fn confirm(app: &AppHandle, id: u64, prompt: Prompt) -> Decision {
     loop {
         let enabled = state.settings.enabled;
         let job = state.jobs.get_mut(&id).unwrap();
-        if !enabled
+        if (!enabled && job.draft_result.is_none())
             || job.cancel.load(Ordering::Acquire)
             || !network_active(job.ticket)
             || app.get_webview_window(&job.owner).is_none()
@@ -461,22 +544,24 @@ fn repository_allowed(app: &AppHandle, id: u64, common: &Path) -> Result<bool> {
     Ok(allowed)
 }
 
-fn generate_and_apply(
+fn generate_message(
     app: &AppHandle,
     id: u64,
-    worktree: &OpenWorktree,
-    target: &HistoryTarget,
+    repo: &Repository,
+    target: &MessageTarget,
     settings: &Settings,
     cancel: &AtomicBool,
     ticket: u64,
-) -> Result<std::collections::HashMap<String, String>> {
-    let repo = &worktree.repo;
-    if !network_active(ticket) || !repository_allowed(app, id, &repo.common)? {
-        return Ok(Default::default());
+) -> Result<Option<Draft>> {
+    if cancel.load(Ordering::Acquire)
+        || !network_active(ticket)
+        || !repository_allowed(app, id, &repo.common)?
+    {
+        return Ok(None);
     }
     let program = cli::executable(settings.harness)?;
-    repo.check_rewrite(std::slice::from_ref(&target.head))?;
-    let input = repo.commit_message_input(&target.head, cancel)?;
+    repo.check_rewrite(std::slice::from_ref(&target.oid))?;
+    let input = repo.commit_message_input(&target.oid, cancel)?;
     let findings = secrets::detect(&input);
     if !findings.is_empty()
         && !matches!(
@@ -491,13 +576,27 @@ fn generate_and_apply(
             Decision::Allow
         )
     {
-        return Ok(Default::default());
+        return Ok(None);
     }
     let ai = app.state::<AiState>();
-    if !ai.0.lock().unwrap().settings.enabled {
-        return Ok(Default::default());
+    {
+        let state = ai.0.lock().unwrap();
+        if !state.settings.enabled && state.jobs[&id].draft_result.is_none() {
+            return Ok(None);
+        }
     }
-    let draft = cli::generate(&program, settings, input, cancel, ticket)?;
+    cli::generate(&program, settings, input, cancel, ticket).map(Some)
+}
+
+fn apply_generated_message(
+    app: &AppHandle,
+    id: u64,
+    worktree: &OpenWorktree,
+    target: &MessageTarget,
+    cancel: &AtomicBool,
+    draft: Draft,
+) -> Result<std::collections::HashMap<String, String>> {
+    let ai = app.state::<AiState>();
     let started = Instant::now();
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -513,7 +612,7 @@ fn generate_and_apply(
             state.jobs.get_mut(&id).unwrap().phase = Phase::Applying;
             drop(state);
             changed(app);
-            repo.apply_generated_message(&target.branch, &target.head, draft.clone())
+            worktree.repo.apply_generated_message(&target.branch, &target.oid, draft.clone())
         });
         if acquired || started.elapsed() >= Duration::from_secs(120) {
             return result;
@@ -643,11 +742,12 @@ pub fn ai_jobs(window: WebviewWindow, state: State<'_, AiState>) -> Vec<JobView>
             id: *id,
             root: job.worktree.repo.root.to_string_lossy().into(),
             branch: job.target.branch.clone(),
-            oid: job.target.head.clone(),
+            oid: job.target.oid.clone(),
             harness: job.settings.harness,
             model: job.settings.model.clone(),
             phase: job.phase,
             prompt: job.prompt.clone().filter(|_| job.owner == window.label()),
+            manual: job.draft_result.is_some(),
         })
         .collect()
 }

@@ -7,6 +7,7 @@
   let submitting = $state(false)
   let error = $state('')
   const first = $derived(job.prompt.kind === 'repository')
+  const action = $derived(job.manual ? '再生成' : '自動生成')
 
   async function answer(decision: Decision) {
     if (submitting) return
@@ -21,7 +22,7 @@
   }
 </script>
 
-<Modal title={first ? 'このリポジトリの AI 自動生成を許可しますか？' : '機密情報の可能性がある内容を検知しました'}
+<Modal title={first ? `このリポジトリの AI ${action}を許可しますか？` : '機密情報の可能性がある内容を検知しました'}
   wide={!first} icon="alert" onclose={() => answer('skip')}>
   <div class="dialog-content">
     <p class="target">{job.root} · {shortOid(job.oid)}</p>

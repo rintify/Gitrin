@@ -1,5 +1,6 @@
 <script lang="ts">
   import * as api from '../api'
+  import { regenerateMessage } from '../ai/api'
   import type { Action, Commit, Draft, HistoryTarget, Search, Snapshot } from '../api'
   import { copyMenuItem, type CopyText } from '../clipboard'
   import { askConfirm, commitDialog } from '../ui/dialog'
@@ -88,6 +89,7 @@
   function edit(commit: Commit, amend: boolean) {
     const expected = historyTarget()
     if (!expected || !canEdit(commit) || (amend && commit.oid !== expected.head)) return
+    const root = snapshot.root
     commitDialog.set({
       title: amend ? '直前のコミットを修正' : 'コミットメッセージを変更',
       subtitle: api.shortOid(commit.oid) + (amend
@@ -96,6 +98,7 @@
       label: '保存',
       tone: 'change',
       initial: { title: commit.title, body: commit.body },
+      regenerate: amend ? undefined : signal => regenerateMessage(root, expected.branch, commit.oid, signal),
       submit: async draft => {
         if (!validateTarget(expected)) return false
         return amend

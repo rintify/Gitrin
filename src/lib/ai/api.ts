@@ -1,4 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
+import type { Draft } from '../api'
 
 export type Harness = 'codex' | 'claude'
 export interface Settings {
@@ -21,6 +22,7 @@ export interface Job {
   harness: Harness
   model: string
   phase: 'queued' | 'running' | 'confirming' | 'cancelling' | 'applying'
+  manual: boolean
   prompt: { kind: PromptKind; findings: { kind: string; location: string; parts: { text: string; matched: boolean }[] }[] } | null
 }
 
@@ -30,6 +32,20 @@ export const saveSettings = (settings: Settings) => invoke<void>('save_ai_settin
 export const openHarness = (path: string) => invoke<void>('open_worktree_harness', { path })
 export const jobs = () => invoke<Job[]>('ai_jobs')
 export const cancelJob = (id: number) => invoke<void>('cancel_ai_job', { id })
+
+export function regenerateMessage(root: string, branch: string, oid: string, signal: AbortSignal) {
+  let id: number | undefined
+  const cancel = () => {
+    if (id !== undefined) void cancelJob(id).catch(console.error)
+  }
+  const started = new Channel<number>(jobId => {
+    id = jobId
+    if (signal.aborted) cancel()
+  })
+  signal.addEventListener('abort', cancel, { once: true })
+  return invoke<Draft | null>('regenerate_message', { root, branch, oid, started })
+    .finally(() => signal.removeEventListener('abort', cancel))
+}
 
 export const answerPrompt = (id: number, kind: PromptKind, decision: Decision) =>
   invoke<void>('answer_ai_prompt', { id, kind, decision })

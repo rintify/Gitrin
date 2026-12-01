@@ -1,14 +1,17 @@
 <script lang="ts">
   import { fadeView } from './motion'
   import Icon from './Icon.svelte'
+  import EnterShortcut from './EnterShortcut.svelte'
+  import { executeShortcut } from './shortcuts'
 
-  let { kind, label, count = 0, title, disabled, progress, onclick }: {
+  let { kind, label, count = 0, title, disabled, progress, showShortcut = false, onclick }: {
     kind: 'fetch' | 'pull' | 'push'
     label: string
     count?: number
     title?: string
     disabled: boolean
     progress?: number | null
+    showShortcut?: boolean
     onclick: () => void
   } = $props()
   const showRing = $derived(kind !== 'fetch' && progress !== undefined)
@@ -16,9 +19,12 @@
 
 <span class="sync-slot">
   <button type="button" class:covered={showRing} class:quiet={kind === 'fetch'} class:primary={kind !== 'fetch'} class:tone-remove={kind === 'pull'}
+    class:shortcut-button={showShortcut}
     class:fetching={kind === 'fetch' && progress !== undefined} class:waiting={progress === null} aria-busy={progress !== undefined}
+    aria-keyshortcuts={showShortcut ? executeShortcut.aria : undefined}
     style:--progress={(progress ?? 0) / 100} {title} disabled={disabled || showRing} {onclick}>
     <Icon name={kind} size={14} />{label}
+    {#if showShortcut}<EnterShortcut />{/if}
     {#if count > 0}
       <span class="count-badge" aria-label={count + (kind === 'pull' ? ' 件の取り込み対象コミット' : ' 件の送信対象コミット')}>{count > 999 ? '999+' : count}</span>
     {/if}

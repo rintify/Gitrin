@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
-  import { Tween } from 'svelte/motion'
   import * as api from '../api'
   import type { Commit, Search, Snapshot } from '../api'
   import { copyShortcut, type CopyText } from '../clipboard'
@@ -8,7 +7,7 @@
   import Avatar from '../ui/Avatar.svelte'
   import Icon from '../ui/Icon.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
-  import { createViewCrossfade, fadeView, motionDuration, reducedMotion, slideView } from '../ui/motion'
+  import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
   import { remoteTipKey } from '../repositoryRefs'
 
   let { visible, tip, snapshot, communication, copyText, report, search, historyStartRequest = 0, pushing = false,
@@ -45,21 +44,12 @@
   const remoteTips = $derived(remoteTipKey(snapshot.branches))
   // Without remote refs every commit is local. Until the first result arrives, status is unknown.
   let unpushed = $state.raw<Set<string> | 'all'>()
-  let fadingMarks = $state.raw(new Set<string>())
-  const markOpacity = new Tween(0, { duration: motionDuration })
+  let checkingAfterPush = $state(false)
 
   function isUnpushed(oid: string) {
     return unpushed === 'all' || unpushed?.has(oid) === true
   }
 
-  function updateUnpushed(next: Set<string>) {
-    const removed = items.slice(first, end).filter(({ oid }) => isUnpushed(oid) && !next.has(oid))
-    unpushed = next
-    if (!removed.length) return
-    fadingMarks = new Set(removed.map(commit => commit.oid))
-    void markOpacity.set(1, { duration: 0 })
-    void markOpacity.set(0, { duration: reducedMotion() ? 0 : motionDuration })
-  }
   const lower = $derived(Math.min(anchor, cursor))
   const upper = $derived(Math.max(anchor, cursor))
   const range = $derived(cursor < 0 ? [] : items.slice(lower, upper + 1))
@@ -93,11 +83,22 @@
     if (!visible) return
     const head = tip
     const refs = remoteTips
-    if (!head || !refs) { unpushed = head ? 'all' : undefined; return }
+    const inProgress = pushing
+    // Keep spinning until the refreshed refs confirm which commits are still local.
+    if (inProgress) {
+      checkingAfterPush = true
+      if (untrack(() => unpushed !== undefined)) return
+    }
+    if (!head || !refs) {
+      unpushed = head ? 'all' : undefined
+      checkingAfterPush = inProgress
+      return
+    }
     let active = true
     void api.unpushedCommits(head).then(oids => {
-      if (active) updateUnpushed(new Set(oids))
+      if (active) unpushed = new Set(oids)
     }).catch(error => { if (active) report(error) })
+      .finally(() => { if (active) checkingAfterPush = inProgress })
     return () => { active = false }
   })
 
@@ -220,7 +221,7 @@
             {@const chosen = index >= lower && index <= upper}
             {@const message = commit.title || 'メッセージなし'}
             {@const isLocal = isUnpushed(commit.oid)}
-            {@const spinning = isLocal && pushing}
+            {@const spinning = isLocal && (pushing || checkingAfterPush)}
             {@const markLabel = isLocal ? spinning ? 'Push 中' : 'ローカルコミット' : undefined}
             <div class="commit-row" class:active={chosen} class:current={cursor === index} style:height={rowHeight + 'px'}>
               <button type="button" class="commit-main quiet"
@@ -244,10 +245,9 @@
                     <Icon name="ai" size={14} />
                   </span>
                 {/if}
-                <span class="local-icon" class:local={isLocal} class:spinning title={markLabel}
-                  style:opacity={!isLocal && fadingMarks.has(commit.oid) ? markOpacity.current : undefined}
-                  role="img" aria-hidden={!isLocal} aria-label={markLabel}>
-                  {#if spinning}<span class="spinner" transition:fadeView></span>{:else}<Icon name="local" size={12} />{/if}
+                <span class="local-status" title={markLabel} role="img" aria-hidden={!isLocal} aria-label={markLabel}>
+                  {#if spinning}<span class="spinner" transition:fadeView></span>
+                  {:else if isLocal}<span class="local-icon" transition:fadeView><Icon name="local" size={12} /></span>{/if}
                 </span>
               </button>
             </div>
@@ -275,13 +275,13 @@
   .commit-main:hover:not(:disabled), .commit-main:active:not(:disabled) { background: transparent; }
   .commit-description { flex: 1; min-width: 0; display: grid; gap: 2px; }
   .commit-description small { color: var(--muted); font-size: 10px; font-weight: 400; }
-  .local-icon {
+  .local-status {
     flex: 0 0 16px; height: 16px; display: grid; place-items: center; margin-left: auto;
-    border-radius: 50%; background: var(--accent); color: var(--accent-ink);
-    opacity: 0;
   }
-  .local-icon > :global(*) { grid-area: 1 / 1; }
-  .local-icon.spinning { background: transparent; }
-  .local-icon.local { opacity: 1; transition: opacity var(--view-duration); }
+  .local-status > * { grid-area: 1 / 1; }
+  .local-icon {
+    width: 16px; height: 16px; display: grid; place-items: center;
+    border-radius: 50%; background: var(--accent); color: var(--accent-ink);
+  }
   .list-bottom { margin: 10px; }
 </style>

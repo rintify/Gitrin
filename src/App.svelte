@@ -62,6 +62,7 @@
   let busy = $state(false)
   let staging = $state(false)
   let activeSync = $state<{ kind: 'fetch' | 'pull' | 'push'; progress: number | null } | null>(null)
+  let pushing = $state(false)
   let interruptedPush = $state.raw<{ root: string; pending: api.PushAfterPull } | null>(null)
   let logs = $state.raw<{ id: number; text: string; error: boolean; time: string }[]>([])
   let logId = 0
@@ -112,6 +113,8 @@
     && !snapshot.changes.some(file => file.conflict) && !busy && !staging)
   const historySync = $derived(activeSync && activeSync.kind !== 'fetch'
     ? activeSync.kind : !busy && !staging ? availableSync : null)
+  const historySyncDisabled = $derived(githubPublish ? !canPublishGithub
+    : !communication || !historySync || busy || staging || availableSync !== historySync)
   const repoRoot = $derived(snapshot?.worktrees[0]?.path ?? snapshot?.root ?? '')
   const repoName = $derived(api.basename(repoRoot))
   const publishNameValid = $derived(/^[a-z\d_.-]{1,100}$/i.test(publishName.trim()) && !['.', '..'].includes(publishName.trim()))
@@ -423,6 +426,7 @@
     if (kind !== 'fetch' && kind !== 'pull' && kind !== 'push') return api.operation(action, plan)
 
     activeSync = { kind, progress: null }
+    if (kind === 'push') pushing = true
     const sync = activeSync
     try {
       return await api.operation(action, plan, progress => { sync.progress = progress })
@@ -551,6 +555,7 @@
       return false
     } finally {
       await refresh(committedRoot)
+      pushing = false
       if (createdCommit) historyStartRequest++
       if (stage) staging = false
       else {
@@ -666,12 +671,19 @@
     void refreshGithub(true)
   }
 
+  function executeHistorySync() {
+    if (historySyncDisabled) return
+    if (githubPublish) showPublish()
+    else if (historySync) void sync(historySync)
+  }
+
   async function publish() {
     const login = github?.account?.login
     const branch = snapshot?.branch
     const head = snapshot?.head
     if (!communication || busy || staging || !branch || !head || !login || !publishNameValid || snapshot?.remotes.length) return
     busy = true
+    pushing = true
     publishError = ''
     actionLabel = 'GitHub への公開'
     log(actionLabel + ' を開始')
@@ -684,6 +696,7 @@
       log(publishError, true)
     } finally {
       await refresh()
+      pushing = false
       busy = false
       actionLabel = ''
     }
@@ -705,9 +718,14 @@
 
   function shortcuts(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return
-    if (shownPage === 'Changes' && page === 'Changes' && executeShortcut.matches(event)) {
-      event.preventDefault()
-      if (!event.repeat) changesPanel?.executePrimary()
+    if (shownPage === page && executeShortcut.matches(event)) {
+      if (page === 'Changes') {
+        event.preventDefault()
+        if (!event.repeat) changesPanel?.executePrimary()
+      } else if (page === 'History' && !document.querySelector('[role=menu]:not([inert])')) {
+        event.preventDefault()
+        if (!event.repeat) executeHistorySync()
+      }
       return
     }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return
@@ -784,17 +802,12 @@
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
         {#key JSON.stringify([historySearch.kind, historySearch.query])}
-        <Timeline pushing={activeSync?.kind === 'push' || (publishOpen && busy)} {historyStartRequest} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
+        <Timeline {pushing} {historyStartRequest} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
           onsearchpath={showFileHistory}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
         {/key}
-        {#if githubPublish}
-          <div class="history-sync" transition:fadeView>
-            <SyncButton kind="push" label="Publish" disabled={!canPublishGithub} progress={publishOpen && busy ? null : undefined}
-              title={snapshot.head ? 'GitHub に公開' : '最初のコミットを作成してください'} onclick={showPublish} />
-          </div>
-        {:else if historySync}
-          {@const kind = historySync}
+        {#if githubPublish || historySync}
+          {@const kind = githubPublish ? 'push' : historySync ?? 'push'}
           <div class="history-sync" transition:fadeView>
             {#if kind === 'push' && !local?.upstream && snapshot.remotes.length > 1}
               <div inert={busy || staging}>
@@ -802,10 +815,11 @@
                   options={snapshot.remotes.map(name => ({ value: name, label: name }))} />
               </div>
             {/if}
-            <SyncButton {kind} label={kind === 'pull' ? 'Pull' : local?.upstream ? 'Push' : 'Publish'}
-              count={(kind === 'pull' ? snapshot.behind : snapshot.ahead) ?? 0}
-              title={remoteLabel} disabled={!communication || busy || staging || availableSync !== kind}
-              progress={activeSync?.kind === kind ? activeSync.progress : undefined} onclick={() => sync(kind)} />
+            <SyncButton {kind} label={githubPublish ? 'Publish' : kind === 'pull' ? 'Pull' : local?.upstream ? 'Push' : 'Publish'}
+              count={githubPublish ? 0 : (kind === 'pull' ? snapshot.behind : snapshot.ahead) ?? 0}
+              title={githubPublish ? snapshot.head ? 'GitHub に公開' : '最初のコミットを作成してください' : remoteLabel} disabled={historySyncDisabled}
+              progress={githubPublish ? publishOpen && busy ? null : undefined : activeSync?.kind === kind ? activeSync.progress : undefined}
+              showShortcut onclick={executeHistorySync} />
           </div>
         {/if}
       </div>

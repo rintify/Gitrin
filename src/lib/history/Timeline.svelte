@@ -1,6 +1,5 @@
 <script lang="ts">
   import * as api from '../api'
-  import { regenerateMessage } from '../ai/api'
   import type { Action, Commit, Draft, HistoryTarget, Search, Snapshot } from '../api'
   import { copyMenuItem, type CopyText } from '../clipboard'
   import { askConfirm, commitDialog } from '../ui/dialog'
@@ -98,7 +97,7 @@
       label: '保存',
       tone: 'change',
       initial: { title: commit.title, body: commit.body },
-      regenerate: amend ? undefined : signal => regenerateMessage(root, expected.branch, commit.oid, signal),
+      regenerationTarget: amend ? undefined : { root, branch: expected.branch, oid: commit.oid },
       submit: async draft => {
         if (!validateTarget(expected)) return false
         return amend

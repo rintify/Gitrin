@@ -22,7 +22,6 @@ use std::{
 };
 use tauri::{
     async_runtime::{channel, Sender},
-    ipc::Channel,
     webview::Color, AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
@@ -335,7 +334,7 @@ impl AiState {
         worktree: OpenWorktree,
         target: MessageTarget,
         draft_result: Option<Sender<Result<Option<Draft>>>>,
-    ) -> Result<u64> {
+    ) -> Result<()> {
         let ticket = network_ticket()?;
         let common = worktree.repo.common.clone();
         let mut state = self.0.lock().unwrap();
@@ -373,7 +372,7 @@ impl AiState {
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || run_queue(app, common));
         }
-        Ok(id)
+        Ok(())
     }
 }
 
@@ -385,7 +384,6 @@ pub async fn regenerate_message(
     root: PathBuf,
     branch: String,
     oid: String,
-    started: Channel<u64>,
 ) -> Result<Option<Draft>> {
     check_oid(&oid)?;
     let worktree = state.require_worktree(window.label())?;
@@ -394,17 +392,13 @@ pub async fn regenerate_message(
     }
     let (sender, mut result) = channel(1);
     let app = window.app_handle();
-    let id = ai.enqueue_job(
+    ai.enqueue_job(
         app,
         window.label(),
         worktree,
         MessageTarget { branch, oid },
         Some(sender),
     )?;
-    if started.send(id).is_err() {
-        cancel_ai_job(app.clone(), ai, id);
-        return Ok(None);
-    }
     result.recv().await.unwrap_or(Ok(None))
 }
 

@@ -1,5 +1,6 @@
 import { writable } from 'svelte/store'
 import type { Draft } from '../api'
+import type { RegenerationTarget } from '../ai/messageRegeneration'
 
 interface DialogRequest {
   title: string
@@ -20,7 +21,7 @@ export interface CommitDialogRequest {
   cancel?: (draft: Draft) => void
   newBranch?: boolean
   allowEmptyTitle?: boolean
-  regenerate?: (signal: AbortSignal) => Promise<Draft | null>
+  regenerationTarget?: RegenerationTarget
   submit: (draft: Draft, branchName?: string) => Promise<boolean>
 }
 

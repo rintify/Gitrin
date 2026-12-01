@@ -3,6 +3,7 @@
   import { crossfade } from 'svelte/transition'
   import * as api from '../api'
   import { openHarness } from '../ai/api'
+  import { openWorktree as openInIde } from '../ide/api'
   import type { Branch, BranchDeletionPreview, GraphLabel, RunAction, Selection, Snapshot } from '../api'
   import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
   import { graphTransition, type GraphFrame } from './graphMotion'
@@ -871,6 +872,11 @@
           label: 'ワークツリーに移動', icon: 'move', tone: 'change',
           disabled: busy || path === snapshot.root || !tree,
           action: () => openWorktree(path, false),
+        },
+        {
+          label: 'IDE で開く', icon: 'external', title: 'IDE 設定で選んだ IDE を使う',
+          disabled: busy || !tree,
+          action: () => openInIde(path).catch(report),
         },
         {
           label: 'ハーネス CLI で開く', icon: 'external',

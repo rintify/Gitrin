@@ -12,6 +12,23 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
+#[cfg(target_os = "macos")]
+pub fn mac_open(
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+    path: &std::path::Path,
+) -> Result<()> {
+    let output = Command::new("/usr/bin/open")
+        .args(args)
+        .arg(path)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
 pub fn read_output(mut stream: impl Read, limit: u64) -> io::Result<Vec<u8>> {
     let mut output = Vec::new();
     stream.by_ref().take(limit + 1).read_to_end(&mut output)?;

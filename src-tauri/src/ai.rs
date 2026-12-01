@@ -1,11 +1,15 @@
 mod cli;
 mod secrets;
 
-use crate::{repository_state::OpenWorktree, settings_file::save_json, state::AppState};
+use crate::{
+    repository_state::{resolve_worktree, OpenWorktree},
+    settings_file::save_json,
+    state::AppState,
+};
 use gitrin_core::{
     git::{network_active, network_ticket, Result},
     model::{Draft, HistoryTarget},
-    repository::{canonical, check_oid},
+    repository::check_oid,
     Repository,
 };
 use serde::{Deserialize, Serialize};
@@ -22,58 +26,8 @@ use std::{
 };
 use tauri::{
     async_runtime::{channel, Sender},
-    webview::Color, AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, State, WebviewWindow,
 };
-
-pub const MENU_ITEMS: [(&str, &str); 2] =
-    [("ai-settings", "AI 設定"), ("ai-status", "AI 稼働状況")];
-
-pub fn is_window(label: &str) -> bool {
-    MENU_ITEMS.iter().any(|(id, _)| *id == label)
-}
-
-pub fn open_window(app: &AppHandle, id: &str) -> bool {
-    let Some(&(label, title)) = MENU_ITEMS.iter().find(|(key, _)| *key == id) else {
-        return false;
-    };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        let _request = state.open_requests.lock().await;
-        let handle = app.clone();
-        if let Err(error) = crate::worker(move || {
-            show_window(&handle, label, title).map_err(|error| error.to_string())
-        })
-        .await
-        {
-            eprintln!("{title}を開けません: {error}");
-        }
-    });
-    true
-}
-
-fn show_window(app: &AppHandle, label: &str, title: &str) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(label) {
-        window.unminimize()?;
-        window.show()?;
-        return window.set_focus();
-    }
-    let builder = WebviewWindowBuilder::new(
-        app,
-        label,
-        WebviewUrl::App(format!("index.html?{label}").into()),
-    )
-    .title(title)
-    .theme(Some(Theme::Dark))
-    .background_color(Color(0, 0, 0, 255))
-    .inner_size(540., if label == "ai-settings" { 330. } else { 290. })
-    .min_inner_size(420., 240.)
-    .center();
-    #[cfg(windows)]
-    let builder = builder.menu(tauri::menu::Menu::new(app)?);
-    builder.build()?.set_focus()
-}
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,15 +56,7 @@ pub async fn open_worktree_harness(
     let current = state.require(window.label())?;
     let harness = ai.0.lock().unwrap().settings.worktree_harness;
     crate::worker(move || {
-        if !current.worktrees()?.iter().any(|tree| {
-            Path::new(&tree.path) == path && !tree.bare && !tree.prunable
-        }) {
-            return Err("グラフでワークツリーを選び直してください".into());
-        }
-        let target = Repository::open(&path)?;
-        if target.common != current.common || target.root != canonical(&path)? {
-            return Err("グラフでワークツリーを選び直してください".into());
-        }
+        let target = resolve_worktree(&current, &path)?;
         cli::open_interactive(harness, &target.root)
     })
     .await

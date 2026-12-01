@@ -1,6 +1,7 @@
 use gitrin_core::{
     git::{ProgressReporter, Result},
     model::{Action, ActionResult, BranchRefs, HistoryPage, OperationPlan, Search, Snapshot},
+    repository::canonical,
     Repository,
 };
 use std::{
@@ -12,6 +13,20 @@ use std::{
     },
     time::{Duration, Instant},
 };
+
+pub fn resolve_worktree(current: &Repository, path: &Path) -> Result<Repository> {
+    let invalid = "グラフでワークツリーを選び直してください";
+    if !current.worktrees()?.iter().any(|tree| {
+        Path::new(&tree.path) == path && !tree.bare && !tree.prunable
+    }) {
+        return Err(invalid.into());
+    }
+    let target = Repository::open(path)?;
+    if target.common != current.common || target.root != canonical(path)? {
+        return Err(invalid.into());
+    }
+    Ok(target)
+}
 
 #[derive(Clone)]
 pub struct OpenWorktree {

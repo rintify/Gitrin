@@ -4,8 +4,10 @@ mod ai;
 mod github;
 mod github_cli;
 mod history_search;
+mod ide;
 mod local_path;
 mod network;
+mod path_dialog;
 mod process;
 mod repository_state;
 mod settings_file;
@@ -27,7 +29,8 @@ use std::{
 use tauri::{
     ipc::JavaScriptChannelId,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
-    AppHandle, Emitter, Manager, State, WebviewWindow,
+    webview::Color,
+    AppHandle, Emitter, Manager, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 async fn worker<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -45,28 +48,7 @@ async fn show_repository(app: &AppHandle, repo: Repository, target: WindowTarget
 
 #[tauri::command]
 async fn pick_folder(window: WebviewWindow, start: Option<PathBuf>) -> Result<Option<PathBuf>> {
-    let (sender, mut selection) = tauri::async_runtime::channel(1);
-    let owner = window.clone();
-    window
-        .run_on_main_thread(move || {
-            let mut dialog = rfd::AsyncFileDialog::new()
-                .set_title("フォルダを選択")
-                .set_parent(&owner);
-            if let Some(start) = start {
-                dialog = dialog.set_directory(start);
-            }
-            let picked = dialog.pick_folder();
-            tauri::async_runtime::spawn(async move {
-                let _ = sender
-                    .send(picked.await.map(|folder| folder.path().to_path_buf()))
-                    .await;
-            });
-        })
-        .map_err(|error| format!("フォルダ選択を開けません\n{error}"))?;
-    selection
-        .recv()
-        .await
-        .ok_or_else(|| "フォルダ選択が終了しました".into())
+    path_dialog::pick(&window, "フォルダを選択", start, rfd::AsyncFileDialog::pick_folder).await
 }
 
 #[tauri::command]
@@ -397,6 +379,67 @@ fn benchmark_ready(window: WebviewWindow, milestone: &str) -> Result<()> {
         .map_err(|error| error.to_string())
 }
 
+struct ToolWindow {
+    label: &'static str,
+    title: &'static str,
+    height: f64,
+}
+
+const TOOL_MENUS: &[(&str, &[ToolWindow])] = &[
+    (
+        "AI",
+        &[
+            ToolWindow {
+                label: "ai-settings",
+                title: "AI 設定",
+                height: 330.,
+            },
+            ToolWindow {
+                label: "ai-status",
+                title: "AI 稼働状況",
+                height: 290.,
+            },
+        ],
+    ),
+    (
+        "IDE",
+        &[ToolWindow {
+            label: ide::SETTINGS_WINDOW,
+            title: "IDE 設定",
+            height: 290.,
+        }],
+    ),
+];
+
+fn tool_window(label: &str) -> Option<&'static ToolWindow> {
+    TOOL_MENUS
+        .iter()
+        .flat_map(|(_, windows)| *windows)
+        .find(|window| window.label == label)
+}
+
+fn show_tool_window(app: &AppHandle, tool: &ToolWindow) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(tool.label) {
+        window.unminimize()?;
+        window.show()?;
+        return window.set_focus();
+    }
+    let builder = WebviewWindowBuilder::new(
+        app,
+        tool.label,
+        WebviewUrl::App(format!("index.html?{}", tool.label).into()),
+    )
+    .title(tool.title)
+    .theme(Some(Theme::Dark))
+    .background_color(Color(0, 0, 0, 255))
+    .inner_size(540., tool.height)
+    .min_inner_size(420., 240.)
+    .center();
+    #[cfg(windows)]
+    let builder = builder.menu(Menu::new(app)?);
+    builder.build()?.set_focus()
+}
+
 fn app_menu(app: &tauri::App) -> tauri::Result<()> {
     let new = MenuItem::with_id(app, "workspace-new", "新規ウィンドウ", true, Some("CmdOrCtrl+N"))?;
     let open = MenuItem::with_id(
@@ -441,11 +484,13 @@ fn app_menu(app: &tauri::App) -> tauri::Result<()> {
         )?)?;
     }
     menu.append(&repository)?;
-    let ai_menu = Submenu::new(app, "AI", true)?;
-    for (id, label) in ai::MENU_ITEMS {
-        ai_menu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+    for &(title, windows) in TOOL_MENUS {
+        let submenu = Submenu::new(app, title, true)?;
+        for tool in windows {
+            submenu.append(&MenuItem::with_id(app, tool.label, tool.title, true, None::<&str>)?)?;
+        }
+        menu.append(&submenu)?;
     }
-    menu.append(&ai_menu)?;
     let communication = CheckMenuItem::with_id(
         app, network::TOGGLE_ID, "外部通信を許可", true, network::communication_enabled(), None::<&str>,
     )?;
@@ -457,7 +502,20 @@ fn app_menu(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn send_menu_event(app: &AppHandle, id: &str) {
-    if ai::open_window(app, id) {
+    if let Some(tool) = tool_window(id) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let state = app.state::<AppState>();
+            let _request = state.open_requests.lock().await;
+            let handle = app.clone();
+            if let Err(error) = worker(move || {
+                show_tool_window(&handle, tool).map_err(|error| error.to_string())
+            })
+            .await
+            {
+                eprintln!("{}を開けません: {error}", tool.title);
+            }
+        });
         return;
     }
     let window = app.webview_windows().into_values()
@@ -465,7 +523,7 @@ fn send_menu_event(app: &AppHandle, id: &str) {
     if let Some(window) = window {
         #[cfg(target_os = "macos")]
         if id == "edit-copy"
-            && (ai::is_window(window.label()) || history_search::owner_label(window.label()).is_some())
+            && (tool_window(window.label()).is_some() || history_search::owner_label(window.label()).is_some())
         {
             let _ = window.run_on_main_thread(copy_selection);
             return;
@@ -614,6 +672,10 @@ fn main() {
             ai::ai_preferences,
             ai::save_ai_settings,
             ai::open_worktree_harness,
+            ide::ide_preferences,
+            ide::pick_ide_application,
+            ide::save_ide_settings,
+            ide::open_worktree_ide,
             ai::ai_jobs,
             ai::regenerate_message,
             ai::answer_ai_prompt,

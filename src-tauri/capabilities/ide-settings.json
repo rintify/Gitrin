@@ -1,0 +1,6 @@
+{
+  "identifier": "ide-settings",
+  "description": "Allow the IDE settings window to close",
+  "windows": ["ide-settings"],
+  "permissions": ["core:window:allow-close"]
+}

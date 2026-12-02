@@ -336,12 +336,7 @@ impl Repository {
                 self.git.write(&["worktree", "remove", "--", &path])?;
             }
             Action::Fetch => {
-                self.git.network_with_progress(
-                    &["fetch"],
-                    &["--all", "--no-auto-maintenance"],
-                    cancel,
-                    progress,
-                )?;
+                self.fetch_remotes(cancel, progress)?;
             }
             Action::Pull { remote, reference } => {
                 out.notice = self.pull_branch(&remote, &reference, cancel, progress)?;

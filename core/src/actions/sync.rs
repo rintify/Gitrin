@@ -2,9 +2,69 @@ use crate::{
     git::{decode, ProgressReporter, PushResult, Result},
     Repository,
 };
-use std::{fs, sync::atomic::AtomicBool};
+use std::{collections::BTreeSet, fs, sync::atomic::AtomicBool};
 
 impl Repository {
+    pub(super) fn fetch_remotes(
+        &self,
+        cancel: &AtomicBool,
+        progress: Option<ProgressReporter<'_>>,
+    ) -> Result<()> {
+        let mut args = vec!["--all", "--no-auto-maintenance"];
+        if self.can_default_to_prune() {
+            args.extend(["--prune", "--no-recurse-submodules"]);
+        }
+        self.git.network_with_progress(&["fetch"], &args, cancel, progress)?;
+        Ok(())
+    }
+
+    fn can_default_to_prune(&self) -> bool {
+        // Recursive fetches can pass --prune into submodule repositories.
+        if self.root.join(".gitmodules").exists()
+            || self.common.join("modules").exists()
+            || self.git_dir.join("modules").exists()
+        {
+            return false;
+        }
+        // Git prunes the destinations of fetch refspecs. Only add pruning when
+        // those destinations are separate remote-tracking namespaces and the
+        // repository has no explicit pruning settings.
+        let Ok(config) = self.git.read(&[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^(fetch\.(prune|prunetags)|remote\..*\.(fetch|prune|prunetags)|submodule\..*\.url)$",
+        ]) else {
+            return false;
+        };
+        let config = decode(&config);
+        let mut remotes = BTreeSet::new();
+        for entry in config.split_terminator('\0') {
+            let Some((key, refspec)) = entry.split_once('\n') else {
+                return false;
+            };
+            let Some(remote) = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".fetch"))
+            else {
+                return false;
+            };
+            remotes.insert(remote);
+            if refspec.starts_with('^') {
+                continue;
+            }
+            let Some((source, destination)) = refspec.trim_start_matches('+').split_once(':') else {
+                return false;
+            };
+            if !source.starts_with("refs/heads/")
+                || !destination.starts_with(&format!("refs/remotes/{remote}/"))
+            {
+                return false;
+            }
+        }
+        !remotes.iter().any(|remote| {
+            remote.match_indices('/').any(|(index, _)| remotes.contains(&remote[..index]))
+        })
+    }
+
     pub(super) fn pull_branch(
         &self,
         remote: &str,

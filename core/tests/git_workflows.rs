@@ -1708,6 +1708,83 @@ fn remote_fetch_pull_push_and_published_rewrite_protection() {
 }
 
 #[test]
+fn fetch_removes_deleted_remote_branches_from_graph_refs() {
+    let f = Fixture::new();
+    f.file("a", "initial\n");
+    let main = f.commit("initial");
+    f.repo.git.write(&["branch", "topic"]).unwrap();
+    f.file("a", "remote branch only\n");
+    let deleted_tip = f.commit("deleted branch tip");
+    f.repo.git.write(&["reset", "--hard", &main]).unwrap();
+    let remote_dir = f.temp.path().join("remote");
+    let remote = Git::new(&remote_dir);
+    f.repo.git.write(&["init", "--bare", "-b", "main", remote_dir.to_str().unwrap()]).unwrap();
+    f.repo.git.write(&["remote", "add", "upstream", remote_dir.to_str().unwrap()]).unwrap();
+    let deleted = format!("{deleted_tip}:refs/heads/topic");
+    f.repo.git.write(&["push", "upstream", "main", &deleted]).unwrap();
+    let tracking = "refs/remotes/upstream/topic";
+    assert_eq!(f.repo.find_branch(tracking).unwrap().oid, deleted_tip);
+    remote.write(&["update-ref", "-d", "refs/heads/topic"]).unwrap();
+
+    act(&f.repo, Action::Fetch).unwrap();
+
+    let branches = f.repo.snapshot().unwrap().branches;
+    assert!(!branches.iter().any(|branch| branch.reference == tracking));
+    for reference in ["refs/heads/topic", "refs/remotes/upstream/main"] {
+        assert_eq!(branches.iter().find(|branch| branch.reference == reference).unwrap().oid, main);
+    }
+    assert!(!f.repo.history(None, 0, 20, None).unwrap().commits.iter().any(|commit| commit.oid == deleted_tip));
+}
+
+#[test]
+fn fetch_preserves_local_refs_mapped_by_custom_refspecs() {
+    let f = Fixture::new();
+    f.file("a", "initial\n");
+    let main = f.commit("initial");
+    let remote_dir = f.temp.path().join("remote");
+    f.repo.git.write(&["init", "--bare", "-b", "main", remote_dir.to_str().unwrap()]).unwrap();
+    f.repo.git.write(&["remote", "add", "origin", remote_dir.to_str().unwrap()]).unwrap();
+    f.repo.git.write(&["push", "origin", "main"]).unwrap();
+
+    for refspec in ["refs/heads/mirrored/*:refs/heads/mirrored/*", "refs/tags/*:refs/tags/*"] {
+        f.repo.git.write(&["config", "--add", "remote.origin.fetch", refspec]).unwrap();
+    }
+    f.repo.git.write(&["branch", "mirrored/local"]).unwrap();
+    f.repo.git.write(&["tag", "local-tag"]).unwrap();
+
+    act(&f.repo, Action::Fetch).unwrap();
+
+    for reference in ["refs/heads/mirrored/local", "refs/tags/local-tag"] {
+        assert_eq!(f.repo.git.text(&["rev-parse", "--verify", reference]).unwrap(), main);
+    }
+}
+
+#[test]
+fn fetch_keeps_recursive_updates_without_pruning_submodule_refs() {
+    let f = Fixture::new();
+    let source = Fixture::new();
+    source.file("a", "initial\n");
+    let first = source.commit("initial");
+    f.repo.git.write(&[
+        "-c", "protocol.file.allow=always", "submodule", "add", "--",
+        source.repo.root.to_str().unwrap(), "module",
+    ]).unwrap();
+    f.commit("add submodule");
+    f.repo.git.write(&["remote", "add", "origin", "."]).unwrap();
+    f.repo.git.write(&["config", "fetch.recurseSubmodules", "true"]).unwrap();
+    let module = Repository::open(&f.repo.root.join("module")).unwrap();
+    module.git.write(&["config", "--add", "remote.origin.fetch", "refs/tags/*:refs/tags/*"]).unwrap();
+    module.git.write(&["tag", "local-tag"]).unwrap();
+    source.file("a", "next\n");
+    let next = source.commit("next");
+
+    act(&f.repo, Action::Fetch).unwrap();
+
+    assert_eq!(module.find_branch("refs/remotes/origin/main").unwrap().oid, next);
+    assert_eq!(module.git.text(&["rev-parse", "--verify", "refs/tags/local-tag"]).unwrap(), first);
+}
+
+#[test]
 fn squash_candidates_stop_at_published_commits_and_merges() {
     let f = Fixture::new();
     f.file("base", "base\n");

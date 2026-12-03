@@ -666,7 +666,7 @@
   .file-check-spacer { flex: 0 0 16px; }
   .file-name { gap: 8px; justify-content: space-between; height: 28px; min-height: 28px; border-radius: 2px; padding: 0 4px 0 7px; }
   .file-name:hover:not(:disabled) { background: transparent; }
-  .file-path { flex: 1; color: #f3f3f3; text-align: left; }
+  .file-path { flex: 1; color: var(--text); text-align: left; }
   .list-empty { margin: 12px; font-size: 12px; }
   .commit-button { width: 100%; min-height: 35px; }
   .conflict-jump {

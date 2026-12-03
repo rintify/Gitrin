@@ -437,6 +437,8 @@
   .line-check :global(svg), .hunk-gutter :global(svg) { stroke-width: 3; }
   button.line-gutter:hover:not([aria-disabled="true"]) { background: #2d4158; color: #fff; }
   button.line-gutter:not(.planned)[aria-checked="true"] { background: #064682; color: #fff; }
+  button.line-gutter:hover:not([aria-disabled="true"]) .number,
+  button.line-gutter:not(.planned)[aria-checked="true"] .number { color: var(--text-strong); }
   button.line-gutter:not(.planned)[aria-checked="true"]:hover:not([aria-disabled="true"]) { background: #105694; }
   .diff-message { padding: 0 10px; }
   .diff-summary { min-height: 32px; padding: 2px 8px 2px 14px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }

@@ -1637,7 +1637,7 @@
   .node.pr-highlight .node-dot { border-color: #cfacff; }
   .node.pr-highlight .node-label { color: #dfcbff; }
   .pr-badge { flex: 0 1 auto; min-width: 0; color: var(--pr-color); background: #1e1827; }
-  .pr-badge.active { background: color-mix(in srgb, var(--pr-color) 30%, #1e1827); color: #fff; }
+  .pr-badge.active { background: color-mix(in srgb, var(--pr-color) 30%, #1e1827); color: var(--text-strong); }
   .pr-status { pointer-events: auto; max-width: 280px; }
   .pr-status button { font-size: inherit; }
   .node, .pr-badge { pointer-events: auto; white-space: nowrap; }
@@ -1652,6 +1652,7 @@
   .fold-node rect { fill: #000; }
   .fold-node path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 1.8; }
   .fold-node:hover, .fold-node:focus-visible { color: #fff; }
+  .fold-node:focus-visible .node-label { color: var(--text-strong); }
   .node-dot { width: calc(14 * var(--unit)); height: calc(14 * var(--unit)); border: max(1px, calc(2 * var(--unit))) solid var(--track);
     border-radius: 50%; background: #000; flex: 0 0 auto;
     transition: border-color var(--view-duration) ease-out, background-color var(--view-duration) ease-out; }
@@ -1690,9 +1691,9 @@
     transition: color var(--view-duration) ease-out; }
   .node-label > :global(svg) { flex: none; }
   .node-label, .pr-mail, .node sup { transform: translateY(calc(var(--label-y) * var(--unit))); }
-  .node:hover:not(:disabled) .node-label { color: #fff; text-decoration: underline; }
+  .node:hover:not(:disabled) .node-label { color: var(--text-strong); text-decoration: underline; }
   .node sup { padding: 1px 4px; white-space: nowrap; border-radius: 3px; background: #2b2f34;
-    color: #e8e9ea; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
+    color: #d1d2d3; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
   .merge-picking .endpoint { opacity: 1; }
   .merge-picking .endpoint sup { background: #38321b; color: var(--color-change); }
   .pr-badges { position: absolute; left: calc(13 * var(--unit)); top: calc(var(--pr-badge-y) * var(--unit)); display: flex;
@@ -1702,8 +1703,8 @@
   .node.target .node-label { color: #efdf9c; }
   .node.target .branch-arrow { color: #bdab69; }
   .node.target:is(:hover,.endpoint) .branch-arrow { color: var(--color-change); }
-  .node.selected .node-label, .node.marked-arrow .branch-arrow, .worktree-marker[aria-pressed="true"] { color: #fff; }
-  .node.marked-arrow .branch-arrow { opacity: 1; }
+  .node.selected .node-label, .worktree-marker[aria-pressed="true"] { color: var(--text-strong); }
+  .node.marked-arrow .branch-arrow { color: #fff; opacity: 1; }
   .node.selected:not(.branch-node) .node-dot { border-color: #fff; }
   .node.selected.published .node-dot { background-color: #fff; }
 
@@ -1715,7 +1716,7 @@
   .overview .node-dot:not(.branch-arrow) { width: calc(19 * var(--unit)); height: calc(19 * var(--unit)); margin-left: calc(-2.5 * var(--unit)); }
   .deletion-edges, .commit-row:not(.branch-labels) .node.removing .node-dot,
   .branch-labels .node.removing .node-label { animation: deletion-pulse 1.1s ease-in-out infinite; }
-  .node.removing .node-label { color: var(--deletion-color); }
+  .node.removing .node-label { color: var(--text-strong); }
   .node.removing .node-dot:not(.branch-arrow) {
     border-color: var(--deletion-color); outline: 1px solid var(--deletion-color); outline-offset: 2px;
   }

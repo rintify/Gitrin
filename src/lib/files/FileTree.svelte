@@ -26,7 +26,7 @@
   const windowHeight = $derived((visible.at(-1)?.bottom ?? 0) - windowTop)
   const crossfade = createViewCrossfade()
   let swipedLayout: typeof layout | undefined
-  let previous: typeof layout | undefined
+  let previous: { width: number; layout: typeof layout } | undefined
   let activeGuide = $state.raw<{ path: string; depth: number }>()
   let pendingFocus: { top: number; focus: () => void } | undefined
   let focusRequest = 0
@@ -66,8 +66,10 @@
 
   $effect.pre(() => {
     const next = layout
-    if (previous && previous !== swipedLayout) {
-      const before = previous
+    const measuredWidth = width
+    // A newly mounted tree has no visible layout to animate before its first width measurement.
+    if (previous && previous.width > 0 && previous.layout !== swipedLayout) {
+      const before = previous.layout
       untrack(() => {
         const a = visibleFileTreeRows(before, top, height)
         const b = visible
@@ -78,7 +80,7 @@
       })
     }
     swipedLayout = undefined
-    previous = next
+    previous = { width: measuredWidth, layout: next }
   })
 
   export async function swipeRemovedFiles(remaining: ReadonlySet<string>) {

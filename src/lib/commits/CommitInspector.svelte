@@ -45,8 +45,8 @@
   let parentTitles = $state.raw(new Map<string, string>())
   let diffView = $state<ReturnType<typeof DiffView>>()
   let loading = $state(false)
-  let region = $state<HTMLDivElement>()
-  let content = $state<HTMLDivElement>()
+  let filesRegion = $state<HTMLDivElement>()
+  let filesBody = $state<HTMLDivElement>()
   let fileList = $state<HTMLDivElement>()
   let detailRegion = $state<HTMLElement>()
   let detailContent = $state<HTMLDivElement>()
@@ -67,7 +67,7 @@
   function toggleFileMenu(event: MouseEvent | KeyboardEvent, path: string, directory = false) {
     contextMenu.toggle(event, { path, directory }, { atPointer: false })
   }
-  const crossfade = createViewCrossfade()
+  const crossfadeFiles = createViewCrossfade({ reveal: true })
   const crossfadeDetail = createViewCrossfade()
 
   const source: DiffSource | null = $derived(comparison
@@ -133,8 +133,9 @@
     void inspect().then(next => {
       if (!active) return
       const show = () => { presented = next; loading = false }
-      if (previous?.key !== key) crossfade(region, content, show, true)
-      else if (Boolean(previous.file) !== Boolean(next.file)) crossfadeDetail(detailRegion, detailContent, show, true)
+      const showDetail = () => crossfadeDetail(detailRegion, detailContent, show, true)
+      if (previous?.key !== key) crossfadeFiles(filesRegion, filesBody, showDetail, !previous)
+      else if (Boolean(previous.file) !== Boolean(next.file)) showDetail()
       else show()
     })
     return () => { active = false }
@@ -160,7 +161,7 @@
   }
 </script>
 
-<div class="inspection-region motion-region loading-region" bind:this={region} aria-busy={loading || waiting}>
+<div class="inspection-region loading-region" aria-busy={loading || waiting}>
   <LoadingSpinner pending={loading || waiting} label="詳細を読み込み中" />
   {#if graphLayout}
     <InspectorHeader kind={headerOid ? 'commit' : 'compare'} subject={headerSubject}>
@@ -171,7 +172,7 @@
       {/snippet}
     </InspectorHeader>
   {/if}
-  <div class="inspection-content" bind:this={content} inert={sourcePending}>
+  <div class="inspection-content" inert={sourcePending}>
   {#if shownComparison}
     <div class="comparison-summary">
       <RevisionPair kind="compare" source={shownComparison[0]} target={shownComparison[1]} {commitTitle} {swap} {copyText} />
@@ -183,55 +184,61 @@
     <header class="panel-title">
       <h2 id={inspectorId + '-files'}>変更されたファイル</h2>
     </header>
-    {#if shownSource?.kind === 'history_range'}
-      <div class="history-parent range-label">{presentedRangeCount} 件のコミットの差分</div>
-    {:else if details && details.parents.length > 1}
-      <div class="history-parent">{@render compareParent(details)}</div>
-    {/if}
-    {#key presented?.key}
-      <div class="file-list loading-region" bind:this={fileList} onscroll={() => contextMenu.close()}>
-        {#if presented?.filesError}<div class="empty compact" role="alert">{presented.filesError}</div>
-        {:else if presented && !shownSource && !waiting}
-          <div class="empty compact appear">コミットを選択</div>
-        {:else if shownSource}
-          <div>
-            {#if changes.length}
-              <FileTree scroller={fileList} files={changes} pathFor={file => file.path}
-                ondirectorymenu={(event, path) => toggleFileMenu(event, path, true)}>
-                {#snippet row(file, label)}
-                  {@const pathCopy = copyFilePath(file.path, copyText)}
-                  <button class="history-file quiet" class:active={file.path === selectedFile}
-                    aria-pressed={file.path === selectedFile} title={file.path}
-                    data-copy-value={pathCopy['data-copy-value']} data-copy-label={pathCopy['data-copy-label']}
-                    onclick={event => {
-                      event.currentTarget.focus({ preventScroll: true })
-                      if (compact) onexpand?.()
-                      selectFile(!compact && selectedFile === file.path && shownSource?.kind === 'commit' ? '' : file.path)
-                    }}
-                    oncontextmenu={event => toggleFileMenu(event, file.path)}
-                    oncopy={pathCopy.oncopy}
-                    onkeydown={event => {
-                      if (!pathCopy.keydown(event) && isContextMenuKey(event)) toggleFileMenu(event, file.path)
-                    }}>
-                    <span class="history-file-path truncate">{label}</span>
-                    <FileStatus kind={file.kind} />
-                  </button>
-                {/snippet}
-              </FileTree>
-            {:else}<div class="empty compact">変更ファイルはありません</div>{/if}
-          </div>
+    <div class="files-region motion-region" bind:this={filesRegion}>
+      <div class="files-body" bind:this={filesBody}>
+        {#if shownSource?.kind === 'history_range'}
+          <div class="history-parent range-label">{presentedRangeCount} 件のコミットの差分</div>
+        {:else if details && details.parents.length > 1}
+          <div class="history-parent">{@render compareParent(details)}</div>
         {/if}
+        {#key presented?.key}
+          <div class="file-list loading-region" bind:this={fileList} onscroll={() => contextMenu.close()}>
+            {#if presented?.filesError}<div class="empty compact" role="alert">{presented.filesError}</div>
+            {:else if presented && !shownSource && !waiting}
+              <div class="empty compact">コミットを選択</div>
+            {:else if shownSource}
+              <div>
+                {#if changes.length}
+                  <FileTree scroller={fileList} files={changes} pathFor={file => file.path}
+                    ondirectorymenu={(event, path) => toggleFileMenu(event, path, true)}>
+                    {#snippet row(file, label)}
+                      {@const pathCopy = copyFilePath(file.path, copyText)}
+                      <button class="history-file quiet" class:active={file.path === selectedFile}
+                        aria-pressed={file.path === selectedFile} title={file.path}
+                        data-copy-value={pathCopy['data-copy-value']} data-copy-label={pathCopy['data-copy-label']}
+                        onclick={event => {
+                          event.currentTarget.focus({ preventScroll: true })
+                          if (compact) onexpand?.()
+                          selectFile(!compact && selectedFile === file.path && shownSource?.kind === 'commit' ? '' : file.path)
+                        }}
+                        oncontextmenu={event => toggleFileMenu(event, file.path)}
+                        oncopy={pathCopy.oncopy}
+                        onkeydown={event => {
+                          if (!pathCopy.keydown(event) && isContextMenuKey(event)) toggleFileMenu(event, file.path)
+                        }}>
+                        <span class="history-file-path truncate">{label}</span>
+                        <FileStatus kind={file.kind} />
+                      </button>
+                    {/snippet}
+                  </FileTree>
+                {:else}<div class="empty compact">変更ファイルはありません</div>{/if}
+              </div>
+            {/if}
+          </div>
+        {/key}
       </div>
-    {/key}
+    </div>
   </aside>
   <section class="inspection motion-region" bind:this={detailRegion} aria-label={selectedFile ? 'ファイルの差分' : 'コミットの詳細'}>
+    {#if selectedFile && !compact}
+      <header class="panel-title inspect-files">
+        <Icon name="file" /><h2 class="copyable" title={selectedFile}>{selectedFile}</h2>
+        <DiffViewButtons view={diffView} />
+        <CopyButton value={selectedFile} label="相対パス" {copyText} />
+      </header>
+    {/if}
     <div class="inspection-content" bind:this={detailContent}>
       {#if selectedFile && !compact}
-        <header class="panel-title inspect-files">
-          <Icon name="file" /><h2 class="copyable" title={selectedFile}>{selectedFile}</h2>
-          <DiffViewButtons view={diffView} />
-          <CopyButton value={selectedFile} label="相対パス" {copyText} />
-        </header>
         {@render diffBody()}
       {:else if presented?.detailsError}
         <div class="empty compact" role="alert">{presented.detailsError}</div>
@@ -331,7 +338,7 @@
 {/snippet}
 
 <style>
-  .inspection-region, .inspection-content, .inspection { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+  .inspection-region, .inspection-content, .inspection, .files-region, .files-body { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
   .history-inspection { flex: 1; display: grid; grid-template-columns: clamp(155px, 31%, 270px) minmax(0, 1fr); min-width: 0; min-height: 0; }
   .graph-layout { grid-template-columns: minmax(0, 1fr) clamp(155px, 31%, 270px); }
   .graph-layout .changed-files { grid-column: 2; grid-row: 1; border-right: 0; border-left: 1px solid var(--line); }

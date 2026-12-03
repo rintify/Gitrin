@@ -34,7 +34,7 @@
   import { worktreeRemovalState } from '../worktrees/removeWorktree'
   import WorktreeForm from '../worktrees/WorktreeForm.svelte'
   import Modal from '../ui/Modal.svelte'
-  import { fadeView, flyView, reducedMotion, scaleOverlay, slideView } from '../ui/motion'
+  import { fadeView, flyView, motionDuration, reducedMotion, scaleOverlay, slideView } from '../ui/motion'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
@@ -795,6 +795,28 @@
   }
   function selectionIndex(selection: Selection) { return choice.findIndex(item => same(item, selection)) }
 
+  function animateNodeSelection(button: HTMLButtonElement, selected: boolean) {
+    let animation: Animation | undefined
+    return {
+      update(next: boolean) {
+        const newlySelected = next && !selected
+        selected = next
+        if (!newlySelected || reducedMotion()) return
+
+        // Animate the marker around its center, leaving the label and hit area in place.
+        const marker = button.querySelector('.node-dot, .node-label > svg')
+        if (!marker) return
+        animation?.cancel()
+        animation = marker.animate([
+          { scale: '1', easing: 'ease-out' },
+          { scale: '1.35', offset: .4, easing: 'ease-in-out' },
+          { scale: '1' },
+        ], { duration: motionDuration })
+      },
+      destroy() { animation?.cancel() },
+    }
+  }
+
   function clickNode(event: MouseEvent, selection: MenuTarget) {
     cancelSeek()
     const multiple = event.metaKey || event.ctrlKey || event.shiftKey
@@ -1356,13 +1378,14 @@
                 {@const selection: Selection = branch ? { kind: 'branch', reference: branch.reference } : { kind: 'commit', oid: oid! }}
                 {@const anchor = branch ? branchNodeKey(branch.reference) : 'commit:' + oid}
                 {@const selected = squash ? !!oid && squash.selected.has(oid) : selectionIndex(selection) !== -1 || anchorKey === anchor}
+                {@const pressed = selected || (!!branch && branch.reference === selectionOperation?.target)}
                 {@const markedArrow = !!branch && index === 0 && !squash && (selected ||
                   node.branchAliases?.some(alias => selectionIndex({ kind: 'branch', reference: alias.reference }) !== -1))}
                 {@const role = squash ? '' : roleLabel(selection)}
                 {@const branchHead = branch ? anchor === shownHead : head}
                 {@const target = !!branch && canMergeInto(branch)}
                 {@const description = branch ? branch.name + ' · ブランチ' : commitDescription}
-                <button class="node" data-anchor={anchor} class:heads={branchHead}
+                <button class="node" data-anchor={anchor} class:heads={branchHead} use:animateNodeSelection={pressed}
                   class:branch-node={!!branch} class:branch-alias={index > 0} class:remote-branch={!!branch && node.remote} class:dimmed-branch={node.dimmed} class:selected={selected} class:endpoint={!!role} class:target
                   class:marked-arrow={markedArrow}
                   class:published={!branch && (node.remote || node.githubOnly)} class:pr-highlight={!!oid && highlighted.has(oid)}
@@ -1370,7 +1393,7 @@
                   class:removing={branch ? deletion?.ready && branch.reference === deletion.branch.reference : !!oid && deletingOids.has(oid)}
                   title={branch?.reference ?? description}
                   aria-label={description + (branchHead ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
-                  aria-haspopup={operation ? undefined : 'menu'} aria-pressed={selected || (!!branch && branch.reference === selectionOperation?.target)}
+                  aria-haspopup={operation ? undefined : 'menu'} aria-pressed={pressed}
                   disabled={squash ? !oid || !squash.candidates?.has(oid) || busy || squash.preparing
                     : mergeSource ? !target || busy : !!operation && node.githubOnly}
                   onclick={event => clickNode(event, selection)}
@@ -1554,11 +1577,9 @@
           <BranchInspector branch={selectedBranch} {snapshot} {visible} {communication} {copyText} {report} onlocate={oid => seek(oid, true)} />
         {/key}
       {:else if single}
-        {#key JSON.stringify(choice)}
-          <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
-            comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {commitTitle} {copyText} {githubCommunication}
-            graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => setNodes([...choice].reverse())} clear={() => setNodes(choice.slice(-1))} />
-        {/key}
+        <CommitInspector subject={selectedTitle} {visible} oid={selectionOid(single)} {comparison}
+          comparisonVersion={comparison ? JSON.stringify(comparison.map(selectionOid)) : undefined} bind:parent {commitTitle} {copyText} {githubCommunication}
+          graphLayout compact={!expanded} onexpand={() => expanded = true} {report} {onsearchpath} swap={() => setNodes([...choice].reverse())} clear={() => setNodes(choice.slice(-1))} />
       {/if}
     </div>
   {/if}

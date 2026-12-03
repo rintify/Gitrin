@@ -167,7 +167,11 @@
 
   function swipePage(direction: -1 | 1) {
     const next = pages[pages.indexOf(page) + direction]
-    if (next) selectPage(next, true)
+    if (next) selectTab(next)
+  }
+
+  function selectTab(next: Page) {
+    selectPage(next, true)
   }
 
   function showPage(next: Page) {
@@ -878,7 +882,7 @@
     }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return
     const tab = pages[Number(event.key) - 1]
-    if (tab && snapshot) { event.preventDefault(); selectPage(tab) }
+    if (tab && snapshot) { event.preventDefault(); selectTab(tab) }
   }
 </script>
 
@@ -894,7 +898,7 @@
           {@const countLabel = tab === 'Changes' ? ' 件の変更' : tab === 'History'
             ? ' 件のリモート未反映コミット' : ' 件の他ブランチのリモート未反映コミット'}
           <button class:active={page === tab} aria-current={shownPage === tab ? 'page' : undefined}
-            aria-keyshortcuts={shortcut.aria} onclick={() => selectPage(tab)}>
+            aria-keyshortcuts={shortcut.aria} onclick={() => selectTab(tab)}>
             {tab}
             <kbd class="shortcut" aria-hidden="true">{shortcut.label}</kbd>
             <span class="tab-badge" class:no-count={!count} aria-hidden={!count} aria-label={count + countLabel}>

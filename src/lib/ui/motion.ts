@@ -18,7 +18,7 @@ export const scaleOverlay = (_node: Element) => ({
 
 // Use a still frame for data changes in virtual lists and canvases. The live
 // view keeps its DOM, focus and scroll state while the old pixels fade away.
-export function createViewCrossfade() {
+export function createViewCrossfade({ reveal = false } = {}) {
   let frame: HTMLElement | undefined
   let request = 0
 
@@ -67,7 +67,16 @@ export function createViewCrossfade() {
         node.scrollTop = top
         node.scrollLeft = left
       }
-      const animation = previous.animate([{ opacity: 1 }, { opacity: 0 }], { duration: motionDuration, easing: 'ease-out' })
+      const keyframes = reveal
+        ? [{ maskPosition: 'center bottom' }, { maskPosition: 'center top' }]
+        : [{ opacity: 1 }, { opacity: 0 }]
+      if (reveal) {
+        // Blend only along the moving boundary so two sets of text stay legible.
+        previous.style.maskImage = 'linear-gradient(transparent calc(50% - 1px), black calc(50% + 1px))'
+        previous.style.maskSize = '100% calc(200% + 2px)'
+        previous.style.maskRepeat = 'no-repeat'
+      }
+      const animation = previous.animate(keyframes, { duration: motionDuration, easing: 'ease-out' })
       animation.onfinish = animation.oncancel = () => {
         previous.remove()
         if (frame === previous) frame = undefined

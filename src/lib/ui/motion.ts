@@ -1,13 +1,20 @@
 import { tick } from 'svelte'
+import { cubicOut } from 'svelte/easing'
 import { fade, fly, slide } from 'svelte/transition'
 
 export const motionDuration = 160
+export const overlayMotionDuration = 150
 export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
 const duration = () => reducedMotion() ? 0 : motionDuration
 
 export const fadeView = (node: Element) => fade(node, { duration: duration() })
 export const slideView = (node: Element) => slide(node, { duration: duration() })
 export const flyView = (node: Element, { x = 0, y = 0 } = {}) => fly(node, { x, y, duration: duration() })
+export const scaleOverlay = (_node: Element) => ({
+  duration: reducedMotion() ? 0 : overlayMotionDuration,
+  easing: cubicOut,
+  css: (t: number) => `transform: scale(${t}); opacity: ${t}`,
+})
 
 // Use a still frame for data changes in virtual lists and canvases. The live
 // view keeps its DOM, focus and scroll state while the old pixels fade away.

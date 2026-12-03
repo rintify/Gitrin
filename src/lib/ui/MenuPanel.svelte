@@ -20,7 +20,7 @@
   import Icon from './Icon.svelte'
   import { copyShortcut } from '../clipboard'
   import { copyCommand } from './shortcuts'
-  import { flyView } from './motion'
+  import { scaleOverlay } from './motion'
   import { textInputAttributes } from './textInputAttributes'
   let { items, title, close, point, anchor, anchorEdge = 'left', search }: {
     items: MenuItem[]; title?: string; close: (restore?: boolean) => void
@@ -31,6 +31,7 @@
   let panel: HTMLDivElement
   let left = $state(0)
   let top = $state(0)
+  let origin = $state('0 0')
   let placed = $state(false)
   const listId = $props.id()
   const rowHeight = 40
@@ -53,9 +54,13 @@
     const rect = anchor?.getBoundingClientRect()
     const x = point?.x ?? rect?.[anchorEdge] ?? 0
     const y = point?.y ?? (rect?.bottom ?? 0) + 6
+    const height = panel.offsetHeight
+    const bottom = window.innerHeight - height - 8
+    const opensAbove = rect && y > bottom
     left = Math.max(8, Math.min(x, window.innerWidth - panel.offsetWidth - 8))
-    const bottom = window.innerHeight - panel.offsetHeight - 8
-    top = Math.max(8, Math.min(y, y > bottom && rect ? rect.top - panel.offsetHeight - 6 : bottom))
+    top = Math.max(8, Math.min(y, opensAbove ? rect.top - height - 6 : bottom))
+    const originY = point?.y ?? (opensAbove ? rect.top : rect?.bottom) ?? top
+    origin = `${x - left}px ${originY - top}px`
     placed = true
   }
   onMount(() => {
@@ -130,9 +135,9 @@
 <svelte:window onpointerdown={outside} onresize={place} />
 <div class="menu-panel" class:search-panel={!!search} role={search ? 'group' : 'menu'} aria-label={title ?? '操作'} tabindex="-1" bind:this={panel} onkeydown={keys}
   data-copy-value={copyItem?.copy?.value} data-copy-label={copyItem?.copy?.label}
-  transition:flyView|global={{ y: -4 }}
+  transition:scaleOverlay|global
   onintrostart={() => { panel.inert = false }} onoutrostart={() => { panel.inert = true }}
-  style:left={left + 'px'} style:top={top + 'px'} style:opacity={placed ? 1 : 0}>
+  style:left={left + 'px'} style:top={top + 'px'} style:transform-origin={origin} style:opacity={placed ? 1 : 0}>
   {#snippet row(item: MenuItem, index?: number)}
     <button type="button" role={index !== undefined ? 'option' : item.checked === undefined ? 'menuitem' : 'menuitemradio'}
       aria-checked={index === undefined ? item.checked : undefined} aria-selected={index !== undefined ? !!item.checked : undefined}

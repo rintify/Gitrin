@@ -212,7 +212,7 @@ main { flex: 1; min-height: 0; position: relative; isolation: isolate; }
 .operation-guidance span { flex: 1; overflow-wrap: anywhere; max-height: 5em; overflow-y: auto; }
 .modal { width: min(470px, 90vw); max-height: 86vh; overflow: auto; color: var(--text); background: #131313; border: 1px solid #454545; border-radius: 2px; padding: 0; box-shadow: 0 22px 80px #000d; }
 .modal.wide { width: min(650px, 90vw); }
-.modal::backdrop { background: #000a; transition: opacity var(--view-duration) ease-out; }
+.modal::backdrop { background: #000a; transition: opacity var(--overlay-duration) ease-out; }
 .modal.closing::backdrop { opacity: 0; }
 @starting-style { .modal[open]::backdrop { opacity: 0; } }
 .modal-header { padding: 16px 17px 13px; display: flex; align-items: center; gap: 10px; }

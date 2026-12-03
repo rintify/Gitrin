@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte'
   import Icon from './Icon.svelte'
   import { executeShortcut } from './shortcuts'
-  import { fadeView } from './motion'
+  import { overlayMotionDuration, scaleOverlay } from './motion'
   let { title, subtitle, icon, wide = false, onclose, onexecute, children }: {
     title: string; subtitle?: string; icon?: string; wide?: boolean; onclose: () => void; onexecute?: () => void; children: Snippet
   } = $props()
@@ -11,7 +11,8 @@
 </script>
 
 <dialog class="modal" class:wide bind:this={dialog} aria-label={title}
-  transition:fadeView|global
+  style:--overlay-duration={overlayMotionDuration + 'ms'}
+  transition:scaleOverlay|global
   onintrostart={() => { dialog.inert = false; dialog.classList.remove('closing') }}
   onoutrostart={() => { dialog.inert = true; dialog.classList.add('closing') }}
   oncancel={event => { event.preventDefault(); if (!dialog.inert) onclose() }}

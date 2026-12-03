@@ -34,7 +34,7 @@
   import { worktreeRemovalState } from '../worktrees/removeWorktree'
   import WorktreeForm from '../worktrees/WorktreeForm.svelte'
   import Modal from '../ui/Modal.svelte'
-  import { fadeView, flyView, reducedMotion, slideView } from '../ui/motion'
+  import { fadeView, flyView, reducedMotion, scaleOverlay, slideView } from '../ui/motion'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
@@ -1495,7 +1495,7 @@
   </div>
 
   {#if deletion}
-    <aside class="deletion-panel" transition:flyView={{ x: 12 }} aria-label="ブランチ削除の確認">
+    <aside class="deletion-panel" transition:scaleOverlay aria-label="ブランチ削除の確認">
       <h2><Icon name="trash" />ブランチを削除</h2>
       <strong class="deletion-branch">{deletion.branch.name}</strong>
       <p aria-live="polite">

@@ -80,7 +80,6 @@
   let changesPanel = $state<Changes>()
   let guidance = $state<{ reason: string; paths: string[]; target: string | null; family?: boolean } | null>(null)
   let conflictRequest = $state(0)
-  let historyStartRequest = $state(0)
   let modules = $state<SubmoduleControls>()
   let submoduleRevision = $state(0)
   let submoduleTimer: ReturnType<typeof setTimeout>
@@ -517,7 +516,6 @@
     }
     if (action.kind !== 'discard_all') log(label + ' を開始')
     let committedRoot: string | undefined
-    let createdCommit = false
 
     try {
       if (action.kind === 'continue') {
@@ -582,7 +580,6 @@
       if (action.kind === 'commit_new_branch' && root) {
         branchCommitResult = { name: action.name, root, head: action.head, branch: action.branch, notice: result.notice }
       }
-      createdCommit = (action.kind === 'commit' && !action.amend) || action.kind === 'move_after_branch_commit'
       log(label + ' が完了')
       return true
     } catch (failure) {
@@ -598,7 +595,6 @@
         void modules?.parentMoved(root, previousHead)
       }
       pushing = false
-      if (createdCommit) historyStartRequest++
       if (stage) staging = false
       else {
         busy = false
@@ -940,7 +936,7 @@
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
         {#key JSON.stringify([historySearch.kind, historySearch.query])}
-        <Timeline {pushing} {historyStartRequest} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
+        <Timeline {pushing} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
           onsearchpath={showFileHistory}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
         {/key}

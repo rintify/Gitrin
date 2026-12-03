@@ -11,8 +11,8 @@
   import { createContextMenu } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, pushing, communication, search, historyStartRequest, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
-    visible: boolean; pushing: boolean; communication: boolean; search: Search; historyStartRequest: number
+  let { visible, pushing, communication, search, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
+    visible: boolean; pushing: boolean; communication: boolean; search: Search
     aiOids: Set<string>
     onsearch: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void
     onsearchpath: (path: string) => void; onclearsearch: () => void
@@ -120,7 +120,7 @@
           aria-haspopup="dialog" bind:this={searchButton} onclick={onsearch}><Icon name="search" size={16} /></button>
       </div>
     </header>
-    <CommitList {visible} tip={snapshot.head} {snapshot} {communication} {copyText} {report} {search} {historyStartRequest}
+    <CommitList {visible} tip={snapshot.head} {snapshot} {communication} {copyText} {report} {search} followTip
       {pushing} {aiOids} {onready} {menu} bind:waiting onselection={selectionChanged} closeMenu={contextMenu.close}
       onmenu={(event, commit, beforeOpen) => contextMenu.toggle(event, commit, { beforeOpen })} />
   </aside>

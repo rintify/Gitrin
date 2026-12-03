@@ -10,10 +10,10 @@
   import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
   import { remoteTipKey } from '../repositoryRefs'
 
-  let { visible, tip, snapshot, communication, copyText, report, search, historyStartRequest = 0, pushing = false,
+  let { visible, tip, snapshot, communication, copyText, report, search, followTip = false, pushing = false,
     aiOids, onready, onselection, onopen, onmenu, closeMenu, menu, waiting = $bindable(false) }: {
     visible: boolean; tip: string | null; snapshot: Snapshot; communication: boolean; copyText: CopyText
-    report: (error: unknown) => void; search?: Search; historyStartRequest?: number; pushing?: boolean; aiOids?: Set<string>
+    report: (error: unknown) => void; search?: Search; followTip?: boolean; pushing?: boolean; aiOids?: Set<string>
     onready?: (root: string) => void; onselection?: (range: Commit[], cursorOid: string | null) => void; onopen?: (commit: Commit) => void
     onmenu?: (event: MouseEvent | KeyboardEvent, commit: Commit, beforeOpen: () => void) => void
     closeMenu?: () => void; menu?: { item: Commit; anchor?: Element | null } | null; waiting?: boolean
@@ -34,7 +34,7 @@
   let height = $state(0)
   let key = ''
   let filterKey = ''
-  let handledStartRequest = 0
+  let displayedTip: string | null = null
   const crossfade = createViewCrossfade()
   let now = $state(Date.now())
   const rowHeight = 44
@@ -111,27 +111,26 @@
     const filter = search?.query ? search : null
     const mode = JSON.stringify(filter)
     const root = snapshot.root
-    const startRequest = historyStartRequest
-    const changed = JSON.stringify([tip, filter, root, startRequest])
+    const head = tip
+    const changed = JSON.stringify([head, filter, root])
     if (changed === key) return
     key = changed
     untrack(() => {
-      const preservePosition = mode === filterKey && startRequest === handledStartRequest
-      handledStartRequest = startRequest
+      const preservePosition = mode === filterKey && !(followTip && !filter && head !== displayedTip)
       filterKey = mode
       closeMenu?.()
       searchError = ''
       replacing = true
       loading = true
       const token = ++generation
-      void readPage(token, 0, tip, filter, { root, preservePosition })
+      void readPage(token, 0, head, filter, { root, preservePosition })
     })
   })
 
   function load() {
     if (loading || replacing || !started || next === null) return
     const filter = search?.query ? search : null
-    if (key !== JSON.stringify([tip, filter, snapshot.root, historyStartRequest])) return
+    if (key !== JSON.stringify([tip, filter, snapshot.root])) return
     loading = true
     void readPage(generation, next, tip, filter)
   }
@@ -148,6 +147,7 @@
         const newTop = preservePosition ? page.commits.findIndex(commit => commit.oid === firstVisible) : -1
         const target = newTop < 0 ? 0 : newTop * rowHeight + scroll % rowHeight
         crossfade(listRegion, list, () => {
+          displayedTip = head
           items = page.commits
           anchor = cursor = -1
           if (items.length) choose(Math.max(0, index))

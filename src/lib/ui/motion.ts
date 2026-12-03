@@ -1,5 +1,5 @@
 import { tick } from 'svelte'
-import { quadOut } from 'svelte/easing'
+import { cubicOut, quadOut } from 'svelte/easing'
 import { fade, fly, slide } from 'svelte/transition'
 
 export const motionDuration = 160
@@ -12,8 +12,8 @@ export const slideView = (node: Element) => slide(node, { duration: duration() }
 export const flyView = (node: Element, { x = 0, y = 0 } = {}) => fly(node, { x, y, duration: duration() })
 export const scaleOverlay = (_node: Element) => ({
   duration: reducedMotion() ? 0 : overlayMotionDuration,
-  // Ease the shared scale so closing reverses the opening curve.
-  css: (t: number) => `transform: scale(${quadOut(t)})`,
+  // Keep the overlay opaque enough to see it shrink during the outro.
+  css: (t: number) => `transform: scale(${quadOut(t)}); opacity: ${cubicOut(t)}`,
 })
 
 // Use a still frame for data changes in virtual lists and canvases. The live

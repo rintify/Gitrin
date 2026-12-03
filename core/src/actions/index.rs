@@ -88,15 +88,13 @@ impl Repository {
         message: &str,
         whole: &[String],
         partial: &[PlannedLines],
-        require_all: bool,
+        remaining_changes: Option<fn(&Repository) -> Result<Vec<FileChange>>>,
     ) -> Result<Vec<String>> {
         let (candidate, lock) = self.lock_commit_index()?;
         candidate.idle()?;
         candidate.apply_commit_plan(whole, partial)?;
-        if require_all {
-            let remaining: Vec<_> = candidate
-                .status()?
-                .into_iter()
+        if let Some(remaining_changes) = remaining_changes {
+            let remaining: Vec<_> = remaining_changes(&candidate)?.into_iter()
                 .filter(|file| file.unstaged != '.' || file.conflict)
                 .map(|file| file.path)
                 .collect();

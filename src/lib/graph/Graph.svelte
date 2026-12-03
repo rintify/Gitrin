@@ -7,8 +7,9 @@
   import type { Branch, BranchDeletionPreview, Draft, EditBranchAction, GraphLabel, RunAction, Selection, Snapshot } from '../api'
   import { createHistoryEdits, type HistoryContext } from '../history/historyEdits.svelte'
   import { remoteTipKey } from '../repositoryRefs'
-  import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView } from './graph'
-  import { graphTransition, type GraphFrame } from './graphMotion'
+  import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView, type GraphViewAction } from './graph'
+  import type { ExpandedFold } from './graphFolds'
+  import { graphTransition, shiftGraphFrame, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
   import { drawGraphEdges } from './drawGraphEdges'
   import { branchArrow, branchLabelPitch, graphOrigin, initialCamera, lanePitch, midpoint, revealOffset, zoomCamera, type Camera, type Point } from './graphViewport'
@@ -111,6 +112,7 @@
   let deletionCancel = $state<HTMLButtonElement>()
   let deletionId = 0
   let cameraFrame = 0
+  let cameraCorrection = 0
   let parent = $state(0)
   let dragging = $state(false)
   let pointers = new Map<number, Point>()
@@ -120,6 +122,10 @@
   let worker: Worker | undefined
   let viewId = 0
   let appliedView = 0
+  let layoutView = 0
+  let openingView = 0
+  let viewActionId = 0
+  let expandedFolds = $state.raw<ExpandedFold[]>([])
   let bounds: (GraphBounds & { preview: number }) | undefined
   let seekId = 0
   type Seek = { id: number; key: string; select: boolean; target?: GraphTarget }
@@ -259,7 +265,7 @@
   $effect(() => {
     const data = pulls.data
     if (!layoutReady || !visible || deletion || sentPulls === data) return
-    if (sentPulls || data.commits.length || data.relations.length) send({ kind: 'pulls', data })
+    if (sentPulls || data.commits.length || data.anchors.length) send({ kind: 'pulls', data })
     sentPulls = data
   })
 
@@ -365,16 +371,21 @@
   })
   $effect(() => {
     if (!visible || !layoutReady || (empty && !loading) || !width || !height) return
+    updateGraphView()
+  })
+  $effect(() => {
+    if (!visible || !layoutReady || loading || deletion || pendingSeek || !expandedFolds.length || !width || !height) return
     const { x, y, scale } = camera
-    const preview = deletion?.ready ? deletion.id : 0
     const current = { left: -x / scale, top: -y / scale, right: (width - x) / scale, bottom: (height - y) / scale }
-    if (bounds?.preview === preview && current.left >= bounds.left && current.top >= bounds.top
-      && current.right <= bounds.right && current.bottom <= bounds.bottom) return
-    const horizontal = width * .5 / scale
-    const vertical = height * .6 / scale
-    bounds = { left: current.left - horizontal, right: current.right + horizontal,
-      top: current.top - vertical, bottom: current.bottom + vertical, preview }
-    send({ kind: 'view', id: ++viewId, bounds })
+    const side = width * .75 / scale
+    const vertical = height * .75 / scale
+    const close = expandedFolds.filter(fold => fold.x + lanePitch < current.left - side || fold.x > current.right + side
+      || fold.bottom < current.top - vertical || fold.top > current.bottom + vertical).map(fold => fold.id)
+    if (!close.length) return
+    const timer = setTimeout(() => {
+      if (!viewActionId) layoutView = requestGraphView({ closeFolds: close, anchorY: (current.top + current.bottom) / 2 })
+    }, 250)
+    return () => clearTimeout(timer)
   })
   $effect(() => {
     if (!visible || !layoutReady || loadingLabels) return
@@ -383,13 +394,39 @@
   })
   function send(message: GraphRequest) { worker?.postMessage(message) }
 
+  function updateGraphView() {
+    const { x, y, scale } = camera
+    const preview = deletion?.ready ? deletion.id : 0
+    if (viewActionId || bounds?.preview === preview && -x / scale >= bounds.left && -y / scale >= bounds.top
+      && (width - x) / scale <= bounds.right && (height - y) / scale <= bounds.bottom) return
+    requestGraphView()
+  }
+
+  function requestGraphView(action?: GraphViewAction) {
+    const { x, y, scale } = camera
+    bounds = { left: (-x - width * .5) / scale, top: (-y - height * .6) / scale,
+      right: (width * 1.5 - x) / scale, bottom: (height * 1.6 - y) / scale,
+      preview: deletion?.ready ? deletion.id : 0 }
+    const id = ++viewId
+    if (action) viewActionId = id
+    send({ kind: 'view', id, bounds, action })
+    return id
+  }
+
+  function expandFold(id: string) {
+    if (viewActionId || !layoutReady) return
+    cancelSeek()
+    viewport?.focus({ preventScroll: true })
+    layoutView = requestGraphView({ openFold: id })
+  }
+
   function finishTransition() {
     cancelAnimationFrame(animationFrame)
     transition = undefined
     frame = graph
   }
 
-  function applyGraph(view: GraphView, layout: boolean, current: Snapshot, animate = true) {
+  function applyGraph(view: GraphView, layout: boolean, current: Snapshot, animate = true, duration = 560, pushedNodes?: ReadonlyMap<string, number>) {
     graph = view
     if (!layout) {
       frame = transition?.(view, progress) ?? view
@@ -407,7 +444,7 @@
     }
     worktreesAt = grouped
     cancelAnimationFrame(animationFrame)
-    transition = animate && hasLayout && visible && !reducedMotion() ? graphTransition(frame, view) : undefined
+    transition = animate && hasLayout && visible && !reducedMotion() ? graphTransition(frame, view, pushedNodes) : undefined
     hasLayout = true
     if (!transition) {
       frame = view
@@ -415,7 +452,7 @@
     }
     const start = performance.now()
     function advance(now: number) {
-      progress = Math.min(1, (now - start) / 560)
+      progress = Math.min(1, (now - start) / duration)
       if (progress === 1) finishTransition()
       else {
         frame = transition!(graph, progress)
@@ -427,6 +464,7 @@
 
   function reset(current: Snapshot, changes: GraphChanges[], extraHeads: string[]) {
     const switchedWorktree = !!graphRoot && graphRoot !== current.root
+    const openedFolds = switchedWorktree ? [] : expandedFolds.map(fold => fold.id)
     graphRoot = current.root
     switchingWorktree = switchedWorktree
     closeDeletion()
@@ -446,6 +484,10 @@
     worker?.terminate()
     sentPulls = undefined
     bounds = undefined
+    layoutView = 0
+    openingView = 0
+    viewActionId = 0
+    expandedFolds = []
     layoutReady = false
     loading = true
     loadingLabels = false
@@ -463,7 +505,7 @@
       selection = null
       inspector = false
     }
-    let layoutView = 0
+    let firstView = true
     const instance = new GraphWorker()
     worker = instance
     instance.onmessage = ({ data }: MessageEvent<GraphResponse>) => {
@@ -475,25 +517,41 @@
         if (data.empty) {
           empty = true
           loading = false
+          expandedFolds = []
           applyGraph({ nodes: [], strokes: [] }, true, current)
+          firstView = false
           markReady()
         } else {
-          const { x, y, scale } = camera
-          bounds = { left: (-x - width * .5) / scale, top: (-y - height * .6) / scale,
-            right: (width * 1.5 - x) / scale, bottom: (height * 1.6 - y) / scale,
-            preview: deletion?.ready ? deletion.id : 0 }
-          layoutView = ++viewId
-          send({ kind: 'view', id: layoutView, bounds })
+          layoutView = requestGraphView()
         }
         if (pendingSeek) send({ kind: 'locate', id: pendingSeek.id, key: pendingSeek.key })
         if (deletion?.plan) sendDeletion(deletion.id, deletion.branch.reference, deletion.plan)
       } else if (data.kind === 'view') {
-        if (data.id <= appliedView || (layoutView && data.id < layoutView)) return
+        const actionReply = data.id === viewActionId
+        if (actionReply) viewActionId = 0
+        if (data.shiftY) {
+          cameraCorrection += data.shiftY
+          camera = { ...camera, y: camera.y - data.shiftY * camera.scale }
+          if (bounds && data.id === viewId) {
+            bounds.top += data.shiftY
+            bounds.bottom += data.shiftY
+          } else bounds = undefined
+          frame = shiftGraphFrame(frame, data.shiftY)
+        }
+        if (data.id <= appliedView || (layoutView && data.id < layoutView)) {
+          if (actionReply) updateGraphView()
+          return
+        }
         appliedView = data.id
+        size = data.size
+        expandedFolds = data.expandedFolds
         empty = false
         loading = false
-        applyGraph(data.view, layoutView !== 0, current, !switchedWorktree)
+        const opening = data.pushedNodes !== undefined || openingView === data.id
+        applyGraph(data.view, layoutView !== 0, current, !firstView || !switchedWorktree, opening ? 300 : 560, data.pushedNodes)
+        firstView = false
         layoutView = 0
+        if (actionReply) updateGraphView()
         if (!data.view.nodes.length || data.view.nodes.some(node => node.oid === null ? !current.head : node.githubOnly || labels.has(node.oid))) markReady()
       } else if (data.kind === 'deletion') {
         if (deletion?.id !== data.id) return
@@ -503,9 +561,12 @@
           return
         }
         deletion = { ...deletion, ready: true }
+        layoutView = requestGraphView()
         focusDeletion(data.bounds)
-      } else if (data.id === pendingSeek?.id) {
+      } else if (data.kind === 'locate') {
+        if (data.expanded) openingView = layoutView = requestGraphView()
         const pending = pendingSeek
+        if (data.id !== pending?.id) return
         if (!visible || !data.point) {
           if (visible && pending.target) missingTarget()
           else finishSeek()
@@ -546,6 +607,7 @@
       const bytes = data instanceof ArrayBuffer ? data : new Uint8Array(data).buffer
       const message: GraphRequest = {
         kind: 'layout', data: bytes, branches: graphBranches, defaultBranchTips: current.defaultBranchTips, changes,
+        heads: [...extraHeads, ...current.mergeHeads, ...(current.head ? [current.head] : [])], openedFolds,
       }
       instance.postMessage(message, [bytes])
     }).catch(failed)
@@ -597,12 +659,14 @@
       return
     }
     const start = camera
+    const correction = cameraCorrection
     const began = performance.now()
     function animate(now: number) {
       const progress = Math.min(1, (now - began) / duration)
       const ease = 1 - (1 - progress) ** 3
-      camera = { x: start.x + (target.x - start.x) * ease, y: start.y + (target.y - start.y) * ease,
-        scale: start.scale + (target.scale - start.scale) * ease }
+      const scale = start.scale + (target.scale - start.scale) * ease
+      camera = { x: start.x + (target.x - start.x) * ease,
+        y: start.y + (target.y - start.y) * ease - (cameraCorrection - correction) * scale, scale }
       if (progress < 1) cameraFrame = requestAnimationFrame(animate)
       else done?.()
     }
@@ -929,7 +993,7 @@
     if (!deletion) return
     deletion = null
     cancelAnimationFrame(cameraFrame)
-    if (layoutReady) send({ kind: 'clear_deletion' })
+    if (layoutReady) layoutView = requestGraphView({ clearDeletion: true, anchorY: (height / 2 - camera.y) / camera.scale })
     if (restore) viewport?.focus({ preventScroll: true })
   }
 
@@ -1255,7 +1319,17 @@
         {@const labelY = nodeLabelOffset(node)}
         <div class="vertex" style:--label-y={labelY}
           inert={node.leaving || node.opacity === 0} style:opacity={node.opacity} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(node.color)}>
-          {#if node.changesPath !== undefined}
+          {#if node.fold}
+            {@const fold = node.fold}
+            {@const title = fold.count + ' 件のコミットを展開'}
+            <button class="node fold-node" data-graph-control aria-label={title} {title} onclick={() => expandFold(fold.id)}>
+              <svg viewBox="-10 -8 20 16" aria-hidden="true">
+                <rect x="-10" y="-8" width="20" height="16" />
+                <path d="M-8 -2 C-5 -6 -2 -6 0 -2 S5 2 8 -2 M-8 3 C-5 -1 -2 -1 0 3 S5 7 8 3" />
+              </svg>
+              <span class="node-label">{fold.count} 件</span>
+            </button>
+          {:else if node.changesPath !== undefined}
             {@const path = node.changesPath}
             {@const changes = changesByPath.get(path)}
             {@const title = changesTitle(path, changes)}
@@ -1552,6 +1626,11 @@
     background: transparent; border-radius: 2px;
   }
   .node:hover:not(:disabled), .node:active:not(:disabled) { background: transparent; }
+  .fold-node { left: calc(-16 * var(--unit)); padding-left: calc(5 * var(--unit)); color: var(--track); }
+  .fold-node svg { width: calc(22 * var(--unit)); height: calc(18 * var(--unit)); flex: none; }
+  .fold-node rect { fill: #000; }
+  .fold-node path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 1.8; }
+  .fold-node:hover, .fold-node:focus-visible { color: #fff; }
   .node-dot { width: calc(14 * var(--unit)); height: calc(14 * var(--unit)); border: max(1px, calc(2 * var(--unit))) solid var(--track);
     border-radius: 50%; background: #000; flex: 0 0 auto;
     transition: border-color var(--view-duration) ease-out, background-color var(--view-duration) ease-out; }

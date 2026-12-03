@@ -56,6 +56,16 @@ impl Repository {
         Ok(parse::changes(&self.status_bytes()?))
     }
 
+    pub fn checkout_changes(&self) -> Result<Vec<FileChange>> {
+        Ok(self.status()?.into_iter().filter_map(|mut file| {
+            if file.submodule && !file.conflict && file.unstaged == 'M' {
+                file.unstaged = '.';
+                return (file.staged != '.').then_some(file);
+            }
+            Some(file)
+        }).collect())
+    }
+
     fn status_bytes(&self) -> Result<Vec<u8>> {
         self.git.read(&[
             "status",
@@ -105,7 +115,16 @@ impl Repository {
     }
 
     pub fn branch_refs(&self) -> Result<BranchRefs> {
-        Ok(parse::branch_refs(&self.git.text(&["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(symref)", "refs/heads", "refs/remotes"])?))
+        self.read_branch_refs(None)
+    }
+
+    pub(crate) fn read_branch_refs(&self, contains: Option<&str>) -> Result<BranchRefs> {
+        let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(symref)"];
+        if let Some(commit) = contains {
+            args.extend(["--contains", commit]);
+        }
+        args.extend(["refs/heads", "refs/remotes"]);
+        Ok(parse::branch_refs(&self.git.text(&args)?))
     }
 
     fn default_branch_tips(&self, refs: &BranchRefs, remotes: &[String]) -> Option<DefaultBranchTips> {

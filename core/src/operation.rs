@@ -62,7 +62,10 @@ impl Repository {
             network_ticket()?;
         }
         match action {
-            Action::Push { remote, reference, publish } => {
+            Action::Push { remote, reference, publish, submodule_plan } => {
+                if let Some(approved) = submodule_plan {
+                    self.push_approved_submodules(&remote, &reference, &approved, cancel, progress)?;
+                }
                 return self.push_with_pull(remote, reference, publish, plan, cancel, progress);
             }
             Action::ContinuePush { expected_changes, pending, skip } => {
@@ -400,6 +403,32 @@ impl Repository {
             .map(|t| t.path))
     }
 
+    pub(crate) fn matches_operation_plan(
+        &self,
+        plan: &OperationPlan,
+        changes: &[FileChange],
+        version: &str,
+    ) -> Result<bool> {
+        Ok(version == plan.version
+            && plan.root == pathname(&self.root)?
+            && self.branch() == plan.branch
+            && self.head() == plan.head
+            && changes == plan.changes)
+    }
+
+    pub(crate) fn check_save_branch(&self, name: &str) -> Result<()> {
+        self.check_branch_name(name)?;
+        let reference = format!("refs/heads/{name}");
+        let prefix = format!("{reference}/");
+        if self.branches()?.iter().any(|branch| {
+            branch.reference == reference || branch.reference.starts_with(&prefix)
+                || reference.strip_prefix(&branch.reference).is_some_and(|tail| tail.starts_with('/'))
+        }) {
+            return Err("既存のブランチと重ならない保存先名を入力してください".into());
+        }
+        Ok(())
+    }
+
     fn prepare_operation(
         &self,
         action: Action,
@@ -412,18 +441,16 @@ impl Repository {
         let Some(plan) = plan else {
             return stop("Changes でコミット予定を確認してください", vec![]);
         };
-        if version != plan.version
-            || plan.root != pathname(&self.root)?
-            || self.branch() != plan.branch
-            || self.head() != plan.head
-            || changes != plan.changes
-        {
+        if !self.matches_operation_plan(&plan, &changes, version)? {
             return stop(
                 "作業状態が変わりました\nChanges を確認して操作をやり直してください",
                 vec![],
             );
         }
-        if changes.is_empty() {
+        let preserve_submodules = matches!(action, Action::Move { .. } | Action::Pull { .. });
+        let remaining_changes = if preserve_submodules { Self::checkout_changes } else { Self::status };
+        let checkout_changes = if preserve_submodules { remaining_changes(self)? } else { changes };
+        if checkout_changes.is_empty() {
             return Ok(Preparation::Ready {
                 action,
                 saved: None,
@@ -435,12 +462,12 @@ impl Repository {
                 vec![],
             );
         }
-        let included: HashSet<_> = plan
-            .include
-            .iter()
-            .chain(plan.partial.iter().map(|p| &p.path))
-            .collect();
-        let excluded = changes
+        let checkout_paths: HashSet<_> = checkout_changes.iter().filter(|file| file.unstaged != '.')
+            .map(|file| file.path.as_str()).collect();
+        let whole: Vec<_> = plan.include.into_iter()
+            .filter(|path| !preserve_submodules || checkout_paths.contains(path.as_str())).collect();
+        let included: HashSet<_> = whole.iter().chain(plan.partial.iter().map(|p| &p.path)).collect();
+        let excluded = checkout_changes
             .iter()
             .filter(|file| file.unstaged != '.' && !included.contains(&file.path))
             .map(|f| f.path.clone())
@@ -487,18 +514,7 @@ impl Repository {
                     ..Default::default()
                 }));
             };
-            self.check_branch_name(&name)?;
-            let reference = format!("refs/heads/{name}");
-            let prefix = format!("{reference}/");
-            if self.branches()?.iter().any(|b| {
-                b.reference == reference
-                    || b.reference.starts_with(&prefix)
-                    || reference
-                        .strip_prefix(&b.reference)
-                        .is_some_and(|tail| tail.starts_with('/'))
-            }) {
-                return Err("既存のブランチと重ならない保存先名を入力してください".into());
-            }
+            self.check_save_branch(&name)?;
             Some(name)
         } else {
             None
@@ -507,9 +523,9 @@ impl Repository {
         let remaining = self.commit_with_plan(
             &["commit", "--allow-empty", "-F", "-"],
             &message,
-            &plan.include,
+            &whole,
             &plan.partial,
-            true,
+            Some(remaining_changes),
         )?;
         if !remaining.is_empty() {
             return stop(incomplete, remaining);
@@ -518,11 +534,11 @@ impl Repository {
         if let Some(name) = save_branch {
             // On a rejected plan or failed hook, keep the original detached HEAD.
             // Create the branch at the saved OID before attempting the requested switch.
-            self.git.write(&["switch", "-c", &name, &saved]).map_err(|error|
+            self.git.write(&["switch", "--no-recurse-submodules", "-c", &name, &saved]).map_err(|error|
                 format!("変更を {saved} に保存しました\n保存先ブランチ「{name}」への切替を完了できませんでした\n{error}"))?;
         }
         let saved = Some(saved);
-        if !self.status()?.is_empty() {
+        if !remaining_changes(self)?.is_empty() {
             return Ok(Preparation::Stop(ActionResult {
                 saved,
                 ..organize(

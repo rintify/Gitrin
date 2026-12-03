@@ -10,6 +10,20 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t
 const ease = (t: number) => t * t * (3 - 2 * t)
 export const mixPoint = (a: Point, b: Point, t: number) => ({ x: mix(a.x, b.x, t), y: mix(a.y, b.y, t) })
 
+/** Keep the current frame aligned when the camera is rebased after a fold. */
+export function shiftGraphFrame(frame: GraphFrame, y: number): GraphFrame {
+  return {
+    nodes: frame.nodes.map(node => ({ ...node, y: node.y + y })),
+    strokes: frame.strokes.map(stroke => ({
+      ...stroke, y1: stroke.y1 + y, y2: stroke.y2 + y,
+      controls: stroke.controls && [
+        { ...stroke.controls[0], y: stroke.controls[0].y + y },
+        { ...stroke.controls[1], y: stroke.controls[1].y + y },
+      ],
+    })),
+  }
+}
+
 function matchItems<T, K>(before: T[], after: T[], key: (item: T) => K, changed: (old: T, next: T) => boolean) {
   const leaving = new Map(before.map(item => [key(item), item]))
   const moving = new Map<K, T>()
@@ -33,7 +47,7 @@ function strokeChanged(old: RenderedStroke, next: GraphStroke) {
 }
 
 /** Match only the worker's buffered viewport. A pan can replace that slice during a transition. */
-export function graphTransition(from: GraphFrame, to: GraphView) {
+export function graphTransition(from: GraphFrame, to: GraphView, pushedNodes?: ReadonlyMap<string, number>) {
   const nodeChanges = matchItems<RenderedNode, string>(from.nodes, to.nodes, graphNodeKey,
     (old, next) => shifted(old, next) || (old.opacity ?? 1) !== 1)
   const edgeChanges = matchItems<RenderedStroke, string>(from.strokes, to.strokes, stroke => stroke.id, strokeChanged)
@@ -41,6 +55,7 @@ export function graphTransition(from: GraphFrame, to: GraphView) {
 
   const drawingMerge = to.strokes.some(stroke => stroke.reveal && (edgeChanges.entering.has(stroke.id)
     || (edgeChanges.moving.get(stroke.id)?.drawn ?? 1) < 1))
+  const foldOrigins = new Map(from.nodes.flatMap(node => node.fold ? [[node.fold.id, node] as const] : []))
   // A new vertical span grows upwards from the branch, even while the parent itself moves.
   const origins = new Map<string, Point>()
   for (const node of to.nodes) {
@@ -56,7 +71,9 @@ export function graphTransition(from: GraphFrame, to: GraphView) {
       const key = graphNodeKey(node)
       const old = nodeChanges.moving.get(key)
       if (old) return { ...node, ...mixPoint(old, node, movement), opacity: mix(old.opacity ?? 1, 1, movement) }
-      return nodeChanges.entering.has(key) ? { ...node, opacity: movement } : node
+      if (!nodeChanges.entering.has(key)) return node
+      const origin = node.foldedIn && foldOrigins.get(node.foldedIn)
+      return { ...node, ...(origin ? mixPoint(origin, node, movement) : {}), opacity: movement }
     })
     const strokes: RenderedStroke[] = view.strokes.map(stroke => {
       const old = edgeChanges.moving.get(stroke.id)
@@ -88,7 +105,13 @@ export function graphTransition(from: GraphFrame, to: GraphView) {
       return frame
     })
     if (movement < 1 && view === to) {
-      for (const node of nodeChanges.leaving.values()) nodes.push({ ...node, opacity: (node.opacity ?? 1) * (1 - movement), leaving: true })
+      for (const [key, node] of nodeChanges.leaving) {
+        const destination = pushedNodes?.get(key)
+        nodes.push({ ...node, leaving: true,
+          y: destination === undefined ? node.y : mix(node.y, destination, movement),
+          opacity: (node.opacity ?? 1) * (destination === undefined ? 1 - movement : 1),
+        })
+      }
       for (const stroke of edgeChanges.leaving.values()) strokes.push({ ...stroke, opacity: (stroke.opacity ?? 1) * (1 - movement) })
     }
     return { nodes, strokes }

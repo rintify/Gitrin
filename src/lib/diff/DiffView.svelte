@@ -350,7 +350,7 @@
               {#if line.kind === 'no-newline'}
                 <span class="newline-marker"><Icon name="noNewline" size={16} />ファイル末尾に改行なし</span>
               {:else}
-                <code class="copyable">{line.submodule ? submoduleReference(line.text) : line.text.slice(1)}</code>
+                <code class="copyable" class:long-line={line.text.length > 256 * 1024}>{line.submodule ? submoduleReference(line.text) : line.text.slice(1)}</code>
               {/if}
             {/if}
           </div>
@@ -377,9 +377,13 @@
   .wrapped { scrollbar-gutter: stable; }
   .wrapped .patch-lines { width: 100%; }
   .wrapped .patch-line:has(> .line-sign) { height: auto; min-height: 26px; align-items: stretch; }
+  /* Use the remaining row width without measuring the full unwrapped text first. */
+  .wrapped .patch-line:has(> .line-sign) > code { flex: 1 1 0; }
   .wrapped .patch-line:has(> .line-sign) > code, .wrapped .diff-message {
     min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 18px; padding-block: 4px;
   }
+  /* WebKit can measure the advances of system monospace fonts without shaping each slice. */
+  .wrapped .patch-line > code.long-line { font-family: Menlo, var(--mono); }
   .wrapped .diff-message { height: auto; min-height: 26px; }
   .wrapped .line-gutter, .wrapped .hunk-gutter { height: auto; align-items: start; }
   .wrapped .line-gutter > span, .wrapped .hunk-gutter > span { display: grid; align-items: center; height: 26px; }

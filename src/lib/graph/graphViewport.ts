@@ -8,6 +8,17 @@ export const branchLabelPitch = 20
 export const branchArrow = { halfWidth: 7, tip: -7, tail: 7, notch: 3, strokeWidth: 1.5 }
 export const initialCamera: Camera = { x: 0, y: 0, scale: 1 }
 
+export function atOrBelow<T>(items: ArrayLike<T>, target: number, y: (item: T) => number) {
+  let first = 0
+  let end = items.length
+  while (first < end) {
+    const mid = (first + end) >>> 1
+    if (y(items[mid]) < target) first = mid + 1
+    else end = mid
+  }
+  return first
+}
+
 export function zoomCamera(camera: Camera, from: Point, to: Point, factor: number): Camera {
   const scale = Math.max(.22, Math.min(2.4, camera.scale * factor))
   const ratio = scale / camera.scale

@@ -10,6 +10,8 @@
   import { createViewCrossfade, slideView } from '../ui/motion'
   import { parseDiff } from '../diff/diff'
   import ConflictActions from './ConflictActions.svelte'
+  import SubmoduleDiff from '../submodules/SubmoduleDiff.svelte'
+  import type { Submodule } from '../submodules/api'
   import { changeInDirectory } from './changeScope'
   import CheckButton from '../ui/CheckButton.svelte'
   import DiffView from '../diff/DiffView.svelte'
@@ -26,10 +28,14 @@
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { snapshot, revision, visible, draft = $bindable(), busy, staging: gitStaging, run, report, copyText, conflictRequest, continueOperation, continueLabel, editedResolutions }: {
+  let { snapshot, revision, visible, draft = $bindable(), busy, staging: gitStaging, run, report, copyText, conflictRequest, continueOperation, continueLabel, editedResolutions, checkoutSelections, addSubmodule, inspectSubmodule, openSubmodule, useSubmoduleCheckout }: {
     snapshot: Snapshot; revision: number; visible: boolean; draft: Draft; busy: boolean; staging: boolean; conflictRequest: number
     run: (action: Action) => Promise<boolean>; report: (error: unknown) => void; copyText: CopyText
     continueOperation: () => void; continueLabel: string; editedResolutions: Set<string>
+    checkoutSelections: SvelteMap<string, LinePlan | null>
+    addSubmodule: () => void; inspectSubmodule: (path: string) => void
+    openSubmodule: (root: string, oid?: string) => Promise<boolean>
+    useSubmoduleCheckout: (module: Submodule) => Promise<void>
   } = $props()
   let path = $state('')
   let record = $state('')
@@ -55,7 +61,7 @@
   const filesStaged = $derived(snapshot.changes.filter(file => file.staged !== '.' && !file.conflict))
   const filesUnstaged = $derived(snapshot.changes.filter(file => file.unstaged !== '.' || file.conflict))
   // Missing means use the file default. Null means explicitly excluded.
-  const overrides = new SvelteMap<string, LinePlan | null>()
+  const overrides = $derived(checkoutSelections)
   let syncingPlans = $state(false)
   let planSyncError = $state('')
   let adjustingLines = $state(false)
@@ -68,7 +74,7 @@
     const planned = new Set<string>()
     if (operationActive) return planned
     for (const file of filesUnstaged) {
-      if (!overrides.has(file.path)) planned.add(file.path)
+      if (!file.submodule && !overrides.has(file.path)) planned.add(file.path)
     }
     return planned
   })
@@ -359,7 +365,10 @@
         { label: 'すべて Unstage', icon: 'minus', tone: 'remove', disabled: locked || !toUnstage.length, action: () => stageAll(toUnstage, true, directory) },
       )
     }
-    if (!directory) items.push(commitNewBranchItem())
+    if (!directory) items.push(commitNewBranchItem(), {
+      label: 'サブモジュールを追加', icon: 'plus', tone: 'add',
+      disabled: locked || operationActive, action: addSubmodule,
+    })
     if (directory) items.push({
       label: '変更を破棄', icon: 'trash', tone: 'remove', divider: true,
       disabled: locked || !changes.length,
@@ -603,7 +612,13 @@
             <div class="resolution-edits" transition:slideView><span>解決後に未ステージの編集があります</span>
               <button disabled={busy || staging || diffPending || loading} onclick={() => stage(file, false)}>編集を Stage</button></div>
           {/if}
-          {#if file.conflict && !conflictInput}
+          {#if file.submodule}
+            {#key presented.key}
+              <SubmoduleDiff root={snapshot.root} {revision} {file} busy={busy || staging || loading}
+                open={openSubmodule} inspect={() => inspectSubmodule(file.path)}
+                choose={action => changeConflict(file, action)} useCheckout={useSubmoduleCheckout} />
+            {/key}
+          {:else if file.conflict && !conflictInput}
             <div class="conflict-tools">
               <button class="tone-conflict" disabled={busy || staging || diffPending || loading}
                 onclick={() => changeConflict(file, 'accept_current')}>取り込まない</button>

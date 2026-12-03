@@ -1,4 +1,5 @@
-import { branchLabelPitch, graphOrigin, lanePitch, rowPitch, type Point } from './graphViewport.ts'
+import { atOrBelow, branchLabelPitch, graphOrigin, lanePitch, rowPitch, type Point } from './graphViewport.ts'
+import { createGraphFolds, graphFoldKey, type ExpandedFold, type GraphFoldOptions } from './graphFolds.ts'
 import type { PullGraphData, PullMerge } from '../github/pullRequests.ts'
 import type { Branch, DefaultBranchTips, WorktreeChanges } from '../api.ts'
 
@@ -8,13 +9,15 @@ export type GraphNode = {
   x: number; y: number; color: number; remote: boolean; parents: number
   dimmed?: boolean; githubOnly?: boolean; incomingLeft?: boolean; incomingRight?: boolean
   changesPath?: string
+  fold?: { id: string; count: number }
+  foldedIn?: string
 } & ({ oid: string | null; branch?: undefined; branchAliases?: undefined }
   | { oid: null; branch: GraphBranch; branchAliases?: GraphBranch[] })
 
 export const branchNodeKey = (reference: string) => 'branch:' + reference
 export const changesNodeKey = (path: string) => 'changes:' + path
-export const graphNodeKey = ({ oid, branch, changesPath }: GraphNode) =>
-  branch ? branchNodeKey(branch.reference) : changesPath !== undefined ? changesNodeKey(changesPath) : oid ?? ''
+export const graphNodeKey = ({ oid, branch, changesPath, fold }: GraphNode) =>
+  fold ? graphFoldKey(fold.id) : branch ? branchNodeKey(branch.reference) : changesPath !== undefined ? changesNodeKey(changesPath) : oid ?? ''
 
 export const graphNodeHasKey = (node: GraphNode, key: string) =>
   graphNodeKey(node) === key || !!node.branchAliases?.some(branch => branchNodeKey(branch.reference) === key)
@@ -40,19 +43,20 @@ export interface GraphStroke {
 }
 export interface GraphBounds { left: number; top: number; right: number; bottom: number }
 export interface GraphView { nodes: GraphNode[]; strokes: GraphStroke[] }
+export type GraphViewAction = { openFold: string } | { closeFolds: string[]; anchorY: number }
+  | { clearDeletion: true; anchorY: number }
 
 export type GraphRequest =
-  | { kind: 'layout'; data: ArrayBuffer; branches: GraphBranch[]; defaultBranchTips: DefaultBranchTips | null; changes: GraphChanges[] }
+  | { kind: 'layout'; data: ArrayBuffer; branches: GraphBranch[]; defaultBranchTips: DefaultBranchTips | null; changes: GraphChanges[]; heads: string[]; openedFolds: string[] }
   | { kind: 'pulls'; data: PullGraphData }
-  | { kind: 'view'; id: number; bounds: GraphBounds }
+  | { kind: 'view'; id: number; bounds: GraphBounds; action?: GraphViewAction }
   | { kind: 'locate'; id: number; key: string }
   | { kind: 'deletion'; id: number; reference: string; removed: string[] }
-  | { kind: 'clear_deletion' }
 
 export type GraphResponse =
   | { kind: 'ready'; size: Point; empty: boolean }
-  | { kind: 'view'; id: number; view: GraphView }
-  | { kind: 'locate'; id: number; point?: Point }
+  | { kind: 'view'; id: number; view: GraphView; size: Point; expandedFolds: ExpandedFold[]; shiftY: number; pushedNodes?: Map<string, number> }
+  | { kind: 'locate'; id: number; point?: Point; expanded: boolean }
   | { kind: 'deletion'; id: number; bounds?: GraphBounds & { tip: Point } }
 
 interface LaneSpan { color: number; lane: number; start: number; end: number }
@@ -405,17 +409,6 @@ function visibleStrokes(index: StrokeRange | undefined, bounds: GraphBounds, str
   visibleStrokes(index.right, bounds, strokes)
 }
 
-function atOrBelow<T>(items: T[], target: number, y: (item: T) => number) {
-  let first = 0
-  let end = items.length
-  while (first < end) {
-    const mid = (first + end) >>> 1
-    if (y(items[mid]) < target) first = mid + 1
-    else end = mid
-  }
-  return first
-}
-
 // Measured in graph coordinates so clearance scales with the nodes during zoom.
 const lineSpacing = 60
 const forkOffset = 36
@@ -565,7 +558,7 @@ function withPullMerges(topology: TopologyNode[], merges: PullMerge[]) {
 
 export function layoutWorkspaceGraph(topology: TopologyNode[], remoteTips: string[],
   defaultBranchTips: DefaultBranchTips | null, changes: GraphChanges[], refs: GraphBranch[] = [],
-  removed?: Set<string>, pullMerges?: PullMerge[], removedReference?: string) {
+  removed?: Set<string>, pullMerges?: PullMerge[], removedReference?: string, foldOptions?: GraphFoldOptions) {
   const commits = refs.length ? new Set(topology.map(node => node.oid)) : undefined
   const branches = new Map(refs.filter(branch => commits?.has(branch.oid)).map(branch => [branch.reference, branch]))
   const changesNodes = changes.map(({ path, branch, head, mergeHeads }) => {
@@ -573,11 +566,12 @@ export function layoutWorkspaceGraph(topology: TopologyNode[], remoteTips: strin
     return { path, parents: checkout ? [checkout, ...new Set(mergeHeads.filter(oid => oid !== head))] : [] }
   })
   return layoutGraph(topology, remoteTips, defaultBranchTips, removed, pullMerges,
-    { branches: [...branches.values()], changes: changesNodes, removedReference })
+    { branches: [...branches.values()], changes: changesNodes, removedReference }, foldOptions)
 }
 
 export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
-  defaultBranchTips: DefaultBranchTips | null = null, removed?: Set<string>, pullMerges?: PullMerge[], virtual?: VirtualNodes) {
+  defaultBranchTips: DefaultBranchTips | null = null, removed?: Set<string>, pullMerges?: PullMerge[], virtual?: VirtualNodes,
+  foldOptions?: GraphFoldOptions) {
   const combined = pullMerges?.length ? withPullMerges(topology, pullMerges) : undefined
   const branchByKey = new Map(virtual?.branches.map(branch => [branchNodeKey(branch.reference), branch]))
   const tracking = new Map<string, GraphBranch[]>()
@@ -1106,8 +1100,13 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   const connectorIndex = strokeIndex(connectors.sort((a, b) => topOf(a) - topOf(b)))
   const indexes = vertical.map(strokes => strokeIndex(strokes.sort((a, b) => a.y1 - b.y1)))
   const size = { x: laneX(Math.max(0, laneCount - 1)) + lanePitch, y: previousBottom + rowPitch }
+  // Keep the full routing and its indexes. A fold only removes empty row space
+  // outside the bands reserved for merge arrows and fork curves.
+  const folds = foldOptions && createGraphFolds(nodes, parents, trackOf, depth, y,
+    new Set([...forkRows.keys(), ...mergeBands.keys()]), foldOptions)
 
   function view(bounds: GraphBounds): GraphView {
+    if (folds) bounds = { ...bounds, top: folds.unproject(bounds.top), bottom: folds.unproject(bounds.bottom, true) }
     const visibleNodes: GraphNode[] = []
     const strokes: GraphStroke[] = []
     const firstLane = Math.max(0, Math.floor((bounds.left - graphOrigin.x) / lanePitch))
@@ -1116,16 +1115,65 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       const items = byLane[lane]
       for (let index = atOrBelow(items, bounds.top, node => node.y); index < items.length && items[index].y <= bounds.bottom; index++) {
         const node = items[index]
-        if (node.x <= bounds.right + 25 && node.x + lanePitch >= bounds.left) visibleNodes.push(node)
+        if (node.x > bounds.right + 25 || node.x + lanePitch < bounds.left) continue
+        if (!folds) {
+          visibleNodes.push(node)
+          continue
+        }
+        const fold = folds.byNode.get(node)
+        if (fold && !fold.open) {
+          if (node === fold.first) visibleNodes.push({
+            ...node, y: folds.project(node.y), oid: null, fold: { id: fold.id, count: fold.middle.length },
+          })
+          // The hidden commits follow each other on one track. Skip the whole
+          // span even when the viewport intersects a cut thousands of rows long.
+          index = atOrBelow(items, fold.last.y, item => item.y)
+        } else {
+          const y = folds.project(node.y)
+          visibleNodes.push(fold ? { ...node, y, foldedIn: fold.id } : y === node.y ? node : { ...node, y })
+        }
       }
       visibleStrokes(indexes[lane], bounds, strokes)
     }
     visibleStrokes(connectorIndex, bounds, strokes)
     visibleNodes.sort((a, b) => a.y - b.y || a.x - b.x)
-    return { nodes: visibleNodes, strokes }
+    return { nodes: visibleNodes, strokes: folds ? strokes.flatMap(stroke => {
+      const y1 = folds.project(stroke.y1)
+      const y2 = folds.project(stroke.y2)
+      if (y1 === y2 && stroke.x1 === stroke.x2) return []
+      if (stroke.controls) {
+        const [a, b] = stroke.controls
+        const ay = folds.project(a.y)
+        const by = folds.project(b.y)
+        if (ay !== a.y || by !== b.y) return [{ ...stroke, y1, y2, controls: [{ ...a, y: ay }, { ...b, y: by }] }]
+      }
+      return [y1 === stroke.y1 && y2 === stroke.y2 ? stroke : { ...stroke, y1, y2 }]
+    }) : strokes }
   }
 
-  function locate(key: string) { return key ? nodes[byOid.get(layoutKey(key)) ?? -1] : undefined }
+  function rawNode(key: string) { return key ? nodes[byOid.get(layoutKey(key)) ?? -1] : undefined }
+  function locate(key: string) {
+    const node = rawNode(key)
+    return node && folds ? { ...node, y: folds.project(node.y) } : node
+  }
+
+  function reveal(key: string) {
+    const node = rawNode(key)
+    const fold = node && folds?.byNode.get(node)
+    const expanded = fold ? folds!.open(fold.id) : false
+    return { point: locate(key), expanded }
+  }
+
+  function closeFolds(ids: string[], anchorY: number) {
+    if (!folds) return 0
+    const anchor = folds.unproject(anchorY)
+    folds.close(ids)
+    return folds.project(anchor) - anchorY
+  }
+
+  const projectY = (y: number) => folds?.project(y) ?? y
+  const unprojectY = (y: number) => folds?.unproject(y) ?? y
+
   function deletionBounds(key: string): (GraphBounds & { tip: Point }) | undefined {
     const tip = locate(key)
     if (!tip) return
@@ -1133,8 +1181,8 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     function include(left: number, right: number, top: number, bottom: number) {
       bounds.left = Math.min(bounds.left, left)
       bounds.right = Math.max(bounds.right, right)
-      bounds.top = Math.min(bounds.top, top)
-      bounds.bottom = Math.max(bounds.bottom, bottom)
+      bounds.top = Math.min(bounds.top, projectY(top))
+      bounds.bottom = Math.max(bounds.bottom, projectY(bottom))
     }
     if (removing) {
       nodes.forEach((node, index) => { if (removing[index]) include(node.x, node.x, node.y, node.y) })
@@ -1147,5 +1195,10 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     return bounds
   }
 
-  return { size, view, locate, deletionBounds }
+  return {
+    get size() { return folds ? { ...size, y: folds.project(size.y) } : size },
+    view, locate, reveal, deletionBounds, closeFolds, projectY, unprojectY,
+    openFold: (id: string) => folds?.open(id),
+    expandedFolds: () => folds?.expanded() ?? [],
+  }
 }

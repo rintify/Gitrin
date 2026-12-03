@@ -190,7 +190,7 @@ pub enum ConflictFileAction {
     Unstage,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PlannedLines {
     pub path: String,
     pub patch: String,
@@ -339,6 +339,8 @@ pub enum Action {
         remote: String,
         reference: String,
         publish: bool,
+        #[serde(default)]
+        submodule_plan: Option<SubmodulePushPlan>,
     },
     StashSave {
         name: String,
@@ -405,7 +407,30 @@ pub struct PushDestination {
     pub remote_version: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmodulePushPlan {
+    pub root: String,
+    pub head: String,
+    pub branch: String,
+    pub reference: String,
+    pub parent_destination: String,
+    pub parent_remote_version: String,
+    pub entries: Vec<SubmodulePush>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmodulePush {
+    pub path: String,
+    pub remote: String,
+    pub reference: String,
+    pub commit: String,
+    pub destination: String,
+    pub remote_version: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct OperationPlan {
     pub version: String,
     pub root: String,

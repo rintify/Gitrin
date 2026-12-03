@@ -126,7 +126,7 @@ impl Repository {
                 if include.is_empty() && planned_lines.is_empty() {
                     self.git.input(&args, message.as_bytes())?;
                 } else {
-                    self.commit_with_plan(&args, &message, &include, &planned_lines, false)?;
+                    self.commit_with_plan(&args, &message, &include, &planned_lines, None)?;
                 }
                 if let Some((Some(branch), parent)) = before {
                     if self.branch().as_ref() == Some(&branch) {
@@ -232,7 +232,7 @@ impl Repository {
                 match selection {
                     Selection::Commit { oid } => {
                         let oid = self.oid(&oid)?;
-                        self.git.write(&["switch", "--detach", &oid])?;
+                        self.git.write(&["switch", "--no-recurse-submodules", "--no-overwrite-ignore", "--detach", &oid])?;
                     }
                     Selection::Branch { reference } => {
                         let branch = self.find_branch(&reference)?;
@@ -249,7 +249,7 @@ impl Repository {
                                 self.switch_local(&local, &mut out)?;
                             } else if create_tracking {
                                 self.git
-                                    .write(&["switch", "--track", "-c", name, &reference])?;
+                                    .write(&["switch", "--no-recurse-submodules", "--no-overwrite-ignore", "--track", "-c", name, &reference])?;
                             } else {
                                 return Err("ローカル追跡ブランチの作成を確認してください".into());
                             }
@@ -266,7 +266,7 @@ impl Repository {
                 let repo = Repository::open(&worktree)?;
                 repo.clean()?;
                 if repo.branch().as_deref() != Some(&target) {
-                    repo.git.write(&["switch", "--no-guess", &branch.name])?;
+                    repo.git.write(&["switch", "--no-recurse-submodules", "--no-overwrite-ignore", "--no-guess", &branch.name])?;
                 }
                 repo.git
                     .write(&["merge", "--no-edit", "--no-autostash", &selection])?;
@@ -648,7 +648,7 @@ impl Repository {
         {
             out.worktree = Some(tree.path);
         } else {
-            self.git.write(&["switch", "--no-guess", &branch.name])?;
+            self.git.write(&["switch", "--no-recurse-submodules", "--no-overwrite-ignore", "--no-guess", &branch.name])?;
         }
         Ok(())
     }
@@ -766,11 +766,20 @@ pub fn init(path: &Path) -> Result<Repository> {
 }
 
 pub fn clone(url: &str, path: &Path, cancel: &AtomicBool) -> Result<Repository> {
+    clone_workspace(url, path, false, cancel)
+}
+
+pub fn clone_workspace(url: &str, path: &Path, recursive: bool, cancel: &AtomicBool) -> Result<Repository> {
     let parent = path.parent().ok_or("Clone 先を指定してください")?;
     if url.trim().is_empty() || !path.is_absolute() {
         return Err("URL と Clone 先の絶対パスを指定してください".into());
     }
-    Git::new(parent).network(&["clone", "--", url, pathname(path)?], cancel)?;
+    let mut args = vec!["clone"];
+    if recursive {
+        args.push("--recurse-submodules");
+    }
+    args.extend(["--", url, pathname(path)?]);
+    Git::new(parent).network(&args, cancel)?;
     Repository::open(path)
 }
 

@@ -106,7 +106,7 @@ export interface OperationPlan {
   root: string; branch: string | null; head: string | null; changes: Change[]
   ready: boolean; include: string[]; partial: { path: string; patch: string; lines: number[] }[]; save_branch: string | null
 }
-type OperationOutcome = { kind: 'completed' | 'conflicts' | 'name_branch' | 'discard_changed' }
+export type OperationOutcome = { kind: 'completed' | 'conflicts' | 'name_branch' | 'discard_changed' }
   | { kind: 'discarded_with_submodules'; paths: string[] }
   | { kind: 'organize'; paths: string[]; reason: string; target: string | null }
 
@@ -144,7 +144,7 @@ export type Action =
   | { kind: 'stage_files'; paths: string[]; staged: boolean; directory?: string }
   | { kind: 'stage'; path: string; staged: boolean; patch: string | null; lines: number[] }
   | { kind: 'pull'; remote: string; reference: string }
-  | { kind: 'push'; remote: string; reference: string; publish: boolean }
+  | { kind: 'push'; remote: string; reference: string; publish: boolean; submodule_plan?: SubmodulePushPlan }
   | { kind: 'choose_conflict'; path: string; version: string; block: number; side: ConflictSide }
   | { kind: 'resolve'; path: string; expected: string; block: number; side: 'current' | 'incoming' | 'both' }
   | { kind: 'conflict_file'; file: Change; head: string | null; action: ConflictFileAction; expected_changes?: string }
@@ -189,6 +189,18 @@ export const diff = (source: DiffSource, file: FileDiff) =>
   invoke<string>('diff_text', { source, path: file.path, oldPath: file.oldPath })
 export const diffContext = (source: DiffSource | null, path: string, missing: boolean) =>
   invoke<string | null>('diff_context', { source, path, missing })
+export interface SubmodulePushPlan {
+  root: string
+  head: string
+  branch: string
+  reference: string
+  parentDestination: string
+  parentRemoteVersion: string
+  entries: { path: string; remote: string; reference: string; commit: string; destination: string; remoteVersion: string }[]
+}
+export const planSubmodulePush = (remote: string, reference: string) =>
+  invoke<SubmodulePushPlan | null>('plan_submodule_push', { remote, reference })
+
 export const operation = (action: Action, plan?: OperationPlan, onProgress?: (percent: number) => void) => invoke<{
   outcome: OperationOutcome; saved: string | null; draft: Draft | null; worktree: string | null; notice: string | null
   push_after_pull: PushAfterPull | null
@@ -199,8 +211,8 @@ export const benchmarkReady = (milestone: 'changes' | 'graph') => invoke<void>('
 export const conflictView = (path: string) => invoke<ConflictView | null>('conflict_view', { path })
 export const conflictPatch = (path: string) => invoke<string>('conflict_patch', { path })
 export const pickFolder = (start: string | null) => invoke<string | null>('pick_folder', { start })
-export const openWorkspace = (path: string, mode: 'open' | 'clone' | 'init', remote?: string) =>
-  invoke<void>('open_workspace', { path, mode, remote })
+export const openWorkspace = (path: string, mode: 'open' | 'clone' | 'init', remote?: string, recursive = false) =>
+  invoke<void>('open_workspace', { path, mode, remote, recursive })
 export const external = (kind: 'repo' | 'pr' | 'branch' | 'commit' | 'editor' | 'reveal', argument?: string) =>
   invoke<void>('open_external', { kind, argument })
 

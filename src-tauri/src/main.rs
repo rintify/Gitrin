@@ -12,6 +12,7 @@ mod process;
 mod repository_state;
 mod settings_file;
 mod state;
+mod submodules;
 
 use gitrin_core::{
     git::{ProgressReporter, Result},
@@ -57,12 +58,14 @@ async fn open_workspace(
     path: PathBuf,
     mode: String,
     remote: Option<String>,
+    recursive: Option<bool>,
 ) -> Result<()> {
     let repository = worker(move || match mode.as_str() {
         "init" => gitrin_core::init(&path),
-        "clone" => gitrin_core::clone(
+        "clone" => gitrin_core::clone_workspace(
             remote.as_deref().unwrap_or(""),
             &path,
+            recursive.unwrap_or(false),
             &AtomicBool::new(false),
         ),
         "open" => Repository::open(&path),
@@ -117,6 +120,17 @@ async fn open_worktree(
         let _ = window.app_handle().emit_to(&label, "show-worktree-changes", root);
     }
     Ok(label == window.label())
+}
+
+#[tauri::command]
+async fn plan_submodule_push(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    remote: String,
+    reference: String,
+) -> Result<Option<SubmodulePushPlan>> {
+    let repo = state.require(window.label())?;
+    worker(move || repo.plan_submodule_push(&remote, &reference, &AtomicBool::new(false))).await
 }
 
 #[tauri::command]
@@ -304,19 +318,39 @@ async fn operation(
     let open_result_worktree = !matches!(action, Action::AddWorktree { open_in_new_window: Some(false), .. });
     let origin = window.label().to_string();
     let job_worktree = OpenWorktree { repo: repo.clone(), shared: shared.clone() };
+    let root = repo.root.clone();
+    let worker_app = app.clone();
     let result = worker(move || {
+        let state = worker_app.state::<AppState>();
+        let mut common_dirs = Vec::new();
+        if let Action::Push { submodule_plan: Some(plan), .. } = &action {
+            for entry in &plan.entries {
+                common_dirs.push(repo.submodule_member(&repo.root.join(&entry.path))?.common);
+            }
+        }
+        common_dirs.sort_unstable();
+        common_dirs.dedup();
+        let locks: Vec<_> = common_dirs.iter().filter(|common| **common != repo.common)
+            .map(|common| state.shared_repository(common)).collect();
+        let _guards = locks.iter().map(|lock| lock.mutation_guard()).collect::<Result<Vec<_>>>()?;
         let report = progress.as_ref().map(|channel| move |percent| {
             let _ = channel.send(percent);
         });
         let reporter = report.as_ref().map(|report| report as ProgressReporter<'_>);
-        shared.perform(&repo, action, plan, &origin, reporter)
+        let result = shared.perform(&repo, action, plan, &origin, reporter);
+        for common in common_dirs {
+            state.updated(&worker_app, &common, true);
+        }
+        result
     }).await;
     state.updated(&app, &common, updates_history);
+    state.updated_submodules(&app, &root);
     if let Ok(result) = &result {
         if let Some(target) = result.pending_message.clone() {
             app.state::<ai::AiState>().enqueue(&app, window.label(), job_worktree, target);
         }
         if let Some(path) = removed_path {
+            let _request = state.open_requests.lock().await;
             state.close_path(&app, &path);
         }
         if let Some(path) = result.worktree.as_ref().filter(|_| open_result_worktree) {
@@ -666,6 +700,13 @@ fn main() {
             recent_worktrees,
             opened_worktrees,
             open_worktree,
+            plan_submodule_push,
+            submodules::submodule_family,
+            submodules::switch_submodule,
+            submodules::submodule_compare,
+            submodules::submodule_preview,
+            submodules::submodule_updates,
+            submodules::submodule_operation,
             snapshot,
             history,
             graph_topology,

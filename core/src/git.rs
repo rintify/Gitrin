@@ -181,19 +181,78 @@ impl Git {
 
     pub(crate) fn push(
         &self,
+        remote: &str,
         args: &[&str],
         refspec: &str,
         cancel: &AtomicBool,
         progress: Option<ProgressReporter<'_>>,
     ) -> Result<PushResult> {
+        let push_urls = self.text(&["remote", "get-url", "--push", "--all", "--", remote]);
+        let (source, destination) = refspec.split_once(':').ok_or("Push 対象を確認できません")?;
+        let commit = self.text(&["rev-parse", "--verify", source])?;
+        let first = self.push_once(remote, args, refspec, cancel, progress);
+        let Err(error) = first else { return first; };
+        if !error.lines().any(|line| line == "send-pack: unexpected disconnect while reading sideband packet")
+            || cancel.load(Ordering::Relaxed)
+        {
+            return Err(error);
+        }
+
+        let Ok(push_url) = push_urls else { return Err(error); };
+        if push_url.lines().count() != 1
+            || self.text(&["remote", "get-url", "--", remote]).as_deref() != Ok(push_url.as_str())
+        {
+            return Err(error);
+        }
+        let Ok(advertised) = self.network(&["ls-remote", "--refs", "--", remote, destination], cancel) else {
+            return Err(error);
+        };
+        let advertised = decode(&advertised);
+        let Some((remote_commit, remote_ref)) = advertised.trim_end().split_once('\t') else {
+            return Err(error);
+        };
+        if remote_ref != destination
+            || self.text(&["remote", "get-url", "--push", "--all", "--", remote]).as_deref() != Ok(push_url.as_str())
+            || self.text(&["rev-parse", "--verify", source]).as_deref() != Ok(commit.as_str())
+        {
+            return Err(error);
+        }
+        let publish = args.contains(&"--set-upstream");
+        if remote_commit == commit && !publish {
+            return Ok(PushResult::Sent);
+        }
+        if self.read(&["merge-base", "--is-ancestor", remote_commit, &commit]).is_err() {
+            return Err(error);
+        }
+
+        // Keep the approved object fixed during the retry. Git needs a local branch name to set its upstream.
+        let retry_spec = if publish { refspec.to_owned() } else { format!("{commit}:{destination}") };
+        let retry_args: Vec<_> = args.iter().map(|arg| if *arg == refspec { retry_spec.as_str() } else { *arg }).collect();
+        match self.push_once(remote, &retry_args, &retry_spec, cancel, progress) {
+            Ok(PushResult::Sent) => Ok(PushResult::Sent),
+            Ok(PushResult::NeedsPull(retry)) | Err(retry) => Err(format!("{error}\n\nPush の再試行に失敗しました\n{retry}")),
+        }
+    }
+
+    fn push_once(
+        &self,
+        remote: &str,
+        args: &[&str],
+        refspec: &str,
+        cancel: &AtomicBool,
+        progress: Option<ProgressReporter<'_>>,
+    ) -> Result<PushResult> {
+        let mut subcommand = vec!["-c", "push.followTags=false"];
+        if self.github_push_uses_default_http_version(remote) {
+            // GitHub accepts Git's chunked uploads over HTTP/1.1.
+            subcommand.extend(["-c", "http.https://github.com/.version=HTTP/1.1"]);
+        }
+        subcommand.extend(["push", "--porcelain"]);
+
         let mut result = PushResult::Sent;
         self.network_output(
-            &[
-                "-c", "push.followTags=false",
-                // Keep small GitHub uploads in a single length-delimited HTTP request.
-                "-c", "http.https://github.com/.postBuffer=8m",
-                "push", "--porcelain",
-            ], args, cancel, progress,
+            &subcommand,
+            args, cancel, progress,
             |output, status, stderr| {
                 let needs_pull = status.code() == Some(1) && decode(&output).lines().any(|line| {
                     let mut fields = line.split('\t');
@@ -209,6 +268,30 @@ impl Git {
             },
         )?;
         Ok(result)
+    }
+
+    fn github_push_uses_default_http_version(&self, remote: &str) -> bool {
+        let Ok(push_urls) = self.text(&["remote", "get-url", "--push", "--all", "--", remote]) else {
+            return false;
+        };
+        let mut github_https = false;
+        for push_url in push_urls.lines() {
+            let Ok(mut url) = url::Url::parse(push_url) else { continue; };
+            if url.scheme() != "https" || url.host_str() != Some("github.com") || url.port().is_some() {
+                continue;
+            }
+            github_https = true;
+            // Git matches the username but ignores the password when looking up a URL setting.
+            let _ = url.set_password(None);
+            let version = self.run(
+                &["config", "--null", "--get-urlmatch", "http.version", url.as_str()],
+                None, true, &[0, 1],
+            );
+            if !version.is_ok_and(|value| value.is_empty()) {
+                return false;
+            }
+        }
+        github_https
     }
 
     fn network_output(

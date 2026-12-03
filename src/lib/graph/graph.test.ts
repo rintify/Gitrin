@@ -13,6 +13,98 @@ const branch = (name: string, oid: string, remote = false): GraphBranch =>
 const changesAt = (head: string | null, mergeHeads: string[] = [], reference: string | null = null, path = '/repo') =>
   ({ path, branch: reference, head, mergeHeads })
 
+const linearHistory = (length: number) =>
+  Array.from({ length }, (_, index) => commit('c' + index, ...(index + 1 < length ? ['c' + (index + 1)] : [])))
+const folding = { pinned: new Set<string>() }
+
+test('a straight stretch folds starting at 12 commits and expands from the marker', () => {
+  const short = layoutWorkspaceGraph(linearHistory(11), [], null, [], [], undefined, undefined, undefined, folding)
+  assert.equal(short.view(all).nodes.length, 11)
+  const graph = layoutWorkspaceGraph(linearHistory(12), [], null, [], [branch('main', 'c0')],
+    undefined, undefined, undefined, folding)
+  const closed = graph.view(all)
+  const marker = closed.nodes.find(node => node.fold)!
+  assert.deepEqual(marker.fold, { id: 'c4', count: 4 })
+  assert.deepEqual(closed.nodes.flatMap(node => node.oid ?? []), ['c0', 'c1', 'c2', 'c3', 'c8', 'c9', 'c10', 'c11'])
+  assert.equal(graph.locate('c8')!.y - marker.y, rowPitch)
+  assert.ok(closed.strokes.some(stroke => stroke.x1 === marker.x && stroke.y1 < marker.y && stroke.y2 > marker.y))
+
+  const found = graph.reveal('c6')
+  assert.equal(found.expanded, true)
+  assert.deepEqual(found.point, graph.locate('c6'))
+  const open = graph.view(all)
+  assert.equal(open.nodes.filter(node => node.oid).length, 12)
+  assert.equal(graph.locate('c8')!.y - marker.y, 4 * rowPitch)
+  const tween = graphTransition(closed, open)!
+  const opening = tween(open, .5).nodes.find(node => node.oid === 'c6')!
+  assert.ok(opening.y > marker.y && opening.y < found.point!.y)
+  assert.equal(opening.opacity, .5)
+
+  const clipped = { ...open, nodes: open.nodes.filter(node => node.y <= marker.y + rowPitch) }
+  const pushed = graphTransition(closed, clipped, new Map([['c8', graph.locate('c8')!.y]]))!(clipped, .5)
+  const leaving = pushed.nodes.find(node => node.oid === 'c8')!
+  assert.equal(leaving.y, marker.y + 2.5 * rowPitch)
+  assert.equal(leaving.opacity, 1)
+
+  const last = graph.locate('c11')!.y
+  assert.equal(graph.closeFolds(['c4'], last), -3 * rowPitch)
+  assert.equal(graph.locate('c11')!.y, last - 3 * rowPitch)
+  assert.deepEqual(graph.view(all), closed)
+})
+
+test('published and local stretches are counted independently along the same rail', () => {
+  const mixed = layoutWorkspaceGraph(linearHistory(22), ['c11'], null, [], [], undefined, undefined, undefined, folding)
+  assert.equal(mixed.view(all).nodes.filter(node => node.fold).length, 0)
+  const graph = layoutWorkspaceGraph(linearHistory(24), ['c12'], null, [], [], undefined, undefined, undefined, folding)
+  assert.deepEqual(graph.view(all).nodes.flatMap(node => node.fold ? [[node.fold.id, node.remote]] : []),
+    [['c4', false], ['c16', true]])
+  assert.ok(graph.openFold('c4'))
+  assert.deepEqual(graph.view(all).nodes.flatMap(node => node.fold?.id ?? []), ['c16'])
+})
+
+test('forks, merges and other lanes stay visible when a straight stretch folds', () => {
+  const rows = linearHistory(28)
+  rows[10] = commit('c10', 'c11', 'side')
+  rows.splice(12, 0, commit('side', 'c16'))
+  const baseline = layoutGraph(rows, [])
+  const graph = layoutWorkspaceGraph(rows, [], null, [], [], undefined, undefined, undefined, folding)
+  assert.deepEqual(graph.view(all).nodes.flatMap(node => node.fold?.id ?? []), [])
+  assert.deepEqual(graph.view(all), baseline.view(all))
+
+  const history = linearHistory(16).concat(linearHistory(11).map(({ oid, parents }) =>
+    commit('other-' + oid, ...parents.map(parent => 'other-' + parent))))
+  const parallel = layoutWorkspaceGraph(history, [], null, [], [], undefined, undefined, undefined, folding)
+  assert.deepEqual(parallel.view(all).nodes.flatMap(node => node.fold?.id ?? []), ['c4'])
+  for (let index = 1; index < 11; index++) {
+    assert.equal(parallel.locate('other-c' + index)!.y - parallel.locate('other-c' + (index - 1))!.y, rowPitch)
+  }
+})
+
+test('a fold can skip tens of thousands of commits and reveal a deep viewport', () => {
+  const graph = layoutWorkspaceGraph(linearHistory(30_000), [], null, [], [], undefined, undefined, undefined, folding)
+  assert.equal(graph.view(all).nodes.length, 9)
+  const marker = graph.view(all).nodes.find(node => node.fold)!
+  assert.equal(marker.fold?.count, 29_992)
+  const point = graph.reveal('c25000').point!
+  const view = graph.view({ ...all, top: point.y - rowPitch, bottom: point.y + rowPitch })
+  assert.deepEqual(view.nodes.map(node => node.oid), ['c24999', 'c25000', 'c25001'])
+  assert.equal(view.strokes.length, 1)
+})
+
+test('a deletion preview reveals affected commits and keeps earlier folds compact', () => {
+  const refs = [branch('main', 'c0')]
+  const rows = linearHistory(24)
+  const removed = new Set(['c17'])
+  const graph = layoutWorkspaceGraph(rows, ['c12'], null, [], refs, undefined, undefined, undefined, folding)
+  const preview = layoutWorkspaceGraph(rows, ['c12'], null, [], refs, removed, undefined, refs[0].reference,
+    { ...folding, shownForDeletion: removed })
+  assert.deepEqual(preview.view(all).nodes.flatMap(node => node.fold?.id ?? []), ['c4'])
+  assert.ok(preview.view(all).nodes.some(node => node.oid === 'c17'))
+  const later = preview.locate('c23')!.y
+  assert.equal(graph.projectY(preview.unprojectY(later)), graph.locate('c23')!.y)
+  assert.ok(preview.deletionBounds(branchNodeKey(refs[0].reference))!.bottom >= preview.locate('c17')!.y)
+})
+
 test('branch refs at the same commit have their own nodes and removal previews', () => {
   const rows = parseTopology('newer shared\nshared root\nroot\n')
   const branches = [branch('main', 'shared'), branch('topic', 'shared'), branch('origin/main', 'shared', true)]

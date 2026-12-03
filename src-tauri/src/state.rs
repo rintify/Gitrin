@@ -1,13 +1,13 @@
-use crate::repository_state::{OpenWorktree, SharedRepositories};
+use crate::repository_state::{OpenWorktree, SharedRepositories, SharedRepository};
 use gitrin_core::{git::Result, Repository};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
 };
 use tauri::{webview::Color, AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindowBuilder};
@@ -16,6 +16,7 @@ use tauri::{webview::Color, AppHandle, Emitter, Manager, Theme, WebviewUrl, Webv
 pub struct AppState {
     pub open_requests: tauri::async_runtime::Mutex<()>,
     windows: Mutex<HashMap<String, OpenWorktree>>,
+    families: Mutex<HashMap<String, PathBuf>>,
     recent: Mutex<Vec<PathBuf>>,
     shared: SharedRepositories,
     next: AtomicU64,
@@ -28,6 +29,7 @@ pub enum WindowTarget {
     New,
     OpenFrom(String),
     Replace(String),
+    Family(String),
 }
 
 impl AppState {
@@ -87,8 +89,11 @@ impl AppState {
         repo: Repository,
         target: WindowTarget,
     ) -> Result<String> {
+        if !repo.root.join(".git").exists() || !repo.git_dir.is_dir() {
+            return Err("リポジトリの作業フォルダが変更されました".into());
+        }
         let origin = match &target {
-            WindowTarget::OpenFrom(label) | WindowTarget::Replace(label) => Some(label.as_str()),
+            WindowTarget::OpenFrom(label) | WindowTarget::Replace(label) | WindowTarget::Family(label) => Some(label.as_str()),
             WindowTarget::New => None,
         };
         let source = origin
@@ -98,10 +103,10 @@ impl AppState {
             })
             .transpose()?;
         let mut windows = self.windows.lock().unwrap();
-        if let Some(label) = windows
-            .iter()
-            .find_map(|(label, old)| (old.repo.root == repo.root).then(|| label.clone()))
-        {
+        let family = matches!(target, WindowTarget::Family(_));
+        if let Some(label) = windows.iter().find_map(|(label, old)| {
+            (old.repo.root == repo.root && (!family || Some(label.as_str()) == origin)).then(|| label.clone())
+        }) {
             drop(windows);
             let window = app
                 .get_webview_window(&label)
@@ -116,7 +121,7 @@ impl AppState {
             return Ok(label);
         }
         let reuse = origin.filter(|label| {
-            matches!(target, WindowTarget::Replace(_)) || !windows.contains_key(*label)
+            matches!(target, WindowTarget::Replace(_) | WindowTarget::Family(_)) || !windows.contains_key(*label)
         });
         let label = reuse.map(str::to_owned).unwrap_or_else(|| self.label());
         let common_open = windows.values().any(|open| open.repo.common == repo.common);
@@ -198,17 +203,26 @@ impl AppState {
 
     pub fn remove(&self, label: &str) {
         let repo = self.windows.lock().unwrap().remove(label);
+        let family = self.families.lock().unwrap().remove(label);
         if let Some(repo) = repo {
             self.unwatch_repository(&repo.repo);
+        }
+        if let Some(root) = family {
+            self.unwatch_family(&root);
         }
     }
 
     fn unwatch_repository(&self, repo: &Repository) {
         let windows = self.windows.lock().unwrap();
-        if !windows.values().any(|open| open.repo.root == repo.root) {
+        let families = self.families.lock().unwrap();
+        if !windows.values().any(|open| open.repo.root == repo.root)
+            && !families.values().any(|root| root == &repo.root)
+        {
             self.watch(&repo.root, false);
         }
-        if !windows.values().any(|open| open.repo.common == repo.common) {
+        if !windows.values().any(|open| open.repo.common == repo.common)
+            && !families.values().any(|root| root == &repo.common)
+        {
             self.watch(&repo.common, false);
         } else if repo.common.starts_with(&repo.root) {
             self.watch(&repo.common, true);
@@ -216,14 +230,76 @@ impl AppState {
     }
 
     pub fn close_path(&self, app: &AppHandle, path: &Path) {
-        let label = self
+        let labels: Vec<_> = self
             .windows
             .lock()
             .unwrap()
             .iter()
-            .find_map(|(label, worktree)| (worktree.repo.root == path).then(|| label.clone()));
-        if let Some(window) = label.and_then(|label| app.get_webview_window(&label)) {
-            let _ = window.close();
+            .filter(|(_, worktree)| worktree.repo.root == path)
+            .map(|(label, _)| label.clone())
+            .collect();
+        for label in labels {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.close();
+            }
+        }
+    }
+
+    pub fn shared_repository(&self, common: &Path) -> Arc<SharedRepository> {
+        self.shared.acquire(common)
+    }
+
+    pub fn has_open_checkout(&self, path: &Path) -> bool {
+        self.windows.lock().unwrap().values().any(|workspace| workspace.repo.root.starts_with(path))
+    }
+
+    pub fn has_other_window(&self, root: &Path, origin: &str) -> bool {
+        self.windows.lock().unwrap().iter().any(|(label, workspace)| {
+            label != origin && workspace.repo.root == root
+        })
+    }
+
+    pub fn watch_family(&self, label: &str, expected: &Path, root: Option<PathBuf>) {
+        let windows = self.windows.lock().unwrap();
+        if !windows.get(label).is_some_and(|worktree| worktree.repo.root == expected) {
+            return;
+        }
+        let mut families = self.families.lock().unwrap();
+        if families.get(label) == root.as_ref() {
+            return;
+        }
+        let previous = if let Some(root) = root {
+            self.watch(&root, true);
+            families.insert(label.into(), root)
+        } else {
+            families.remove(label)
+        };
+        drop(families);
+        drop(windows);
+        if let Some(previous) = previous {
+            self.unwatch_family(&previous);
+        }
+    }
+
+    fn unwatch_family(&self, path: &Path) {
+        let windows = self.windows.lock().unwrap();
+        let families = self.families.lock().unwrap();
+        if !windows.values().any(|workspace| workspace.repo.root == path || workspace.repo.common == path)
+            && !families.values().any(|root| root == path)
+        {
+            self.watch(path, false);
+        }
+    }
+
+    pub fn updated_submodules(&self, app: &AppHandle, root: &Path) {
+        let windows = self.windows.lock().unwrap();
+        let families = self.families.lock().unwrap();
+        for (label, workspace) in windows.iter() {
+            if root.starts_with(&workspace.repo.root) || workspace.repo.root.starts_with(root)
+                || families.get(label).is_some_and(|family| root.starts_with(family))
+            {
+                let _ = app.emit_to(label, "submodules-updated", ());
+            }
         }
     }
 
@@ -250,8 +326,18 @@ impl AppState {
             }
             let state = app.state::<Self>();
             let repos = state.windows.lock().unwrap().clone();
+            let families = state.families.lock().unwrap().clone();
             let mut shared_updates = HashMap::new();
+            let mut family_updates = HashSet::new();
             for path in event.paths {
+                for (label, root) in &families {
+                    if path.strip_prefix(root).is_ok_and(|relative| {
+                        !relative.starts_with(".git/objects") && !relative.starts_with(".git/logs")
+                    }) && repos.get(label).is_some_and(|repo| !path.starts_with(&repo.repo.root))
+                    {
+                        family_updates.insert(label);
+                    }
+                }
                 for (label, worktree) in &repos {
                     let repo = &worktree.repo;
                     if let Ok(relative) = path.strip_prefix(&repo.common) {
@@ -281,6 +367,9 @@ impl AppState {
             }
             for (common, history) in shared_updates {
                 state.updated(&app, &common, history);
+            }
+            for label in family_updates {
+                let _ = app.emit_to(label, "submodules-updated", ());
             }
         });
         if let Ok(watcher) = watcher {

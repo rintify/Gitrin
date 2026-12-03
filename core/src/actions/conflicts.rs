@@ -107,9 +107,7 @@ impl Repository {
                     (fields.next(), fields.next(), fields.next())
                 {
                     if entry_path == path && number.parse::<u8>() == Ok(stage) {
-                        let cacheinfo = format!("160000,{oid},{path}");
-                        self.git
-                            .write(&["update-index", "--add", "--cacheinfo", &cacheinfo])?;
+                        self.stage_gitlink(path, oid)?;
                         return Ok(true);
                     }
                 }

@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Mutex, MutexGuard, Weak,
     },
     time::{Duration, Instant},
 };
@@ -143,23 +143,29 @@ impl SharedRepository {
                     | Action::Push { .. }
                     | Action::ContinuePush { .. }
             );
-            let cancel = Arc::new(AtomicBool::new(false));
-            if network {
-                *self.network.lock().unwrap() = Some((origin.into(), cancel.clone()));
-            }
-            let result = repo.run_operation_with_progress(action, plan, &cancel, progress);
-            if network {
-                *self.network.lock().unwrap() = None;
-            }
-            result
+            let run = |cancel: &AtomicBool| repo.run_operation_with_progress(action, plan, cancel, progress);
+            if network { self.with_cancel(origin, run) } else { run(&AtomicBool::new(false)) }
         })
     }
 
+    pub fn with_cancel<T>(&self, origin: &str, operation: impl FnOnce(&AtomicBool) -> Result<T>) -> Result<T> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut network = self.network.lock().unwrap();
+            if network.is_some() { return Err("同じリポジトリで別の通信操作が進行中です".into()); }
+            *network = Some((origin.into(), cancel.clone()));
+        }
+        let result = operation(&cancel);
+        *self.network.lock().unwrap() = None;
+        result
+    }
+
+    pub fn mutation_guard(&self) -> Result<MutexGuard<'_, ()>> {
+        self.mutation.try_lock().map_err(|_| "同じリポジトリで別の操作が進行中です".into())
+    }
+
     pub fn with_mutation<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
-        let _lock = self
-            .mutation
-            .try_lock()
-            .map_err(|_| "同じリポジトリで別の操作が進行中です")?;
+        let _lock = self.mutation_guard()?;
         operation()
     }
 

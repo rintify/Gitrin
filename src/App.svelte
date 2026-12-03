@@ -1,10 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { listen } from '@tauri-apps/api/event'
+  import { SvelteMap } from 'svelte/reactivity'
+  import { listen, TauriEvent, type EventTarget } from '@tauri-apps/api/event'
+  import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
   import * as api from './lib/api'
   import type { Action, Draft, GithubAccount, Search, Snapshot } from './lib/api'
   import Avatar from './lib/ui/Avatar.svelte'
   import Changes from './lib/changes/Changes.svelte'
+  import type { LinePlan } from './lib/changes/linePlan'
+  import SubmoduleControls from './lib/submodules/SubmoduleControls.svelte'
+  import { submoduleOperation, switchSubmodule as openFamilyMember, type Submodule, type SubmoduleAction } from './lib/submodules/api'
   import { confirmDiscard } from './lib/changes/confirmDiscard'
   import { editedResolutionPaths, isEmptyPick } from './lib/changes/conflictState'
   import Timeline from './lib/history/Timeline.svelte'
@@ -64,7 +69,7 @@
   let staging = $state(false)
   let activeSync = $state<{ kind: 'fetch' | 'pull' | 'push'; progress: number | null } | null>(null)
   let pushing = $state(false)
-  let interruptedPush = $state.raw<{ root: string; pending: api.PushAfterPull } | null>(null)
+  const interruptedPushes = new SvelteMap<string, api.PushAfterPull>()
   let logs = $state.raw<{ id: number; text: string; error: boolean; time: string }[]>([])
   let logId = 0
   let logOpen = $state(false)
@@ -73,9 +78,17 @@
   let initial = $state(true)
   let locate = $state.raw<GraphLocation | null>(null)
   let changesPanel = $state<Changes>()
-  let guidance = $state<{ reason: string; paths: string[]; target: string | null } | null>(null)
+  let guidance = $state<{ reason: string; paths: string[]; target: string | null; family?: boolean } | null>(null)
   let conflictRequest = $state(0)
   let historyStartRequest = $state(0)
+  let modules = $state<SubmoduleControls>()
+  let submoduleRevision = $state(0)
+  let submoduleTimer: ReturnType<typeof setTimeout>
+  let submoduleRunning = $state(false)
+  let familyTarget: { root: string; page: Page; oid?: string } | undefined
+  const checkoutPlans = new Map<string, api.OperationPlan>()
+  const checkoutSelections = new Map<string, SvelteMap<string, LinePlan | null>>()
+  let cloneSubmodules = $state(false)
   let mode = $state<WorkspaceMode>('open')
   let path = $state('')
   let url = $state('')
@@ -132,8 +145,9 @@
     : snapshot?.operation === 'stash' ? 'Stash 適用を完了' : snapshot?.operation + ' を続行')
 
   function pushForPull(current: Snapshot | null) {
-    if (!interruptedPush || current?.root !== interruptedPush.root) return null
-    const { pending } = interruptedPush
+    if (!current) return null
+    const pending = interruptedPushes.get(current.root)
+    if (!pending) return null
     const { integration, target } = pending
     if (integration.kind === 'rebase') {
       return current.operation === 'rebase' && current.rebase?.onto === integration.onto
@@ -202,8 +216,9 @@
   onMount(() => {
     let destroyed = false
     const callbacks: (() => void)[] = []
-    const subscribe = <T,>(name: string, callback: (payload: T) => void, ready?: () => void) => {
-      listen<T>(name, event => callback(event.payload)).then(stop => {
+    const subscribe = <T,>(name: string, callback: (payload: T) => void,
+      { ready, target }: { ready?: () => void; target?: EventTarget } = {}) => {
+      listen<T>(name, event => callback(event.payload), { target }).then(stop => {
         if (destroyed) stop()
         else { callbacks.push(stop); ready?.() }
       }).catch(report)
@@ -212,8 +227,11 @@
       const version = ++aiVersion
       void jobs().then(result => { if (!destroyed && version === aiVersion) aiJobs = result }).catch(() => {})
     }
-    subscribe('ai-changed', updateAiJobs, updateAiJobs)
+    subscribe('ai-changed', updateAiJobs, { ready: updateAiJobs })
     subscribe('repo-opened', () => { void refresh() })
+    subscribe<{ paths: string[] }>(TauriEvent.DRAG_DROP, ({ paths }) => {
+      if (paths.length === 1) void openWorkspace(paths[0], 'open')
+    }, { target: { kind: 'WebviewWindow', label: getCurrentWebviewWindow().label } })
     subscribe<string>('app-menu', item => {
       switch (item) {
         case 'edit-copy': {
@@ -235,6 +253,10 @@
       }
     })
     subscribe('repo-updated', () => schedule())
+    subscribe('submodules-updated', () => {
+      clearTimeout(submoduleTimer)
+      submoduleTimer = setTimeout(() => { if (!document.hidden && !busy) submoduleRevision++ }, 140)
+    })
     subscribe<Search>('history-search-updated', search => {
       if (page === 'History' && searchRequested) historySearch = search
     })
@@ -245,11 +267,13 @@
         githubError = ''
         publishOpen = false
       }
-    }, () => {
-      const version = communicationVersion
-      void api.communicationEnabled().then(enabled => {
-        if (!destroyed && version === communicationVersion) communication = enabled
-      }).catch(report)
+    }, {
+      ready: () => {
+        const version = communicationVersion
+        void api.communicationEnabled().then(enabled => {
+          if (!destroyed && version === communicationVersion) communication = enabled
+        }).catch(report)
+      }
     })
     subscribe<string>('network-error', report)
     subscribe('show-conflicts', async () => { await refresh(); logOpen = false; showChanges(true) })
@@ -264,6 +288,7 @@
     return () => {
       destroyed = true
       clearTimeout(refreshTimer)
+      clearTimeout(submoduleTimer)
       clearTimeout(toastTimer)
       callbacks.forEach(stop => stop())
       window.removeEventListener('focus', focus)
@@ -341,7 +366,11 @@
       if (token === request) {
         const opened = next && (next.root !== snapshot?.root || next.repository !== snapshot?.repository)
         const switchedWorktree = !!(opened && snapshot && snapshot.repository === next.repository)
+        const selectedFamily = opened && familyTarget?.root === next.root ? familyTarget : undefined
         if (opened) {
+          const plan = changesPanel?.operationPlan()
+          if (plan) checkoutPlans.set(plan.root, plan)
+          if (!selectedFamily) familyTarget = undefined
           guidance = null
           branchCommitResult = null
           draft = { title: '', body: '' }
@@ -351,19 +380,24 @@
           locate = null
           unpushedCount = 0
           otherUnpushedCount = 0
-          if (!switchedWorktree) {
+          if (!switchedWorktree || selectedFamily) {
             historySearch = { kind: 'text', query: '' }
             loadedPages.clear()
             loadedPages.add('Changes')
-            selectPage('Changes')
+            shownPage = selectedFamily?.page ?? 'Changes'
+            selectPage(shownPage)
           }
         }
-        if (!pushForPull(next)) interruptedPush = null
+        if (next && !pushForPull(next)) interruptedPushes.delete(next.root)
         snapshot = next
         if (!next) recent = paths
         revision++
+        if (selectedFamily) {
+          familyTarget = undefined
+          if (selectedFamily.oid) showGraph(selectedFamily.oid)
+        }
         if (opened && next.changes.some(file => file.conflict)) {
-          if (!switchedWorktree) showChanges(true)
+          if (!switchedWorktree && !selectedFamily) showChanges(true)
           else if (page === 'Changes') conflictRequest++
         }
         if (next && requestedChangesRoot === next.root) {
@@ -448,6 +482,8 @@
   async function run(action: Action, onError?: (error: string) => void) {
     if (busy || staging) return false
     const root = snapshot?.root
+    const previousHead = snapshot?.head
+    const affectsSubmodules = ['move', 'move_after_branch_commit', 'pull', 'push', 'continue', 'continue_push'].includes(action.kind)
     const stage = action.kind === 'stage' || action.kind === 'stage_files'
     const actionName = ({
       stage: action.kind === 'stage' && action.staged ? 'Unstage' : 'Stage',
@@ -525,7 +561,7 @@
         log(label + ' · 競合の解決待ち')
         if (!result.worktree || result.worktree === snapshot?.root) {
           if (result.push_after_pull && root && root === snapshot?.root) {
-            interruptedPush = { root, pending: result.push_after_pull }
+            interruptedPushes.set(root, result.push_after_pull)
           }
           await refresh()
           logOpen = false
@@ -557,6 +593,10 @@
       return false
     } finally {
       await refresh(committedRoot)
+      const current = snapshot
+      if (affectsSubmodules && root && previousHead && current?.root === root && current.head !== previousHead && !current.operation) {
+        void modules?.parentMoved(root, previousHead)
+      }
       pushing = false
       if (createdCommit) historyStartRequest++
       if (stage) staging = false
@@ -584,6 +624,7 @@
     mode = next
     path = ''
     url = ''
+    cloneSubmodules = false
     workspaceOpen = true
   }
 
@@ -605,7 +646,7 @@
     actionLabel = method === 'clone' ? 'Clone' : method === 'init' ? 'Init' : 'リポジトリを開く'
     log(actionLabel + ' を開始')
     try {
-      await api.openWorkspace(target, method, cloneUrl)
+      await api.openWorkspace(target, method, cloneUrl, method === 'clone' && cloneSubmodules)
       workspaceOpen = false
       log(actionLabel + ' が完了')
       await refresh()
@@ -624,6 +665,75 @@
     }
     catch (error) { report(error); return false }
     finally { busy = false; actionLabel = '' }
+  }
+
+  function selections(root: string) {
+    let selected = checkoutSelections.get(root)
+    if (!selected) {
+      selected = new SvelteMap<string, LinePlan | null>()
+      checkoutSelections.set(root, selected)
+    }
+    return selected
+  }
+
+  function savedSubmodulePlan(plan: api.OperationPlan) {
+    if (plan.root === snapshot?.root) return changesPanel?.operationPlan() ?? plan
+    const override = checkoutPlans.get(plan.root)
+    if (override?.version === plan.version) return override
+    return checkoutSelections.get(plan.root)?.size && override ? override : plan
+  }
+
+  async function switchFamily(path: string, oid?: string) {
+    if (busy || staging || !snapshot) return false
+    if (snapshot.root === path) {
+      if (oid) showGraph(oid)
+      return true
+    }
+    const expected = snapshot.root
+    const plan = changesPanel?.operationPlan()
+    if (plan) checkoutPlans.set(expected, plan)
+    familyTarget = { root: path, page: oid ? 'Graph' : page, oid }
+    busy = true
+    actionLabel = 'リポジトリを切り替え'
+    try {
+      await openFamilyMember(path, expected)
+      await refresh()
+      return true
+    } catch (error) {
+      familyTarget = undefined
+      report(error)
+      return false
+    } finally {
+      busy = false
+      actionLabel = ''
+    }
+  }
+
+  async function runSubmodule(owner: string, action: SubmoduleAction, label: string) {
+    if (busy || staging) throw new Error('別の操作が進行中です')
+    busy = true
+    submoduleRunning = true
+    actionLabel = label
+    log(label + ' を開始')
+    try {
+      const result = await submoduleOperation(owner, action)
+      if (result.saved) log('操作前の変更を ' + api.shortOid(result.saved) + ' に保存')
+      if (result.outcome.kind === 'completed') log(label + ' が完了')
+      return result
+    } catch (error) {
+      log(String(error), true)
+      throw error
+    } finally {
+      await refresh()
+      submoduleRunning = false
+      busy = false
+      actionLabel = ''
+    }
+  }
+
+  async function useSubmoduleCheckout(module: Submodule) {
+    try { await runSubmodule(module.owner, { kind: 'use_checkout', module }, '子の現在位置で競合を解決') }
+    catch (error) { report(error) }
   }
 
   async function finishOperation(kind: 'abort' | 'skip' | 'quit', empty = false) {
@@ -649,19 +759,38 @@
     }
   }
 
+  let planningPush = false
   async function sync(kind: 'pull' | 'push') {
-    if (availableSync !== kind || busy || staging) return
+    if (availableSync !== kind || busy || staging || planningPush) return
     const target = { remote: remoteName, reference: remoteRef }
     if (kind === 'pull') return run({ kind, ...target })
-    if (local?.upstream) return run({ kind, ...target, publish: false })
-
     const shown = snapshot
     if (!shown) return
-    const autosave = shown.changes.length ? '\nリモートの取り込みが必要な場合は、Pull と同じ手順でコミット予定の変更を保存します' : ''
-    if (!await askConfirm(remoteLabel + ' へ Push し、upstream に設定しますか？' + autosave)) return
-    if (availableSync !== 'push' || snapshot?.root !== shown.root || snapshot.branch !== shown.branch || snapshot.head !== shown.head
-      || remoteName !== target.remote || remoteRef !== target.reference || local?.upstream) return
-    return run({ kind, ...target, publish: true })
+    const publish = !local?.upstream
+    const stillCurrent = () => !busy && !staging && availableSync === 'push'
+      && snapshot?.root === shown.root && snapshot.branch === shown.branch && snapshot.head === shown.head
+      && remoteName === target.remote && remoteRef === target.reference && publish === !local?.upstream
+    planningPush = true
+    try {
+      const submodulePlan = await api.planSubmodulePush(target.remote, target.reference)
+      if (!stillCurrent()) return
+      const autosave = shown.changes.length ? '\nリモートの取り込みが必要な場合は、Pull と同じ手順でコミット予定の変更を保存します' : ''
+      if (submodulePlan) {
+        const entries = submodulePlan.entries.map(entry =>
+          entry.path + ' · ' + entry.commit.slice(0, 8) + ' → ' + entry.destination + ' · ' + api.shortRef(entry.reference))
+        const parent = submodulePlan.parentDestination + ' · ' + api.shortRef(target.reference)
+        if (!await askConfirm('次のサブモジュールを Push してから、親リポジトリを Push しますか？\n\n'
+          + entries.join('\n') + '\n\n親リポジトリ · ' + parent
+          + (publish ? '\n親ブランチの upstream に設定します' : '') + autosave)) return
+      } else if (publish && !await askConfirm(remoteLabel + ' へ Push し、upstream に設定しますか？' + autosave)) return
+      if (stillCurrent()) return run({ kind, ...target, publish, submodule_plan: submodulePlan ?? undefined }, error => {
+        report(error)
+        const entry = submodulePlan?.entries.find(item => error.includes('サブモジュール ' + item.path + ' の Push'))
+        if (entry) guidance = { reason: '子の Push を完了できませんでした', paths: [entry.path],
+          target: shown.root + '/' + entry.path, family: true }
+      })
+    } catch (error) { report(error) }
+    finally { planningPush = false }
   }
 
   function showPublish() {
@@ -788,17 +917,24 @@
 
   {#if guidance}
     <div class="operation-guidance" role="status" transition:slideView><span>{guidance.reason} {guidance.paths.join('、')}{guidance.target ?? ''}</span>
-      {#if guidance.target}<button onclick={() => guidance?.target && openWorktree(guidance.target, true)}>ワークツリーを開く</button>{/if}
+      {#if guidance.target}
+        <button onclick={() => guidance?.target && (guidance.family ? switchFamily(guidance.target) : openWorktree(guidance.target, true))}>
+          {guidance.family ? '子を開く' : 'ワークツリーを開く'}
+        </button>
+      {/if}
       <button class="quiet" onclick={() => guidance = null} aria-label="案内を閉じる">閉じる</button>
     </div>
   {/if}
+  <div class="workspace-body">
   <main aria-busy={page !== shownPage || initial}>
     {#if snapshot}
       {#key snapshot.repository}
       <div class="workspace-view" transition:fadeView|global>
       <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}>
         {#key snapshot.root}
-          <Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions} />
+          <Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions}
+            checkoutSelections={selections(snapshot.root)} addSubmodule={() => snapshot && modules?.add(snapshot.root)}
+            inspectSubmodule={path => modules?.inspect(path)} openSubmodule={switchFamily} {useSubmoduleCheckout} />
         {/key}
       </div>
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
@@ -850,6 +986,9 @@
     {/if}
     <LoadingSpinner pending={page !== shownPage} label="画面を読み込み中" />
   </main>
+    <SubmoduleControls bind:this={modules} root={snapshot?.root ?? ''} revision={revision + submoduleRevision}
+      busy={busy || staging} {communication} switchTo={switchFamily} run={runSubmodule} savedPlan={savedSubmodulePlan} {report} />
+  </div>
   <div class="copy-status" role="status">{#if toast}{#key toast}<span transition:fadeView|global><Icon name="check" />{toast}</span>{/key}{/if}</div>
 </div>
 
@@ -862,6 +1001,9 @@
       {/if}
       <label for="workspace-path">{mode === 'clone' ? 'Clone 先のパス' : 'フォルダのパス'}</label>
       <div class="path-entry"><input {...textInputAttributes} id="workspace-path" class="grow" bind:value={path} /><button type="button" disabled={busy || picking} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
+      {#if mode === 'clone'}
+        <label class="clone-submodules"><input type="checkbox" bind:checked={cloneSubmodules} disabled={busy} />サブモジュールも取得</label>
+      {/if}
       {#if mode === 'open' && recent.length}
         <section class="workspace-recent" aria-labelledby="workspace-recent-title">
           <h3 id="workspace-recent-title">最近開いたワークツリー</h3>
@@ -916,7 +1058,7 @@
   <Modal title="Git 操作ログ" icon="terminal" wide onclose={closeLog}>
     <div class="dialog-content">
       {#if busy}<div class="log-active" transition:slideView><LoadingSpinner pending={busy} inline /><strong>{actionLabel} を実行中</strong><div class="spacer"></div>
-        {#if activeSync}<button class="quiet" onclick={() => api.cancel().catch(report)}>キャンセル</button>{/if}</div>{/if}
+        {#if activeSync || submoduleRunning}<button class="quiet" onclick={() => api.cancel().catch(report)}>キャンセル</button>{/if}</div>{/if}
       {#if snapshot?.operation}
         <div class="log-active operation-controls" transition:slideView><Icon name="merge" /><strong>{snapshot.operation} を処理中</strong><div class="spacer"></div>
           <button class="quiet" onclick={() => { closeLog(); selectPage('Changes') }}>Changes で確認</button>

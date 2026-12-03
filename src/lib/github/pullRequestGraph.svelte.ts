@@ -23,6 +23,7 @@ export function createPullRequestGraph() {
     }))),
     relations: requests.flatMap(pull => pull.target && pull.target !== pull.anchor
       ? [{ source: pull.anchor, target: pull.target }] : []),
+    anchors: requests.flatMap(pull => pull.target ? [pull.anchor, pull.target] : [pull.anchor]),
   }))
   const labels = $derived(new Map(requests.flatMap(pull => pull.commits.map(commit => [commit.oid, commit] as const))))
   const entries = $derived(requests.flatMap(pull => {

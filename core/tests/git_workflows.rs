@@ -1538,6 +1538,7 @@ fn push_integrates_a_new_remote_tip_with_the_same_commit_plan_as_pull() {
         let push = |publish| Action::Push {
             remote: "origin".into(),
             reference: "refs/heads/main".into(),
+            submodule_plan: None,
             publish,
         };
         let cancel = AtomicBool::new(false);
@@ -1640,6 +1641,7 @@ fn remote_fetch_pull_push_and_published_rewrite_protection() {
         Action::Push {
             remote: "origin".into(),
             reference: "refs/heads/main".into(),
+            submodule_plan: None,
             publish: true,
         },
     )
@@ -1658,6 +1660,7 @@ fn remote_fetch_pull_push_and_published_rewrite_protection() {
         Action::Push {
             remote: "origin".into(),
             reference: "refs/heads/main".into(),
+            submodule_plan: None,
             publish: false,
         },
     )
@@ -1690,6 +1693,7 @@ fn remote_fetch_pull_push_and_published_rewrite_protection() {
         Action::Push {
             remote: "origin".into(),
             reference: "refs/heads/main".into(),
+            submodule_plan: None,
             publish: false,
         },
     )
@@ -3130,4 +3134,349 @@ fn new_branch_commit_preserves_index_and_worktree_when_remaining_edits_conflict(
     assert!(f.repo.git.read(&["show-ref", "--verify", "refs/heads/draft"]).is_err());
     assert_eq!(f.repo.git.text(&["show", ":file"]).unwrap(), "selected");
     assert_eq!(fs::read_to_string(f.repo.root.join("file")).unwrap(), "dependent edit\n");
+}
+
+fn add_test_submodule(parent: &Fixture, child: &Fixture, path: &str) -> Repository {
+    parent.repo.git.write(&[
+        "-c", "protocol.file.allow=always", "submodule", "add", "--",
+        child.repo.root.to_str().unwrap(), path,
+    ]).unwrap();
+    parent.repo.submodule_checkout(path).unwrap()
+}
+
+#[test]
+fn submodule_family_expands_the_current_branch_and_lists_uninitialized_siblings() {
+    let leaf = Fixture::new();
+    leaf.file("file", "leaf");
+    leaf.commit("Leaf");
+    let middle = Fixture::new();
+    add_test_submodule(&middle, &leaf, "inner");
+    middle.commit("Add inner");
+    let parent = Fixture::new();
+    add_test_submodule(&parent, &middle, "lib A");
+    add_test_submodule(&parent, &leaf, "lib B");
+    parent.commit("Add children");
+    parent.repo.git.write(&["submodule", "deinit", "--", "lib B"]).unwrap();
+    parent.repo.git.write(&["-c", "protocol.file.allow=always", "submodule", "update",
+        "--init", "--recursive", "--", "lib A"]).unwrap();
+    let child = parent.repo.submodule_checkout("lib A").unwrap();
+    let grandchild = child.submodule_checkout("inner").unwrap();
+
+    let root_family = parent.repo.submodule_family().unwrap();
+    assert_eq!(root_family.entries.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["lib A", "lib B"]);
+    assert!(root_family.entries[1].head.is_none());
+    assert!(root_family.entries[1].indexed.is_some());
+    let child_family = grandchild.submodule_family().unwrap();
+    assert_eq!(Path::new(&child_family.root), parent.repo.root);
+    assert_eq!(child_family.entries.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["lib A", "inner", "lib B"]);
+    assert_eq!(Path::new(&child_family.entries[1].owner), child.root);
+
+    parent.repo.run_submodule_action(gitrin_core::submodules::SubmoduleAction::Initialize {
+        module: root_family.entries[1].clone(),
+    }, &AtomicBool::new(false)).unwrap();
+    assert!(parent.repo.submodule("lib B").unwrap().head.is_some());
+}
+
+#[test]
+fn submodule_move_preserves_child_edits_then_uses_the_branch_switch_autosave() {
+    use gitrin_core::submodules::SubmoduleAction;
+
+    let source = Fixture::new();
+    source.file("file", "old");
+    let old = source.commit("Old");
+    source.file("file", "new");
+    let new = source.commit("New");
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &source, "lib");
+    child.git.write(&["config", "user.name", "Test Author"]).unwrap();
+    child.git.write(&["config", "user.email", "test@example.invalid"]).unwrap();
+    child.git.write(&["config", "commit.gpgsign", "false"]).unwrap();
+    let before = parent.commit("Use newer child");
+    parent.repo.git.write(&["switch", "-c", "older"]).unwrap();
+    parent.repo.git.write(&["update-index", "--cacheinfo", &format!("160000,{old},lib")]).unwrap();
+    parent.repo.git.write(&["commit", "-m", "Use older child"]).unwrap();
+    parent.repo.git.write(&["switch", "main"]).unwrap();
+    parent.repo.git.write(&["config", "submodule.recurse", "true"]).unwrap();
+    put(&child.root, "untracked", "preserve me");
+
+    let moved = act_with_plan(&parent.repo, Action::Move {
+        selection: Selection::Branch { reference: "refs/heads/older".into() },
+        create_tracking: false,
+    }).unwrap();
+    assert_eq!(moved.outcome, OperationOutcome::Completed);
+    assert!(moved.saved.is_none());
+    assert_eq!(child.head().as_deref(), Some(new.as_str()));
+    let updates = parent.repo.submodule_updates(&before).unwrap();
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].module.dirty);
+    let mut excluded = updates[0].plan.clone();
+    excluded.include.clear();
+    let refused = parent.repo.run_submodule_action(SubmoduleAction::Align {
+        module: updates[0].module.clone(), plan: excluded,
+    }, &AtomicBool::new(false)).unwrap();
+    assert!(matches!(refused.outcome, OperationOutcome::Organize { .. }));
+    assert_eq!(child.head().as_deref(), Some(new.as_str()));
+    assert_eq!(fs::read_to_string(child.root.join("untracked")).unwrap(), "preserve me");
+    let saved = parent.repo.run_submodule_action(SubmoduleAction::Align {
+        module: updates[0].module.clone(), plan: updates[0].plan.clone(),
+    }, &AtomicBool::new(false)).unwrap().saved.unwrap();
+    assert_eq!(child.head().as_deref(), Some(old.as_str()));
+    assert_eq!(child.git.text(&["rev-parse", "refs/heads/main"]).unwrap(), saved);
+    assert_eq!(child.git.text(&["show", "refs/heads/main:untracked"]).unwrap(), "preserve me");
+    assert_eq!(parent.repo.git.text(&["rev-parse", ":lib"]).unwrap(), old);
+}
+
+#[test]
+fn submodule_comparison_resolution_and_removal_preserve_child_work() {
+    use gitrin_core::submodules::SubmoduleAction;
+
+    let source = Fixture::new();
+    source.file("file", "old");
+    let old = source.commit("Old");
+    source.file("file", "new");
+    let new = source.commit("New");
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &source, "lib");
+    parent.commit("Add child");
+    child.git.write(&["switch", "--detach", &old]).unwrap();
+    let commits = parent.repo.submodule_comparison("lib").unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].oid, new);
+    assert!(!commits[0].added);
+    let entries = format!("0 {new}\tlib\n160000 {old} 2\tlib\n160000 {new} 3\tlib\n");
+    parent.repo.git.input(&["update-index", "--index-info"], entries.as_bytes()).unwrap();
+    put(&child.root, "local", "keep");
+    let module = parent.repo.submodule("lib").unwrap();
+    assert_eq!(module.current_side.as_deref(), Some(old.as_str()));
+    assert_eq!(module.incoming_side.as_deref(), Some(new.as_str()));
+    parent.repo.run_submodule_action(SubmoduleAction::UseCheckout { module }, &AtomicBool::new(false)).unwrap();
+    assert_eq!(parent.repo.git.text(&["rev-parse", ":lib"]).unwrap(), old);
+    let module = parent.repo.submodule("lib").unwrap();
+    assert!(parent.repo.run_submodule_action(SubmoduleAction::Deinitialize { module }, &AtomicBool::new(false)).is_err());
+    assert_eq!(fs::read_to_string(child.root.join("local")).unwrap(), "keep");
+}
+
+#[test]
+fn nested_submodule_push_plan_runs_descendants_first_and_retries_remaining_pushes() {
+    let leaf = Fixture::new();
+    leaf.file("file", "base");
+    let leaf_base = leaf.commit("Leaf");
+    let middle = Fixture::new();
+    add_test_submodule(&middle, &leaf, "inner");
+    let middle_base = middle.commit("Middle");
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &middle, "lib");
+    let parent_base = parent.commit("Parent");
+    parent.repo.git.write(&["-c", "protocol.file.allow=always", "submodule", "update",
+        "--init", "--recursive", "--", "lib"]).unwrap();
+    let grandchild = child.submodule_checkout("inner").unwrap();
+    for repo in [&child, &grandchild] {
+        repo.git.write(&["config", "user.name", "Test Author"]).unwrap();
+        repo.git.write(&["config", "user.email", "test@example.invalid"]).unwrap();
+        repo.git.write(&["config", "commit.gpgsign", "false"]).unwrap();
+    }
+    grandchild.git.write(&["switch", "main"]).unwrap();
+    put(&grandchild.root, "file", "new leaf");
+    grandchild.git.write(&["commit", "-am", "Update leaf"]).unwrap();
+    let leaf_head = grandchild.head().unwrap();
+    child.git.write(&["add", "--", "inner"]).unwrap();
+    child.git.write(&["commit", "-m", "Update middle"]).unwrap();
+    let child_head = child.head().unwrap();
+    child.git.write(&["branch", "--track", "also-tracks-main-locally", "main"]).unwrap();
+    let parent_head = parent.commit("Update parent");
+
+    let publish = parent.temp.path().join("remote.git");
+    parent.repo.git.write(&["clone", "--bare", parent.repo.root.to_str().unwrap(), publish.to_str().unwrap()]).unwrap();
+    let bare = Git::new(&publish);
+    bare.write(&["update-ref", "refs/heads/main", &parent_base]).unwrap();
+    parent.repo.git.write(&["remote", "add", "origin", publish.to_str().unwrap()]).unwrap();
+    parent.repo.git.write(&["fetch", "origin"]).unwrap();
+
+    // Fetches and dry-runs can still run. The middle repository rejects writes after the leaf is sent.
+    middle.repo.git.write(&["config", "receive.denyCurrentBranch", "true"]).unwrap();
+    leaf.repo.git.write(&["config", "receive.denyCurrentBranch", "updateInstead"]).unwrap();
+    let cancel = AtomicBool::new(false);
+    // A working-tree deletion does not change the metadata in the commits being sent.
+    fs::remove_file(parent.repo.root.join(".gitmodules")).unwrap();
+    let approved = parent.repo.plan_submodule_push("origin", "refs/heads/main", &cancel).unwrap().unwrap();
+    assert_eq!(approved.entries.iter().map(|entry| entry.path.as_str()).collect::<Vec<_>>(), ["lib/inner", "lib"]);
+    assert_eq!(approved.entries[0].commit, leaf_head);
+    assert_eq!(approved.entries[1].commit, child_head);
+    let attempt = |plan| act(&parent.repo, Action::Push { remote: "origin".into(),
+        reference: "refs/heads/main".into(), publish: false, submodule_plan: Some(plan) });
+    let unapproved = act(&parent.repo, Action::Push { remote: "origin".into(),
+        reference: "refs/heads/main".into(), publish: false, submodule_plan: None });
+    assert!(unapproved.unwrap_err().contains("not be found on any remote"));
+    assert_eq!(bare.text(&["rev-parse", "refs/heads/main"]).unwrap(), parent_base);
+    assert!(attempt(approved.clone()).unwrap_err().contains("サブモジュール lib の Push"));
+    assert_ne!(leaf.repo.head().unwrap(), leaf_base);
+    assert_eq!(middle.repo.head().unwrap(), middle_base);
+    assert_eq!(bare.text(&["rev-parse", "refs/heads/main"]).unwrap(), parent_base);
+    middle.repo.git.write(&["config", "receive.denyCurrentBranch", "ignore"]).unwrap();
+    attempt(approved).unwrap();
+    assert_eq!(middle.repo.head().unwrap(), child_head);
+    assert_eq!(bare.text(&["rev-parse", "refs/heads/main"]).unwrap(), parent_head);
+}
+
+#[test]
+fn submodule_pull_offers_the_new_commit_even_with_dirty_child_and_recursive_git_config() {
+    let source = Fixture::new();
+    source.file("file", "old");
+    let old = source.commit("Old");
+    source.file("file", "new");
+    let new = source.commit("New");
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &source, "lib");
+    child.git.write(&["switch", "--detach", &old]).unwrap();
+    let before = parent.commit("Use old child");
+    let remote = parent.temp.path().join("remote.git");
+    parent.repo.git.write(&["clone", "--bare", parent.repo.root.to_str().unwrap(), remote.to_str().unwrap()]).unwrap();
+    parent.repo.git.write(&["switch", "-c", "replacement"]).unwrap();
+    parent.repo.git.write(&["update-index", "--cacheinfo", &format!("160000,{new},lib")]).unwrap();
+    parent.repo.git.write(&["commit", "-m", "Use new child"]).unwrap();
+    parent.repo.git.write(&["push", remote.to_str().unwrap(), "replacement:main"]).unwrap();
+    parent.repo.git.write(&["switch", "main"]).unwrap();
+    parent.repo.git.write(&["remote", "add", "origin", remote.to_str().unwrap()]).unwrap();
+    parent.repo.git.write(&["config", "submodule.recurse", "true"]).unwrap();
+    put(&child.root, "file", "in progress");
+
+    let pull = act_with_plan(&parent.repo, Action::Pull {
+        remote: "origin".into(), reference: "refs/heads/main".into(),
+    }).unwrap();
+    assert_eq!(pull.outcome, OperationOutcome::Completed);
+    assert!(pull.saved.is_none());
+    assert_eq!(child.head().as_deref(), Some(old.as_str()));
+    assert_eq!(fs::read_to_string(child.root.join("file")).unwrap(), "in progress");
+    let updates = parent.repo.submodule_updates(&before).unwrap();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].module.indexed.as_deref(), Some(new.as_str()));
+    assert!(updates[0].module.dirty);
+}
+
+#[test]
+fn submodule_alignment_cannot_overwrite_an_ignored_file() {
+    use gitrin_core::submodules::SubmoduleAction;
+
+    let source = Fixture::new();
+    source.file(".gitignore", "/private\n");
+    let old = source.commit("Ignore private file");
+    source.file("private", "versioned file");
+    source.repo.git.write(&["add", "-f", "private"]).unwrap();
+    let new = source.commit("Track private file");
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &source, "lib");
+    parent.commit("Use new child");
+    child.git.write(&["switch", "--detach", &old]).unwrap();
+    put(&child.root, "private", "local ignored contents");
+
+    let module = parent.repo.submodule("lib").unwrap();
+    assert_eq!(module.indexed.as_deref(), Some(new.as_str()));
+    let plan = child.default_checkout_plan().unwrap();
+    assert!(plan.changes.is_empty());
+    assert!(parent.repo.run_submodule_action(SubmoduleAction::Align { module, plan }, &AtomicBool::new(false)).is_err());
+    assert_eq!(child.head().as_deref(), Some(old.as_str()));
+    assert_eq!(fs::read_to_string(child.root.join("private")).unwrap(), "local ignored contents");
+}
+
+#[test]
+fn submodule_alignment_gives_an_unpublished_detached_commit_a_branch() {
+    use gitrin_core::submodules::SubmoduleAction;
+
+    let source = Fixture::new();
+    source.file("file", "base");
+    let base = source.commit("base");
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &source, "lib");
+    parent.commit("Use base");
+    child.git.write(&["switch", "--detach", &base]).unwrap();
+    child.git.write(&["-c", "user.name=Test Author", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Unpublished"]).unwrap();
+    let unpublished = child.head().unwrap();
+    let module = parent.repo.submodule("lib").unwrap();
+    let mut plan = child.default_checkout_plan().unwrap();
+    assert!(plan.changes.is_empty());
+
+    let cancel = AtomicBool::new(false);
+    let prompted = parent.repo.run_submodule_action(
+        SubmoduleAction::Align { module: module.clone(), plan: plan.clone() }, &cancel,
+    ).unwrap();
+    assert_eq!(prompted.outcome, OperationOutcome::NameBranch);
+    assert_eq!(child.head().as_deref(), Some(unpublished.as_str()));
+
+    plan.save_branch = Some("keep-local-work".into());
+    let aligned = parent.repo.run_submodule_action(SubmoduleAction::Align { module, plan }, &cancel).unwrap();
+    assert_eq!(aligned.outcome, OperationOutcome::Completed);
+    assert_eq!(aligned.saved.as_deref(), Some(unpublished.as_str()));
+    assert_eq!(child.head().as_deref(), Some(base.as_str()));
+    assert_eq!(child.git.text(&["rev-parse", "refs/heads/keep-local-work"]).unwrap(), unpublished);
+}
+
+#[test]
+fn submodule_alignment_fetches_a_commit_behind_the_advertised_remote_tip() {
+    use gitrin_core::submodules::SubmoduleAction;
+
+    let source = Fixture::new();
+    source.file("file", "base");
+    source.commit("Base");
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &source, "lib");
+    parent.commit("Use base");
+    let source_url = format!("file://{}", source.repo.root.display());
+    child.git.write(&["remote", "set-url", "origin", &source_url]).unwrap();
+    child.git.write(&["config", "protocol.version", "0"]).unwrap();
+
+    source.file("file", "required");
+    let target = source.commit("Required commit");
+    source.file("file", "further");
+    source.commit("Further work");
+    assert!(child.oid(&target).is_err());
+    parent.repo.git.write(&["update-index", "--cacheinfo", &format!("160000,{target},lib")]).unwrap();
+
+    let module = parent.repo.submodule("lib").unwrap();
+    let plan = child.default_checkout_plan().unwrap();
+    let aligned = parent.repo.run_submodule_action(
+        SubmoduleAction::Align { module, plan }, &AtomicBool::new(false),
+    ).unwrap();
+    assert_eq!(aligned.outcome, OperationOutcome::Completed);
+    assert_eq!(child.head().as_deref(), Some(target.as_str()));
+    assert_eq!(fs::read_to_string(child.root.join("file")).unwrap(), "required");
+}
+
+#[test]
+fn submodule_nested_updates_only_align_descendants_whose_recorded_commit_changed() {
+    use gitrin_core::submodules::SubmoduleAction;
+
+    let leaf = Fixture::new();
+    leaf.file("file", "first");
+    let old_leaf = leaf.commit("First leaf");
+    leaf.file("file", "second");
+    let new_leaf = leaf.commit("Second leaf");
+
+    let middle = Fixture::new();
+    for path in ["changed", "unchanged"] {
+        add_test_submodule(&middle, &leaf, path).git.write(&["switch", "--detach", &old_leaf]).unwrap();
+    }
+    let old_middle = middle.commit("Use both dependencies");
+    middle.repo.submodule_checkout("changed").unwrap().git.write(&["switch", "--detach", &new_leaf]).unwrap();
+    let new_middle = middle.commit("Change just one dependency");
+
+    let parent = Fixture::new();
+    let child = add_test_submodule(&parent, &middle, "middle");
+    child.git.write(&["switch", "--detach", &old_middle]).unwrap();
+    child.git.write(&["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"]).unwrap();
+    let unchanged = child.submodule_checkout("unchanged").unwrap();
+    unchanged.git.write(&["switch", "--detach", &new_leaf]).unwrap();
+    let before = parent.commit("Use original middle");
+    parent.repo.git.write(&["update-index", "--cacheinfo", &format!("160000,{new_middle},middle")]).unwrap();
+    parent.repo.git.write(&["commit", "-m", "Update middle"]).unwrap();
+
+    let first = parent.repo.submodule_updates(&before).unwrap();
+    assert_eq!(first.iter().map(|entry| entry.module.path.as_str()).collect::<Vec<_>>(), ["middle", "changed"]);
+    let aligned = parent.repo.run_submodule_action(SubmoduleAction::Align {
+        module: first[0].module.clone(), plan: first[0].plan.clone(),
+    }, &AtomicBool::new(false)).unwrap();
+    assert_eq!(aligned.outcome, OperationOutcome::Completed);
+    let refreshed = parent.repo.submodule_updates(&before).unwrap();
+    assert_eq!(refreshed.iter().map(|entry| entry.module.path.as_str()).collect::<Vec<_>>(), ["changed"]);
+    assert_eq!(unchanged.head().as_deref(), Some(new_leaf.as_str()));
 }

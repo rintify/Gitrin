@@ -102,6 +102,9 @@ button:disabled:is(.tone-add, .tone-remove, .tone-change):not(.primary),
 .truncate { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0; }
 .active { background: var(--selection); }
 .button-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.workspace-body { position: relative; flex: 1; min-height: 0; display: flex; }
+.workspace-body > main { min-width: 0; }
+.clone-submodules { display: flex; align-items: center; gap: 6px; }
 .app { height: 100%; display: flex; flex-direction: column; }
 .topbar {
   display: flex; align-items: center; padding: 0 10px; gap: 5px; height: 46px; flex: 0 0 46px;

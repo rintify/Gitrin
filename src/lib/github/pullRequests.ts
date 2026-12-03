@@ -87,6 +87,7 @@ export interface PullRequest {
 export interface PullGraphData {
   commits: TopologyNode[]
   relations: PullMerge[]
+  anchors: string[]
 }
 
 export interface PullMerge { source: string; target: string }

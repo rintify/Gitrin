@@ -1,3 +1,5 @@
+mod submodules;
+
 use crate::{
     git::{decode, ProgressReporter, PushResult, Result},
     Repository,
@@ -72,7 +74,7 @@ impl Repository {
         cancel: &AtomicBool,
         progress: Option<ProgressReporter<'_>>,
     ) -> Result<Option<String>> {
-        self.clean()?;
+        self.clean_for_pull()?;
         self.check_remote_ref(remote, reference)?;
         let head = self.head();
         let branch = self.branch();
@@ -88,7 +90,7 @@ impl Repository {
             cancel,
             progress,
         )?;
-        self.clean()?;
+        self.clean_for_pull()?;
         if self.branch() != branch || self.head() != head {
             return Err("取得中に作業ブランチが変わりました\nChanges で確認してください".into());
         }
@@ -105,17 +107,9 @@ impl Repository {
             .ok_or("取得したコミットを一つに特定できません")?;
         let incoming = self.oid(incoming)?;
 
-        let recursive = self
-            .git
-            .text(&["config", "--bool", "--get", "submodule.recurse"])
-            .as_deref()
-            == Ok("true");
-        let can_rebase_submodules = !recursive || !self.root.join(".gitmodules").exists();
         let rebase = match (branch.as_deref(), head.as_deref(), old_remote_tips) {
             (Some(_), Some(head), Some(old_remote_tips)) => {
-                can_rebase_submodules
-                    && self
-                        .can_rebase_pull(head, &incoming, &old_remote_tips)
+                self.can_rebase_pull(head, &incoming, &old_remote_tips)
                         .unwrap_or(false)
             }
             _ => false,
@@ -127,6 +121,8 @@ impl Repository {
                 &[
                     "-c",
                     "rebase.updateRefs=false",
+                    "-c",
+                    "submodule.recurse=false",
                     "rebase",
                     "--merge",
                     "--no-autostash",
@@ -149,7 +145,7 @@ impl Repository {
                         return Err(error);
                     }
                     self.git.write_cancellable(&["rebase", "--abort"], cancel)?;
-                    self.clean()?;
+                    self.clean_for_pull()?;
                     if self.branch() != branch || self.head() != head {
                         return Err(
                             "リベース前の作業ブランチを確認できません\nChanges で確認してください"
@@ -163,7 +159,10 @@ impl Repository {
         if !rebased {
             self.git.write_cancellable(
                 &[
+                    "-c",
+                    "submodule.recurse=false",
                     "merge",
+                    "--no-overwrite-ignore",
                     "--ff",
                     "--no-edit",
                     "--no-autostash",
@@ -173,11 +172,6 @@ impl Repository {
                 cancel,
             )?;
         }
-        if recursive && head.is_some() {
-            let mode = if rebased { "--rebase" } else { "--checkout" };
-            self.git
-                .network(&["submodule", "update", "--recursive", mode], cancel)?;
-        }
         Ok(if rebased {
             Some("リベースで取り込みました".into())
         } else if fallback {
@@ -185,6 +179,14 @@ impl Repository {
         } else {
             None
         })
+    }
+
+    fn clean_for_pull(&self) -> Result<()> {
+        self.idle()?;
+        if !self.checkout_changes()?.is_empty() {
+            return Err("対象のワークツリーに未コミット変更があります\nコミットまたは Stash してください".into());
+        }
+        Ok(())
     }
 
     fn can_rebase_pull(&self, head: &str, incoming: &str, old_remote_tips: &str) -> Result<bool> {
@@ -261,12 +263,12 @@ impl Repository {
             return Err("mirror が設定されたリモートには Push できません".into());
         }
         let spec = format!("{branch}:{reference}");
-        let mut args = vec!["--no-force", "--no-mirror"];
+        let mut args = vec!["--no-force", "--no-mirror", "--recurse-submodules=check"];
         if publish {
             args.push("--set-upstream");
         }
         args.extend(["--", remote, &spec]);
-        self.git.push(&args, &spec, cancel, progress)
+        self.git.push(remote, &args, &spec, cancel, progress)
     }
 
     pub(crate) fn check_remote_ref(&self, remote: &str, reference: &str) -> Result<()> {

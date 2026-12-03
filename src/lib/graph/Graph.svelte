@@ -1298,7 +1298,7 @@
   {/if}
   <div class="graph-canvas-region">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-  <div class="graph-viewport" role="region" aria-label="コミットグラフ、矢印キーまたはドラッグでパン、+/− またはピンチで拡大縮小" tabindex="0"
+  <div class="graph-viewport" data-wheel-scroll role="region" aria-label="コミットグラフ、矢印キーまたはドラッグでパン、+/− またはピンチで拡大縮小" tabindex="0"
     bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height}
     class:dragging class:deletion-preview={!!deletion?.ready}
     onpointerdown={pointerDown} onpointermove={pointerMove} onpointerup={pointerEnd} onlostpointercapture={event => { if (event.target === viewport) pointerEnd(event) }} onpointercancel={pointerEnd}

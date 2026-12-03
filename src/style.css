@@ -148,6 +148,7 @@ button:disabled:is(.tone-add, .tone-remove, .tone-change):not(.primary),
 .topbar nav button.active:hover { background: var(--selection-strong); }
 main { flex: 1; min-height: 0; position: relative; isolation: isolate; }
 .workspace-view, .page { position: absolute; inset: 0; }
+.workspace-pages { overflow: clip; }
 .page {
   visibility: hidden; opacity: 0; background: var(--bg);
   transition: visibility 0s var(--view-duration), opacity 0s var(--view-duration);
@@ -165,6 +166,15 @@ main { flex: 1; min-height: 0; position: relative; isolation: isolate; }
   z-index: 1; visibility: visible; opacity: 1;
   transition: opacity var(--view-duration) ease-out;
 }
+.workspace-pages[data-slide] { --offset: 100%; }
+.workspace-pages[data-slide="-1"] { --offset: -100%; }
+.workspace-pages[data-slide] > .active-page {
+  transition: none;
+  animation: page-in var(--view-duration) ease-out;
+}
+.page.leaving-page { animation: page-out var(--view-duration) ease-out; }
+@keyframes page-in { from { transform: translateX(var(--offset)); } }
+@keyframes page-out { to { transform: translateX(calc(-1 * var(--offset))); } }
 .motion-region { position: relative; isolation: isolate; }
 .motion-frame { position: absolute !important; inset: 0; z-index: 2; background: var(--motion-surface, var(--bg)); pointer-events: none; }
 .appear { animation: appear var(--view-duration) ease-out; }
@@ -179,7 +189,7 @@ main { flex: 1; min-height: 0; position: relative; isolation: isolate; }
 .panel-title > span { color: var(--muted); font: 11px var(--mono); }
 .panel-title > .tone-change { color: var(--color-change); }
 .count { padding: 3px 6px; border-radius: 2px; background: #222; }
-.file-list { flex: 1; overflow: auto; }
+.file-list { flex: 1; overflow-x: hidden; overflow-y: auto; }
 .file-row { display: flex; align-items: center; min-height: 28px; }
 .file-row.active { background: var(--selection); }
 .file-name { flex: 1; min-width: 0; }

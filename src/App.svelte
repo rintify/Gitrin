@@ -30,6 +30,7 @@
   import { askConfirm, askText, commitDialog } from './lib/ui/dialog'
   import { replaceClipboardText, type CopyText } from './lib/clipboard'
   import { fadeView, slideView } from './lib/ui/motion'
+  import { horizontalTabSwipe } from './lib/ui/horizontalTabSwipe'
   import { remoteTipKey } from './lib/repositoryRefs'
   import { commandShortcut, executeShortcut } from './lib/ui/shortcuts'
   import { textInputAttributes } from './lib/ui/textInputAttributes'
@@ -49,6 +50,9 @@
   let recent = $state.raw<string[]>([])
   let page = $state<Page>('Changes')
   let shownPage = $state<Page>('Changes')
+  let slideDirection = $state<0 | -1 | 1>(0)
+  let pendingSlide = false
+  let leavingPage = $state<Page>()
   const loadedPages = new Set<Page>(['Changes'])
   let historySearch = $state.raw<Search>({ kind: 'text', query: '' })
   let searchRequested = false
@@ -161,16 +165,30 @@
     return skipEmpty ? finishOperation('skip', true) : run({ kind: 'continue' })
   }
 
-  function selectPage(next: Page) {
+  function swipePage(direction: -1 | 1) {
+    const next = pages[pages.indexOf(page) + direction]
+    if (next) selectPage(next, true)
+  }
+
+  function showPage(next: Page) {
+    if (next === shownPage) return
+    const direction = pages.indexOf(next) > pages.indexOf(shownPage) ? 1 : -1
+    slideDirection = pendingSlide ? direction : 0
+    leavingPage = pendingSlide ? shownPage : undefined
+    shownPage = next
+  }
+
+  function selectPage(next: Page, slide = false) {
+    pendingSlide = slide
     if (next !== 'Graph') locate = null
     page = next
-    if (loadedPages.has(next)) shownPage = next
+    if (loadedPages.has(next)) showPage(next)
   }
 
   function pageReady(ready: Page, root: string) {
     if (root !== snapshot?.root) return
     loadedPages.add(ready)
-    if (page === ready) shownPage = ready
+    if (page === ready) showPage(ready)
   }
 
   function showChanges(selectConflict: boolean) {
@@ -367,6 +385,9 @@
         const switchedWorktree = !!(opened && snapshot && snapshot.repository === next.repository)
         const selectedFamily = opened && familyTarget?.root === next.root ? familyTarget : undefined
         if (opened) {
+          slideDirection = 0
+          pendingSlide = false
+          leavingPage = undefined
           const plan = changesPanel?.operationPlan()
           if (plan) checkoutPlans.set(plan.root, plan)
           if (!selectedFamily) familyTarget = undefined
@@ -863,7 +884,7 @@
 
 <svelte:window onkeydown={shortcuts} oncontextmenu={event => event.preventDefault()} />
 
-<div class="app">
+<div class="app" use:horizontalTabSwipe={{ enabled: () => !!snapshot, navigate: swipePage }}>
   <header class="topbar" class:mac data-tauri-drag-region>
     {#if snapshot}
       <nav aria-label="リポジトリの画面" transition:fadeView>
@@ -925,15 +946,15 @@
   <main aria-busy={page !== shownPage || initial}>
     {#if snapshot}
       {#key snapshot.repository}
-      <div class="workspace-view" transition:fadeView|global>
-      <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} inert={shownPage !== 'Changes'}>
+      <div class="workspace-view workspace-pages" data-slide={slideDirection || undefined} transition:fadeView|global>
+      <div class="page" class:active-page={shownPage === 'Changes'} class:requested-page={page === 'Changes'} class:leaving-page={leavingPage === 'Changes'} inert={shownPage !== 'Changes'}>
         {#key snapshot.root}
           <Changes bind:this={changesPanel} {snapshot} {revision} {conflictRequest} visible={page === 'Changes'} bind:draft {busy} {staging} {run} {report} {copyText} {continueOperation} {continueLabel} {editedResolutions}
             checkoutSelections={selections(snapshot.root)} addSubmodule={() => snapshot && modules?.add(snapshot.root)}
             inspectSubmodule={path => modules?.inspect(path)} openSubmodule={switchFamily} {useSubmoduleCheckout} />
         {/key}
       </div>
-      <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'}
+      <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'} class:leaving-page={leavingPage === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
         {#key JSON.stringify([historySearch.kind, historySearch.query])}
         <Timeline {pushing} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
@@ -957,7 +978,7 @@
           </div>
         {/if}
       </div>
-      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} inert={shownPage !== 'Graph'}>
+      <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} class:leaving-page={leavingPage === 'Graph'} inert={shownPage !== 'Graph'}>
         <Graph visible={page === 'Graph'} {communication} {snapshot} {draft} {busy} {run} {report} {openWorktree}
           locate={shownPage === 'Graph' ? locate : null} {showWorktreeChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} />
       </div>

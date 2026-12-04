@@ -489,10 +489,11 @@ impl Repository {
             return Err(stale.into());
         }
         *record.choices.get_mut(index).ok_or(stale)? = Some(side);
-        self.save_conflict_record(path, record, storage, &expected)
+        self.save_conflict_record(path, record, storage, &expected, None)
     }
 
-    pub(crate) fn accept_remaining_conflict_blocks(&self, path: &str, side: ConflictSide) -> Result<bool> {
+    /// With `staged`, a fully resolved path is collected for one later `git add` instead of staged now.
+    pub(crate) fn accept_remaining_conflict_blocks(&self, path: &str, side: ConflictSide, staged: Option<&mut Vec<String>>) -> Result<bool> {
         let (mut record, storage, expected) = match self.conflict_record(path) {
             Ok(Some(record)) => record,
             Ok(None) => return Ok(false),
@@ -508,11 +509,12 @@ impl Repository {
         for choice in &mut record.choices {
             choice.get_or_insert(side);
         }
-        self.save_conflict_record(path, record, storage, &expected)?;
+        self.save_conflict_record(path, record, storage, &expected, staged)?;
         Ok(true)
     }
 
-    fn save_conflict_record(&self, path: &str, record: Record, storage: PathBuf, expected: &str) -> Result<()> {
+    fn save_conflict_record(&self, path: &str, record: Record, storage: PathBuf, expected: &str,
+        staged: Option<&mut Vec<String>>) -> Result<()> {
         let stale = "競合の内容が変わりました\n更新された差分を確認してください";
         let result = render(
             &record.original,
@@ -550,7 +552,10 @@ impl Repository {
         working.persist(file).map_err(|e| e.to_string())?;
         temp.persist(storage).map_err(|e| e.to_string())?;
         if record.choices.iter().all(Option::is_some) {
-            self.git.write(&["add", "--", path])?;
+            match staged {
+                Some(paths) => paths.push(path.to_owned()),
+                None => self.git.write(&["add", "--", path]).map(drop)?,
+            }
         }
         Ok(())
     }

@@ -37,8 +37,8 @@
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
   import { reasonOf, reasons, unavailable } from '../ui/unavailable'
 
-  let { visible, snapshot, draft, communication, busy, run, report, locate, onready, openWorktree, showWorktreeChanges, onsearchpath, copyText }: {
-    visible: boolean; snapshot: Snapshot; draft: Draft; communication: boolean; busy: boolean; run: RunAction
+  let { visible, snapshot, worktreeRevision = 0, draft, communication, busy, run, report, locate, onready, openWorktree, showWorktreeChanges, onsearchpath, copyText }: {
+    visible: boolean; snapshot: Snapshot; worktreeRevision?: number; draft: Draft; communication: boolean; busy: boolean; run: RunAction
     openWorktree: (path: string, newWindow: boolean) => Promise<boolean>
     showWorktreeChanges: (path: string) => void
     onsearchpath: (path: string) => void
@@ -298,10 +298,27 @@
     cancelAnimationFrame(cameraFrame)
   })
 
+  // Rescan other worktrees when their list, heads or Git data change, or when the window regains
+  // focus after edits elsewhere (their working files are not watched), not on every refresh here.
+  let worktreeScan = $state(0)
+  $effect(() => {
+    const rescan = () => { if (!document.hidden) worktreeScan++ }
+    window.addEventListener('focus', rescan)
+    document.addEventListener('visibilitychange', rescan)
+    return () => {
+      window.removeEventListener('focus', rescan)
+      document.removeEventListener('visibilitychange', rescan)
+    }
+  })
+  const otherWorktrees = $derived(JSON.stringify([snapshot.root, snapshot.worktrees
+    .filter(tree => tree.path !== snapshot.root && !tree.bare && !tree.prunable)
+    .map(tree => [tree.path, tree.head, tree.branch])]))
   $effect(() => {
     if (!visible) return
-    const { root, worktrees } = snapshot
-    if (!worktrees.some(tree => tree.path !== root && !tree.bare && !tree.prunable)) return
+    void worktreeScan
+    void worktreeRevision
+    const [root, trees] = JSON.parse(otherWorktrees) as [string, unknown[]]
+    if (!trees.length) return
     let active = true
     void api.otherWorktreeChanges(root).then(summaries => {
       if (active) scannedChanges = { root, summaries }

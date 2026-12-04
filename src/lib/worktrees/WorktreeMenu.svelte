@@ -61,9 +61,10 @@
 </button>
 
 {#if open}
-  <MenuPanel {anchor} {close} title="ワークツリーを切り替え" items={choices.map(tree => ({
+  <MenuPanel {anchor} {close} title="ワークツリーを切り替え" search="ワークツリーを検索" items={choices.map(tree => ({
     label: api.basename(tree.path) + (tree.branch ? ' · ' + api.shortRef(tree.branch) : '') + (opened?.includes(tree.path) ? ' · 別ウィンドウ' : ''),
     title: tree.path,
+    searchText: tree.path,
     icon: 'worktree',
     action: () => onopen(tree.path, false),
     context: event => openContext(event, tree),

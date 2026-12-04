@@ -183,6 +183,22 @@ impl Repository {
         self.discard_files(&files, head, all, worktree_only)
     }
 
+    /// The given paths that exist in a commit's tree, looked up a few hundred at a time.
+    fn paths_in_tree(&self, commit: &str, paths: &[&str]) -> Result<BTreeSet<String>> {
+        let mut found = BTreeSet::new();
+        for chunk in paths.chunks(256) {
+            let mut args = vec!["ls-tree", "-z", commit, "--"];
+            args.extend(chunk);
+            let output = self.git.read(&args)?;
+            for record in output.split(|byte| *byte == 0) {
+                if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
+                    found.insert(String::from_utf8_lossy(&record[tab + 1..]).into_owned());
+                }
+            }
+        }
+        Ok(found)
+    }
+
     fn discard_files(
         &self,
         files: &[&FileChange],
@@ -195,6 +211,16 @@ impl Repository {
             .filter(|file| file.unstaged == '?')
             .map(|file| file.path.as_str())
             .collect();
+        let conflicted: Vec<_> = files
+            .iter()
+            .filter(|file| file.conflict)
+            .map(|file| file.path.as_str())
+            .collect();
+        let in_head = if conflicted.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.paths_in_tree(head.ok_or("HEAD がありません")?, &conflicted)?
+        };
         let mut restore = BTreeSet::new();
         let mut trash = BTreeSet::new();
         let mut directories = BTreeSet::new();
@@ -229,13 +255,7 @@ impl Repository {
             let path = self.root.join(&file.path);
             let exists = file_exists(file.path.as_str())?;
             if file.conflict {
-                let head = head.ok_or("HEAD がありません")?;
-                if exists
-                    && self
-                        .git
-                        .read(&["ls-tree", "-z", head, "--", &file.path])?
-                        .is_empty()
-                {
+                if exists && !in_head.contains(file.path.as_str()) {
                     check_parent_directories(&path)?;
                     trash.insert(path);
                 }

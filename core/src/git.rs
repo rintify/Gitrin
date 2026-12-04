@@ -74,6 +74,10 @@ impl Git {
         Self { cwd: self.cwd.clone(), index: Some(path.into()) }
     }
 
+    pub(crate) fn uses_custom_index(&self) -> bool {
+        self.index.is_some()
+    }
+
     pub fn read(&self, args: &[&str]) -> Result<Vec<u8>> {
         self.run(args, None, true, &[0])
     }
@@ -415,22 +419,7 @@ impl Git {
         )
     }
 
-    fn collect<T: Send>(
-        &self,
-        args: &[&str],
-        execution: Execution<'_>,
-        read: impl FnOnce(ChildStdout) -> std::io::Result<(T, bool, bool)> + Send,
-        on_failure: impl FnOnce(T, ExitStatus, &[u8]) -> Result<T>,
-    ) -> Result<T> {
-        let Execution {
-            input,
-            env,
-            read_only,
-            accepted,
-            cancel,
-            progress,
-            network,
-        } = execution;
+    fn command(&self, args: &[&str], env: &[(&str, String)], read_only: bool, piped_input: bool) -> Command {
         let mut command = Command::new(executable());
         command
             .current_dir(&self.cwd)
@@ -448,11 +437,7 @@ impl Git {
             .env("GIT_SEQUENCE_EDITOR", "true")
             .env("GIT_OPTIONAL_LOCKS", if read_only { "0" } else { "1" })
             .env("LC_ALL", "C")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(if piped_input { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for key in [
@@ -477,9 +462,6 @@ impl Git {
                 .env("GIT_ALLOW_PROTOCOL", "file")
                 .env("GIT_LFS_SKIP_SMUDGE", "1");
         }
-        if network.is_some_and(|ticket| !network_active(ticket)) {
-            return Err(NETWORK_DISABLED.into());
-        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -490,10 +472,41 @@ impl Git {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command.spawn().map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => "Git が見つかりません\nmacOS は xcode-select --install、Windows は Git for Windows をインストールしてください".into(),
-            _ => format!("Git を起動できませんでした\n{error}"),
-        })?;
+        command
+    }
+
+    /// Starts one Git process that answers requests line by line, such as
+    /// `cat-file --batch` or `hash-object --stdin-paths`, instead of one process per object.
+    pub(crate) fn session(&self, args: &[&str], read_only: bool) -> Result<Session> {
+        let mut child = self.command(args, &[], read_only, true).spawn().map_err(spawn_failure)?;
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let stderr = child.stderr.take().unwrap();
+        let errors = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT as u64).map(|(bytes, _)| bytes).unwrap_or_default());
+        Ok(Session { child, stdin, stdout, errors: Some(errors) })
+    }
+
+    fn collect<T: Send>(
+        &self,
+        args: &[&str],
+        execution: Execution<'_>,
+        read: impl FnOnce(ChildStdout) -> std::io::Result<(T, bool, bool)> + Send,
+        on_failure: impl FnOnce(T, ExitStatus, &[u8]) -> Result<T>,
+    ) -> Result<T> {
+        let Execution {
+            input,
+            env,
+            read_only,
+            accepted,
+            cancel,
+            progress,
+            network,
+        } = execution;
+        if network.is_some_and(|ticket| !network_active(ticket)) {
+            return Err(NETWORK_DISABLED.into());
+        }
+        let mut command = self.command(args, env, read_only, input.is_some());
+        let mut child = command.spawn().map_err(spawn_failure)?;
 
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -547,6 +560,84 @@ impl Git {
             }
             Ok(stdout)
         })
+    }
+}
+
+fn spawn_failure(error: std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "Git が見つかりません\nmacOS は xcode-select --install、Windows は Git for Windows をインストールしてください".into(),
+        _ => format!("Git を起動できませんでした\n{error}"),
+    }
+}
+
+/// A Git process kept open for many small requests. Dropping it stops the process.
+pub(crate) struct Session {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    errors: Option<thread::JoinHandle<Vec<u8>>>,
+}
+
+impl Session {
+    fn failure(&mut self, error: impl std::fmt::Display) -> String {
+        self.stdin.take();
+        stop_child(&mut self.child);
+        let _ = self.child.wait();
+        let stderr = self.errors.take().and_then(|errors| errors.join().ok()).unwrap_or_default();
+        let details = decode(&stderr);
+        let details = details.trim();
+        if details.is_empty() {
+            format!("Git 操作に失敗しました\n{error}")
+        } else {
+            format!("Git 操作に失敗しました\n{details}")
+        }
+    }
+
+    pub(crate) fn send(&mut self, request: &[u8]) -> Result<()> {
+        let result = match self.stdin.as_mut() {
+            Some(stdin) => stdin.write_all(request).and_then(|()| stdin.flush()),
+            None => Err(std::io::ErrorKind::BrokenPipe.into()),
+        };
+        result.map_err(|error| self.failure(error))
+    }
+
+    /// Reads one response line without its line ending.
+    pub(crate) fn line(&mut self) -> Result<String> {
+        let mut line = Vec::new();
+        match self.stdout.read_until(b'\n', &mut line) {
+            Ok(0) => Err(self.failure("Git の応答が途中で終了しました")),
+            Ok(_) => {
+                if line.last() == Some(&b'\n') {
+                    line.pop();
+                }
+                Ok(decode(&line))
+            }
+            Err(error) => Err(self.failure(error)),
+        }
+    }
+
+    pub(crate) fn bytes(&mut self, length: usize) -> Result<Vec<u8>> {
+        let mut bytes = vec![0; length];
+        self.stdout.read_exact(&mut bytes).map_err(|error| self.failure(error))?;
+        Ok(bytes)
+    }
+
+    /// Closes the request stream and checks that Git exited successfully.
+    pub(crate) fn finish(mut self) -> Result<()> {
+        self.stdin.take();
+        let status = self.child.wait().map_err(|error| error.to_string())?;
+        let stderr = self.errors.take().and_then(|errors| errors.join().ok()).unwrap_or_default();
+        if status.success() { Ok(()) } else { Err(failure_message(status, &stderr, &[])) }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.errors.is_some() {
+            self.stdin.take();
+            stop_child(&mut self.child);
+            let _ = self.child.wait();
+        }
     }
 }
 

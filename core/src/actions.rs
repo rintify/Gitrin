@@ -407,7 +407,7 @@ impl Repository {
             } => {
                 check_path(&path)?;
                 if !self
-                    .status()?
+                    .status_of(&[&path])?
                     .iter()
                     .any(|file| file.path == path && file.conflict)
                 {
@@ -460,16 +460,18 @@ impl Repository {
                 } else {
                     ConflictFileAction::AcceptCurrent
                 };
+                let mut writes = Default::default();
                 for file in files
                     .iter()
                     .filter(|file| file.conflict && in_directory(directory, &file.path))
                 {
                     let result = (|| {
                         check_path(&file.path)?;
-                        self.apply_conflict_file(file, head.as_deref(), action)
+                        self.apply_conflict_file(file, head.as_deref(), action, &mut writes)
                     })();
                     result.map_err(|error: String| format!("{}\n{error}", file.path))?;
                 }
+                self.flush_conflict_writes(writes)?;
             }
             Action::ReopenConflict { path, head } => {
                 self.reopen_conflict(&path, head.as_deref())?;

@@ -505,8 +505,9 @@
           : { kind: 'commit', ...selection, amend: false })
         if (saved) {
           draft = { title: '', body: '' }
+          const unstaged = new Map(snapshot.changes.filter(change => change.unstaged !== '.').map(change => [change.path, change]))
           for (const file of remaining) {
-            const current = snapshot.changes.find(change => change.path === file.path && change.unstaged !== '.')
+            const current = unstaged.get(file.path)
             if (!current || overrides.get(file.path) === null) continue
             overrides.set(file.path, null)
             try {

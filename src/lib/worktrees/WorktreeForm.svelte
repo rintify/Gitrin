@@ -75,7 +75,7 @@
     {#if create}
       <div class="branch-field" transition:fadeView><input {...textInputAttributes} placeholder="新しいブランチ名" aria-label="新しいブランチ名" bind:value={name} {...unavailable(working)} /></div>
     {:else if !source}
-      <div class="branch-field" transition:fadeView><SelectMenu label="ブランチ" bind:value={existing} disabled={working} options={[
+      <div class="branch-field" transition:fadeView><SelectMenu label="ブランチ" bind:value={existing} disabled={working} search="ブランチを検索" options={[
         { value: '', label: 'ブランチを選択' },
         ...snapshot.branches.filter(item => !item.remote).map(item => ({ value: item.name, label: item.name, disabled: occupied.has(item.reference) && 'ほかのワークツリーでチェックアウト中です' })),
       ]} /></div>

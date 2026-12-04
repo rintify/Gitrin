@@ -89,6 +89,8 @@
   let conflictRequest = $state(0)
   let modules = $state<SubmoduleControls>()
   let submoduleRevision = $state(0)
+  let worktreeRevision = $state(0)
+  let worktreeTimer: ReturnType<typeof setTimeout>
   let submoduleTimer: ReturnType<typeof setTimeout>
   let submoduleRunning = $state(false)
   let familyTarget: { root: string; page: Page; oid?: string } | undefined
@@ -288,6 +290,10 @@
       }
     })
     subscribe('repo-updated', () => schedule())
+    subscribe('worktrees-updated', () => {
+      clearTimeout(worktreeTimer)
+      worktreeTimer = setTimeout(() => worktreeRevision++, 300)
+    })
     subscribe('submodules-updated', () => {
       clearTimeout(submoduleTimer)
       submoduleTimer = setTimeout(() => { if (!document.hidden && !busy) submoduleRevision++ }, 140)
@@ -324,6 +330,7 @@
       destroyed = true
       clearTimeout(refreshTimer)
       clearTimeout(submoduleTimer)
+      clearTimeout(worktreeTimer)
       clearTimeout(toastTimer)
       callbacks.forEach(stop => stop())
       window.removeEventListener('focus', focus)
@@ -1017,7 +1024,7 @@
         {/if}
       </div>
       <div class="page" class:active-page={shownPage === 'Graph'} class:requested-page={page === 'Graph'} class:leaving-page={leavingPage === 'Graph'} inert={shownPage !== 'Graph'}>
-        <Graph visible={page === 'Graph'} {communication} {snapshot} {draft} {busy} {run} {report} {openWorktree}
+        <Graph visible={page === 'Graph'} {communication} {snapshot} {worktreeRevision} {draft} {busy} {run} {report} {openWorktree}
           locate={shownPage === 'Graph' ? locate : null} {showWorktreeChanges} onsearchpath={showFileHistory} {copyText} onready={graphReady} />
       </div>
       </div>

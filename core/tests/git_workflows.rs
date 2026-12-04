@@ -3495,3 +3495,66 @@ fn needs_init_only_for_folders_outside_repositories() {
     let repo = gitrin_core::init(&plain).unwrap();
     assert!(!gitrin_core::needs_init(&repo.root).unwrap());
 }
+
+#[test]
+fn accepting_all_conflicts_resolves_text_binary_and_deleted_files_together() {
+    let f = Fixture::new();
+    for directory in ["x", "y"] { fs::create_dir(f.repo.root.join(directory)).unwrap(); }
+    let text = |label: &str| format!("shared\n{label}\nshared\n");
+    f.file("notes", &text("base"));
+    f.file("removed", "base\n");
+    for path in ["x/data", "y/data"] { fs::write(f.repo.root.join(path), b"base\0").unwrap(); }
+    f.commit("base");
+    f.repo.git.write(&["switch", "-c", "topic"]).unwrap();
+    f.file("notes", &text("incoming"));
+    fs::remove_file(f.repo.root.join("removed")).unwrap();
+    for path in ["x/data", "y/data"] { fs::write(f.repo.root.join(path), b"incoming\0").unwrap(); }
+    f.repo.git.write(&["add", "-A"]).unwrap();
+    f.commit("topic");
+    f.repo.git.write(&["switch", "main"]).unwrap();
+    f.file("notes", &text("current"));
+    f.file("removed", "current\n");
+    for path in ["x/data", "y/data"] { fs::write(f.repo.root.join(path), b"current\0").unwrap(); }
+    let head = f.commit("main");
+    assert!(f.repo.git.write(&["merge", "topic"]).is_err());
+    assert_eq!(f.repo.status().unwrap().iter().filter(|file| file.conflict).count(), 4);
+
+    act(&f.repo, Action::AcceptAllConflicts {
+        expected_changes: f.repo.versioned_changes().unwrap().1, head: Some(head), incoming: true, directory: None,
+    }).unwrap();
+
+    assert!(f.repo.status().unwrap().iter().all(|file| !file.conflict));
+    assert_eq!(fs::read_to_string(f.repo.root.join("notes")).unwrap(), text("incoming"));
+    assert!(!f.repo.root.join("removed").exists());
+    assert!(f.repo.git.read(&["ls-files", "--", "removed"]).unwrap().is_empty());
+    for path in ["x/data", "y/data"] {
+        assert_eq!(fs::read(f.repo.root.join(path)).unwrap(), b"incoming\0");
+        assert_eq!(f.repo.git.read(&["show", &format!(":{path}")]).unwrap(), b"incoming\0");
+    }
+}
+
+#[test]
+fn discarding_conflicts_restores_head_files_and_removes_files_missing_from_head() {
+    let f = Fixture::new();
+    f.file("kept", "base\n");
+    f.file("removed", "base\n");
+    f.commit("base");
+    f.repo.git.write(&["switch", "-c", "topic"]).unwrap();
+    f.file("kept", "incoming\n");
+    f.file("removed", "incoming\n");
+    f.commit("topic");
+    f.repo.git.write(&["switch", "main"]).unwrap();
+    f.file("kept", "current\n");
+    fs::remove_file(f.repo.root.join("removed")).unwrap();
+    f.repo.git.write(&["add", "-A"]).unwrap();
+    f.commit("main");
+    assert!(f.repo.git.write(&["merge", "topic"]).is_err());
+    let conflicts: Vec<_> = f.repo.status().unwrap().into_iter().filter(|file| file.conflict).map(|file| file.path).collect();
+    assert_eq!(conflicts, ["kept", "removed"]);
+    assert!(f.repo.root.join("removed").exists());
+
+    act(&f.repo, discard_action(&f.repo, None)).unwrap();
+
+    assert_eq!(fs::read_to_string(f.repo.root.join("kept")).unwrap(), "current\n");
+    assert!(!f.repo.root.join("removed").exists());
+}

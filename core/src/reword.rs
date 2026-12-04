@@ -1,5 +1,5 @@
 use crate::{
-    git::{decode, Git, Result},
+    git::{decode, pathname, Git, Result, Session},
     model::HistoryTarget,
 };
 use std::collections::HashMap;
@@ -36,10 +36,20 @@ pub(crate) fn rewrite(
         == Ok("true");
     let mut rewritten = HashMap::<&str, String>::new();
     let mut removed_signature = false;
+    // Keep one reader and one writer open so long histories do not start Git per commit.
+    let mut reader = git.session(&["--no-replace-objects", "cat-file", "--batch"], true)?;
+    let staging = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let object_file = staging.path().join("commit");
+    let object_request = format!("{}\n", pathname(&object_file)?);
+    let mut writer = if sign {
+        None
+    } else {
+        Some(git.session(&["hash-object", "-t", "commit", "-w", "--stdin-paths", "--no-filters"], false)?)
+    };
     // Change parent IDs in topological order. Trees, untouched parents and
     // descendant messages stay intact, so neither the index nor files are replayed.
     for oid in std::iter::once(target).chain(descendants.lines()) {
-        let raw = git.read(&["--no-replace-objects", "cat-file", "commit", oid])?;
+        let raw = read_commit(&mut reader, oid)?;
         let end = raw
             .windows(2)
             .position(|bytes| bytes == b"\n\n")
@@ -81,15 +91,22 @@ pub(crate) fn rewrite(
             }
             headers.push(b'\n');
         }
-        let object = if sign {
-            signed_commit(git, &headers, body)?
-        } else {
-            headers.push(b'\n');
-            headers.extend_from_slice(body);
-            git.input(&["hash-object", "-t", "commit", "-w", "--stdin"], &headers)?
+        let object = match writer.as_mut() {
+            None => decode(&signed_commit(git, &headers, body)?).trim().to_owned(),
+            Some(writer) => {
+                headers.push(b'\n');
+                headers.extend_from_slice(body);
+                std::fs::write(&object_file, &headers).map_err(|error| error.to_string())?;
+                writer.send(object_request.as_bytes())?;
+                writer.line()?.trim().to_owned()
+            }
         };
-        rewritten.insert(oid, decode(&object).trim().to_owned());
+        rewritten.insert(oid, object);
     }
+    if let Some(writer) = writer {
+        writer.finish()?;
+    }
+    reader.finish()?;
     let head = rewritten
         .get(tip.head.as_str())
         .ok_or("書き換え後の先端が見つかりません")?;
@@ -108,6 +125,21 @@ pub(crate) fn rewrite(
             .map(|(old, new)| (old.to_owned(), new))
             .collect(),
     })
+}
+
+fn read_commit(reader: &mut Session, oid: &str) -> Result<Vec<u8>> {
+    reader.send(format!("{oid}\n").as_bytes())?;
+    let header = reader.line()?;
+    let mut fields = header.split(' ');
+    let (Some(_), Some("commit"), Some(size)) = (fields.next(), fields.next(), fields.next()) else {
+        return Err("コミットを読み取れません".into());
+    };
+    let size = size.parse::<usize>().map_err(|_| "コミットを読み取れません")?;
+    let mut raw = reader.bytes(size + 1)?;
+    if raw.pop() != Some(b'\n') {
+        return Err("コミットを読み取れません".into());
+    }
+    Ok(raw)
 }
 
 fn signed_commit(git: &Git, headers: &[u8], body: &[u8]) -> Result<Vec<u8>> {

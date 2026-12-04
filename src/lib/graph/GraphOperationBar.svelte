@@ -55,7 +55,7 @@
 {#snippet branchPicker()}
   <div class="branch-picker">
     <Dropdown icon="branch" title="取り込み先のローカルブランチ" label={target?.name ?? 'ブランチを選択'}
-      disabled={reasonOf(busy, !candidates.length && '取り込み先の候補がありません')} items={candidates.map(branch => ({ label: branch.name,
+      search="ブランチを検索" disabled={reasonOf(busy, !candidates.length && '取り込み先の候補がありません')} items={candidates.map(branch => ({ label: branch.name,
         checked: branch.reference === target?.reference, action: () => selectTarget?.(branch.reference) }))} />
   </div>
 {/snippet}

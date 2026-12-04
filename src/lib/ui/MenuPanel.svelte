@@ -15,6 +15,11 @@
     divider?: boolean
     action: () => unknown
   }
+
+  /** The search field label for a menu. Long lists always get one, so they render only the rows in view. */
+  export function menuSearch(items: readonly MenuItem[], search?: string) {
+    return search ?? (items.length > 30 ? '検索' : undefined)
+  }
 </script>
 
 <script lang="ts">
@@ -25,7 +30,9 @@
   import { scaleOverlay } from './motion'
   import { textInputAttributes } from './textInputAttributes'
   import { unavailable } from './unavailable'
-  let { items, title, close, point, anchor, anchorEdge = 'left', search }: {
+  import VirtualList from './VirtualList.svelte'
+  import { filterByText } from './textFilter'
+  let { items, title, close, point, anchor, anchorEdge = 'left', search: requestedSearch }: {
     items: MenuItem[]; title?: string; close: (restore?: boolean) => void
     point?: { x: number; y: number }; anchor?: HTMLElement
     anchorEdge?: 'left' | 'right'
@@ -38,19 +45,15 @@
   let placed = $state(false)
   const listId = $props.id()
   const rowHeight = 40
+  const search = $derived(menuSearch(items, requestedSearch))
   let input = $state<HTMLInputElement>()
   let list = $state<HTMLDivElement>()
+  let results = $state<ReturnType<typeof VirtualList<MenuItem>>>()
   let query = $state('')
-  let scroll = $state(0)
-  let height = $state(0)
   let cursor = $state(-1)
-  const matches = $derived.by(() => {
-    const term = query.trim().toLowerCase()
-    return term ? items.filter(item => `${item.label} ${item.searchText ?? item.term ?? ''}`.toLowerCase().includes(term)) : items
-  })
-  const first = $derived(Math.max(0, Math.min(matches.length - 1, Math.floor(scroll / rowHeight) - 3)))
-  const end = $derived(Math.min(matches.length, first + Math.ceil(height / rowHeight) + 8))
-  const activeOption = $derived(cursor >= first && cursor < end ? `${listId}-${cursor}` : undefined)
+  const matches = $derived(filterByText(items, query, item => `${item.label} ${item.searchText ?? item.term ?? ''}`))
+  // Moving the cursor scrolls its row into view, so the active option is always rendered.
+  const activeOption = $derived(cursor >= 0 ? `${listId}-${cursor}` : undefined)
   const copyItem = $derived(items.find(item => item.copy && !item.disabled))
   function buttons() { return Array.from(panel.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')) }
   function place() {
@@ -70,11 +73,10 @@
     place()
     const initial = input ?? buttons().find(button => button.getAttribute('aria-checked') === 'true') ?? buttons()[0] ?? panel
     initial.focus({ preventScroll: true })
-    if (search) {
-      const observer = new ResizeObserver(place)
-      observer.observe(panel)
-      return () => observer.disconnect()
-    }
+    // Filtering, or items changing while open, can resize the panel; keep it placed in the window.
+    const observer = new ResizeObserver(place)
+    observer.observe(panel)
+    return () => observer.disconnect()
   })
   function outside(event: PointerEvent) {
     if (!panel.inert && event.target instanceof Node && !panel.contains(event.target) && !anchor?.contains(event.target)) close(false)
@@ -87,8 +89,7 @@
   function filter(event: Event & { currentTarget: HTMLInputElement }) {
     query = event.currentTarget.value
     cursor = -1
-    scroll = 0
-    if (list) list.scrollTop = 0
+    results?.scrollToTop()
   }
   function searchKeys(event: KeyboardEvent) {
     if (!list || !matches.length) return
@@ -109,10 +110,7 @@
     event.preventDefault()
     if (next < 0 || next > last) return
     cursor = next
-    const row = next * rowHeight
-    if (row < list.scrollTop) list.scrollTop = row
-    else if (row + rowHeight > list.scrollTop + list.clientHeight) list.scrollTop = row + rowHeight - list.clientHeight
-    scroll = list.scrollTop
+    results?.reveal(next)
   }
   function keys(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229) return
@@ -159,16 +157,13 @@
       {#if item.checked}<Icon name="check" size={14} />{/if}
     </button>
   {/snippet}
+  {#snippet result(item: MenuItem, index: number)}{@render row(item, index)}{/snippet}
   {#if search}
     <input {...textInputAttributes} bind:this={input} value={query} oninput={filter} type="text" role="combobox" aria-autocomplete="list"
       aria-controls={listId} aria-expanded="true" aria-activedescendant={activeOption}
       aria-label={search} placeholder={search} />
-    <div class="results" role="listbox" aria-label={title} id={listId} bind:this={list} bind:clientHeight={height}
-      onscroll={event => scroll = event.currentTarget.scrollTop} style:--row-height={rowHeight + 'px'}>
-      <div style:padding-top={first * rowHeight + 'px'} style:padding-bottom={(matches.length - end) * rowHeight + 'px'}>
-        {#each matches.slice(first, end) as item, offset (item)}{@render row(item, first + offset)}{/each}
-      </div>
-    </div>
+    <VirtualList bind:this={results} bind:element={list} class="results" role="listbox" aria-label={title} id={listId}
+      items={matches} {rowHeight} key={item => item} row={result} overscan={3} />
     {#if !matches.length}<p role="status">該当する項目がありません</p>{/if}
   {:else}
     {#if title}<div class="menu-title" data-tooltip={title}>{title}</div>{/if}
@@ -184,8 +179,8 @@
   .menu-label small { color: var(--muted); font-size: 10px; font-weight: 400; line-height: 1.2;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .search-panel { width: min(340px, 85vw); display: grid; gap: 4px; overflow: hidden; }
-  .results { max-height: min(48vh, 360px); overflow: auto; overscroll-behavior: contain; }
-  .results :global(button) { height: var(--row-height); }
+  .menu-panel :global(.results) { max-height: min(48vh, 360px); overflow: auto; overscroll-behavior: contain; }
+  .menu-panel :global(.results button) { height: var(--row-height); }
   .menu-panel button.cursor { color: var(--accent-hover); }
   .menu-panel button[aria-selected="true"] { font-weight: 750; }
   p { margin: 0; padding: 5px 8px; color: var(--muted); }

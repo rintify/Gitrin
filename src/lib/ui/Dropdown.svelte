@@ -1,10 +1,11 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
-  import MenuPanel, { type MenuItem } from './MenuPanel.svelte'
+  import MenuPanel, { menuSearch, type MenuItem } from './MenuPanel.svelte'
   import { unavailable, type Reason } from './unavailable'
-  let { label, items, icon, compact = false, title, disabled, search }: {
+  let { label, items, icon, compact = false, title, disabled, search: requestedSearch }: {
     label: string; items: MenuItem[]; icon?: string; compact?: boolean; title?: string; disabled?: Reason; search?: string
   } = $props()
+  const search = $derived(menuSearch(items, requestedSearch))
   let open = $state(false)
   let anchor = $state<HTMLButtonElement>()
   function close(restore?: boolean) { open = false; if (restore) anchor?.focus({ preventScroll: true }) }

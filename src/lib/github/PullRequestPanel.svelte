@@ -27,6 +27,37 @@
   let summary = $derived(pull?.summary)
   let status = $derived(summary ? pullState(summary) : null)
   const date = (value: string) => new Date(value).toLocaleString('ja-JP', { dateStyle: 'medium', timeStyle: 'short' })
+
+  // Long conversations render in steps as the reader nears the end, instead of every message at once.
+  const step = 30
+  let limit = $state(step)
+  let body = $state<HTMLDivElement>()
+  let sentinel = $state<HTMLDivElement>()
+  // Entries from this index on were added by scrolling, so they appear at full height at once.
+  // A sliding intro would start them collapsed and keep the end in view, loading every step.
+  let pagedFrom = Infinity
+  const shownEntries = $derived(entries.slice(0, limit))
+  // A primitive changes only when another PR or commit is shown, not when the same PR is refreshed.
+  const shownTarget = $derived(pull?.summary.number ?? oid ?? commit?.oid)
+  $effect(() => {
+    void shownTarget
+    limit = step
+    pagedFrom = Infinity
+  })
+  $effect(() => {
+    const target = sentinel
+    // A new observer reports at once, so loading continues while the end is still near.
+    void limit
+    if (!target || !body) return
+    const observer = new IntersectionObserver(found => {
+      if (!found.some(entry => entry.isIntersecting)) return
+      pagedFrom = Math.min(pagedFrom, limit)
+      limit += step
+    }, { root: body, rootMargin: '600px 0px' })
+    observer.observe(target)
+    return () => observer.disconnect()
+  })
+  const entryIntro = (node: Element, index: number) => index >= pagedFrom ? { duration: 0 } : slideView(node)
 </script>
 
 <aside aria-label={summary ? 'PR の会話' : commit ? 'コミットの詳細' : 'コミットの会話'}>
@@ -47,7 +78,7 @@
     {/if}
   </header>
   {/if}
-  <div class="panel-body loading-region" aria-busy={loading}>
+  <div class="panel-body loading-region" aria-busy={loading} bind:this={body}>
     <LoadingSpinner pending={loading} label="会話を読み込み中" />
     {#if summary && status && pull}
       <div class="status" style:color={status.color}><Icon name={status.icon} />{status.label}</div>
@@ -68,8 +99,8 @@
       {@render copyValue(oid, 'コミットID')}
     {/if}
 
-    {#each entries as entry (entry.number + '/' + entry.messages[0].id)}
-      <section transition:slideView>
+    {#each shownEntries as entry, index (entry.number + '/' + entry.messages[0].id)}
+      <section transition:entryIntro={index}>
         <div class="entry-heading">
           {#if !summary}<button class="quiet" onclick={() => showPull(entry.number)}>PR #{entry.number}</button>{/if}
           <strong>{entry.kind}</strong>
@@ -89,6 +120,7 @@
         {/each}
       </section>
     {/each}
+    {#if entries.length > limit}<div class="more" bind:this={sentinel} role="status">残り {entries.length - limit} 件を読み込み中</div>{/if}
     {#if error}<div transition:slideView><p role="status">{error}</p><button class="quiet" onclick={retry}>会話を再取得</button></div>{/if}
     {#if summary && !entries.length && !loading && !error}<p class="meta" transition:slideView>会話はまだありません</p>{/if}
   </div>
@@ -107,7 +139,9 @@
   .status, .meta, .sha, .entry-heading, .byline { font-size: 12px; }
   .meta, .sha, time, .entry-heading span { color: var(--muted, #aaa); }
   .sha { font-family: var(--mono); }
-  section { margin-top: 15px; border: 1px solid var(--line); border-radius: 4px; padding: 10px; }
+  section { margin-top: 15px; border: 1px solid var(--line); border-radius: 4px; padding: 10px;
+    content-visibility: auto; contain-intrinsic-size: auto 160px; }
+  .more { margin-top: 15px; font-size: 12px; color: var(--muted, #aaa); }
   .byline { margin: 7px 0; }
   article + article { border-top: 1px solid var(--line); margin-top: 10px; }
 </style>

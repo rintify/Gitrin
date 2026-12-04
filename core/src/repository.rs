@@ -36,6 +36,23 @@ pub struct Repository {
 impl Repository {
     pub fn open(path: &Path) -> Result<Self> {
         let git = Git::new(path);
+        // One process answers all three; paths containing line breaks use the separate queries below.
+        let combined = git.text(&[
+            "rev-parse",
+            "--show-toplevel",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--absolute-git-dir",
+        ])?;
+        if let [root, common, git_dir] = combined.lines().collect::<Vec<_>>()[..] {
+            let root = canonical(Path::new(root))?;
+            return Ok(Self {
+                git: Git::new(&root),
+                root,
+                common: canonical(Path::new(common))?,
+                git_dir: canonical(Path::new(git_dir))?,
+            });
+        }
         let root = canonical(Path::new(&git.text(&["rev-parse", "--show-toplevel"])?))?;
         let git = Git::new(&root);
         let common = canonical(Path::new(&git.text(&[
@@ -64,6 +81,13 @@ impl Repository {
             }
             Some(file)
         }).collect())
+    }
+
+    /// Status limited to the given paths, so checking one file does not scan the whole worktree.
+    pub(crate) fn status_of(&self, paths: &[&str]) -> Result<Vec<FileChange>> {
+        let mut args = vec!["status", "--porcelain=v2", "-z", "--untracked-files=all", "--"];
+        args.extend(paths);
+        Ok(parse::changes(&self.git.read(&args)?))
     }
 
     fn status_bytes(&self) -> Result<Vec<u8>> {
@@ -199,33 +223,50 @@ impl Repository {
     }
 
     pub fn other_worktree_changes(&self) -> Result<Vec<WorktreeChanges>> {
-        let mut summaries = Vec::new();
-        for tree in self.worktrees()? {
-            let path = Path::new(&tree.path);
-            if path == self.root || tree.bare || tree.prunable {
-                continue;
+        let trees: Vec<_> = self.worktrees()?.into_iter().filter(|tree| {
+            Path::new(&tree.path) != self.root && !tree.bare && !tree.prunable
+        }).collect();
+        // Each worktree is scanned independently, so run them at the same time, a few at once.
+        let summaries = std::sync::Mutex::new(Vec::new());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let workers = trees.len().min(4);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(tree) = trees.get(index) else { break };
+                    if let Some(summary) = self.worktree_changes(tree) {
+                        summaries.lock().unwrap().push((index, summary));
+                    }
+                });
             }
-            let Ok(repo) = Self::open(path) else { continue };
-            if repo.root == self.root || repo.root != path || repo.common != self.common {
-                continue;
-            }
-            let Ok(changes) = repo.status() else { continue };
-            let operation = repo.operation();
-            let merging = operation == Some("merge");
-            if changes.is_empty() && !merging {
-                continue;
-            }
-            summaries.push(WorktreeChanges {
-                path: tree.path,
-                branch: tree.branch,
-                head: tree.head,
-                count: changes.len(),
-                conflicts: changes.iter().filter(|file| file.conflict).count(),
-                merging,
-                merge_heads: repo.merge_heads(operation),
-            });
+        });
+        let mut summaries = summaries.into_inner().unwrap();
+        summaries.sort_unstable_by_key(|(index, _)| *index);
+        Ok(summaries.into_iter().map(|(_, summary)| summary).collect())
+    }
+
+    fn worktree_changes(&self, tree: &Worktree) -> Option<WorktreeChanges> {
+        let path = Path::new(&tree.path);
+        let repo = Self::open(path).ok()?;
+        if repo.root == self.root || repo.root != path || repo.common != self.common {
+            return None;
         }
-        Ok(summaries)
+        let changes = repo.status().ok()?;
+        let operation = repo.operation();
+        let merging = operation == Some("merge");
+        if changes.is_empty() && !merging {
+            return None;
+        }
+        Some(WorktreeChanges {
+            path: tree.path.clone(),
+            branch: tree.branch.clone(),
+            head: tree.head.clone(),
+            count: changes.len(),
+            conflicts: changes.iter().filter(|file| file.conflict).count(),
+            merging,
+            merge_heads: repo.merge_heads(operation),
+        })
     }
 
     pub fn remotes(&self) -> Result<Vec<String>> {
@@ -280,7 +321,7 @@ impl Repository {
         let operation = self.operation();
         let (changes, change_version) = self.versioned_changes()?;
         let head = self.head();
-        let head_changes = self.head_changes(head.as_deref(), &changes)?;
+        let head_changes = self.cached_head_changes(head.as_deref(), &changes, &change_version)?;
         let resolved_conflicts = if operation.is_some() || changes.iter().any(|file| file.conflict) {
             let unresolved: BTreeSet<_> = changes.iter()
                 .filter(|file| file.conflict)
@@ -316,6 +357,38 @@ impl Repository {
             ahead: left,
             behind: right,
         })
+    }
+
+    /// Refreshes after unrelated file events see the same status, so reuse the HEAD comparison,
+    /// which can copy the index and run rename detection over every untracked file.
+    fn cached_head_changes(
+        &self,
+        head: Option<&str>,
+        changes: &[FileChange],
+        change_version: &str,
+    ) -> Result<BTreeMap<String, char>> {
+        type Entry = ((PathBuf, Option<String>, String), BTreeMap<String, char>);
+        static CACHE: std::sync::Mutex<Vec<Entry>> = std::sync::Mutex::new(Vec::new());
+        let key = (self.root.clone(), head.map(str::to_owned), change_version.to_owned());
+        if !self.git.uses_custom_index() {
+            let mut cache = CACHE.lock().unwrap();
+            if let Some(position) = cache.iter().position(|(cached, _)| *cached == key) {
+                let entry = cache.remove(position);
+                let result = entry.1.clone();
+                cache.push(entry);
+                return Ok(result);
+            }
+        } else {
+            return self.head_changes(head, changes);
+        }
+        let result = self.head_changes(head, changes)?;
+        let mut cache = CACHE.lock().unwrap();
+        cache.retain(|(cached, _)| cached.0 != key.0);
+        cache.push((key, result.clone()));
+        if cache.len() > 16 {
+            cache.remove(0);
+        }
+        Ok(result)
     }
 
     fn head_changes(
@@ -672,7 +745,7 @@ impl Repository {
         }
         let untracked = matches!(source, DiffSource::Working { staged: false })
             && self
-                .status()?
+                .status_of(&[path])?
                 .iter()
                 .any(|file| file.path == path && file.unstaged == '?');
         let ends = self.endpoints(source)?;
@@ -863,7 +936,7 @@ impl Repository {
     }
 }
 
-fn nul_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+pub(crate) fn nul_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
     paths.into_iter().flat_map(|path| path.bytes().chain([0])).collect()
 }
 

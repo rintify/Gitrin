@@ -81,7 +81,7 @@ pub enum SubmoduleAction {
     },
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Links {
     recorded: Option<String>,
     indexed: Option<String>,
@@ -97,17 +97,43 @@ fn records(bytes: &[u8]) -> impl Iterator<Item = (&str, &str)> {
 }
 
 impl Repository {
-    /// Enumerate tracked gitlinks, including staged additions, deletions and conflict sides.
-    pub fn submodules(&self) -> Result<Vec<Submodule>> {
+    /// Tracked gitlinks from the index and HEAD. Reading them lists every tracked file,
+    /// so the result is reused while the index file and HEAD are unchanged.
+    fn gitlinks(&self) -> Result<BTreeMap<String, Links>> {
+        type Key = (PathBuf, Option<(u64, Option<std::time::SystemTime>, u64)>, Option<String>);
+        static CACHE: std::sync::Mutex<Vec<(Key, BTreeMap<String, Links>)>> = std::sync::Mutex::new(Vec::new());
+        // A temporary index (`Git::with_index`) is short-lived, so only the real index is cached.
+        let cacheable = !self.git.uses_custom_index();
+        let index_file = self.git_dir.join("index");
+        let metadata = fs::metadata(&index_file).ok().map(|metadata| {
+            #[cfg(unix)]
+            let identity = std::os::unix::fs::MetadataExt::ino(&metadata);
+            #[cfg(not(unix))]
+            let identity = 0;
+            (metadata.len(), metadata.modified().ok(), identity)
+        });
+        let head = self.head();
+        let key: Key = (index_file, metadata, head.clone());
+        if cacheable {
+            let mut cache = CACHE.lock().unwrap();
+            if let Some(position) = cache.iter().position(|(cached, _)| *cached == key) {
+                // Keep recently used repositories, so walking many submodules each refresh stays cached.
+                let entry = cache.remove(position);
+                let links = entry.1.clone();
+                cache.push(entry);
+                return Ok(links);
+            }
+        }
+
         let index = self.git.read(&["ls-files", "--stage", "-z"])?;
-        let mut links = BTreeMap::<&str, Links>::new();
+        let mut links = BTreeMap::<String, Links>::new();
         for (meta, path) in records(&index) {
             let mut fields = meta.split(' ');
             if fields.next() != Some("160000") {
                 continue;
             }
             let Some(oid) = fields.next() else { continue };
-            let entry = links.entry(path).or_default();
+            let entry = links.entry(path.into()).or_default();
             match fields.next() {
                 Some("0") => entry.indexed = Some(oid.into()),
                 Some("2") => {
@@ -122,16 +148,30 @@ impl Repository {
                 _ => {}
             }
         }
-        let tree = if self.head().is_some() {
+        let tree = if head.is_some() {
             self.git.read(&["ls-tree", "-rz", "HEAD"])?
         } else {
             Vec::new()
         };
         for (meta, path) in records(&tree) {
             if let Some(oid) = meta.strip_prefix("160000 commit ") {
-                links.entry(path).or_default().recorded = Some(oid.into());
+                links.entry(path.into()).or_default().recorded = Some(oid.into());
             }
         }
+        if cacheable {
+            let mut cache = CACHE.lock().unwrap();
+            cache.retain(|(cached, _)| cached.0 != key.0);
+            cache.push((key, links.clone()));
+            if cache.len() > 128 {
+                cache.remove(0);
+            }
+        }
+        Ok(links)
+    }
+
+    /// Enumerate tracked gitlinks, including staged additions, deletions and conflict sides.
+    pub fn submodules(&self) -> Result<Vec<Submodule>> {
+        let links = self.gitlinks()?;
         if links.is_empty() {
             return Ok(Vec::new());
         }
@@ -177,6 +217,7 @@ impl Repository {
             .collect();
         let mut result = Vec::with_capacity(links.len());
         for (path, link) in links {
+            let path = path.as_str();
             if check_path(path).is_err() {
                 continue;
             }

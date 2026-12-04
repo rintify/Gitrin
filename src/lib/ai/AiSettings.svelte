@@ -5,6 +5,9 @@
   import * as ai from './api'
   import type { Harness, Model, Settings } from './api'
   import { reasons, unavailable } from '../ui/unavailable'
+  import { textInputAttributes } from '../ui/textInputAttributes'
+  import VirtualList from '../ui/VirtualList.svelte'
+  import { filterByText } from '../ui/textFilter'
 
   const harnessOptions = Object.entries(ai.harnessNames).map(([id, label]) => ({ value: id as Harness, label }))
   let settings = $state<Settings>()
@@ -14,6 +17,9 @@
   let error = $state('')
   let lastError = $state<string | null>(null)
   let repositories = $state.raw<[string, boolean][]>([])
+  let repositoryQuery = $state('')
+  const shownRepositories = $derived(filterByText(repositories, repositoryQuery, ([path]) => path))
+  let permissionList = $state<ReturnType<typeof VirtualList<[string, boolean]>>>()
   let saving = $state(false)
 
   async function close() {
@@ -96,13 +102,13 @@
     {/if}
     {#if repositories.length}
       <section class="permissions" aria-label="送信の許可">
-        {#each repositories as [path, allowed] (path)}
-          <div class="permission">
-            <span class="truncate" data-tooltip={path}>{path.replace(/[\\/]\.git$/, '')}</span>
-            <small>{allowed ? '許可' : '拒否'}</small>
-            <button class="quiet" {...unavailable(saving && reasons.saving)} onclick={() => forget(path)} data-tooltip="次回の生成時に確認する">解除</button>
-          </div>
-        {/each}
+        <!-- Keep the field while it filters, even after removals bring the count down -->
+        {#if repositories.length > 6 || repositoryQuery}
+          <input {...textInputAttributes} type="search" bind:value={() => repositoryQuery, value => { repositoryQuery = value; permissionList?.scrollToTop() }}
+            placeholder="リポジトリを検索" aria-label="リポジトリを検索" />
+        {/if}
+        <VirtualList bind:this={permissionList} class="permission-list" items={shownRepositories} rowHeight={32} key={([path]) => path} row={permission} />
+        {#if !shownRepositories.length}<p class="hint" role="status">該当するリポジトリがありません</p>{/if}
       </section>
     {/if}
     {#if lastError}<p class="hint diagnostic">直近のエラー<br />{lastError}</p>{/if}
@@ -114,14 +120,23 @@
   </div>
 </main>
 
+{#snippet permission([path, allowed]: [string, boolean])}
+  <div class="permission">
+    <span class="truncate" data-tooltip={path}>{path.replace(/[\\/]\.git$/, '')}</span>
+    <small>{allowed ? '許可' : '拒否'}</small>
+    <button class="quiet" {...unavailable(saving && reasons.saving)} onclick={() => forget(path)} data-tooltip="次回の生成時に確認する">解除</button>
+  </div>
+{/snippet}
+
 <style>
   main { height: 100%; overflow: auto; }
   .settings-content { display: flex; flex-direction: column; gap: 14px; min-height: 100%; padding: 22px; }
   .dialog-buttons { margin-top: auto; padding-top: 8px; }
   .toggle { display: flex; align-items: center; gap: 8px; }
   .hint { margin: 0; font-size: .85em; color: var(--muted); }
-  .permissions { display: grid; gap: 4px; }
-  .permission { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+  .permissions { display: grid; gap: 6px; }
+  .permissions :global(.permission-list) { max-height: min(40vh, 320px); overflow: auto; overscroll-behavior: contain; }
+  .permission { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; height: 32px; }
   .permission small { color: var(--muted); }
   .choices { display: flex; flex-wrap: wrap; gap: 10px; }
   .choices > div, .worktree-harness { min-width: 0; display: grid; gap: 5px; }

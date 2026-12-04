@@ -329,6 +329,10 @@ impl AppState {
             let families = state.families.lock().unwrap().clone();
             let mut shared_updates = HashMap::new();
             let mut family_updates = HashSet::new();
+            // One event can carry thousands of paths; notify each window once per event.
+            let mut window_updates = HashMap::<&String, bool>::new();
+            // Index, merge and rebase files of other worktrees live under `worktrees/`.
+            let mut worktree_updates = HashSet::new();
             for path in event.paths {
                 for (label, root) in &families {
                     if path.strip_prefix(root).is_ok_and(|relative| {
@@ -345,6 +349,9 @@ impl AppState {
                             || relative == Path::new("packed-refs")
                             || relative.starts_with("reftable")
                             || relative == Path::new("config");
+                        if relative.starts_with("worktrees") {
+                            worktree_updates.insert(label);
+                        }
                         if head
                             || relative.starts_with("worktrees")
                             || relative.starts_with("config")
@@ -357,13 +364,18 @@ impl AppState {
                             && !relative.starts_with("logs")
                             && path.starts_with(&repo.git_dir)
                         {
-                            let _ =
-                                app.emit_to(label, "repo-updated", relative == Path::new("HEAD"));
+                            *window_updates.entry(label).or_default() |= relative == Path::new("HEAD");
                         }
                     } else if path.starts_with(&repo.root) {
-                        let _ = app.emit_to(label, "repo-updated", false);
+                        window_updates.entry(label).or_default();
                     }
                 }
+            }
+            for label in worktree_updates {
+                let _ = app.emit_to(label.as_str(), "worktrees-updated", ());
+            }
+            for (label, history) in window_updates {
+                let _ = app.emit_to(label.as_str(), "repo-updated", history);
             }
             for (common, history) in shared_updates {
                 state.updated(&app, &common, history);

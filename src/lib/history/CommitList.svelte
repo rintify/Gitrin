@@ -7,13 +7,17 @@
   import Avatar from '../ui/Avatar.svelte'
   import Icon from '../ui/Icon.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
-  import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
+  import { createViewCrossfade, fadeView, reducedMotion, slideView, swipeRows } from '../ui/motion'
   import { remoteTipKey } from '../repositoryRefs'
 
+  type HistoryRow = { commit: Commit; index: number }
+  type PullWindow = { rows: HistoryRow[]; incoming: Set<string> }
+
   let { visible, tip, snapshot, communication, copyText, report, search, followTip = false, pushing = false,
-    aiOids, onready, onselection, onopen, onmenu, closeMenu, menu, waiting = $bindable(false) }: {
+    pulledHistory, aiOids, onready, onselection, onopen, onmenu, closeMenu, menu, waiting = $bindable(false) }: {
     visible: boolean; tip: string | null; snapshot: Snapshot; communication: boolean; copyText: CopyText
     report: (error: unknown) => void; search?: Search; followTip?: boolean; pushing?: boolean; aiOids?: Set<string>
+    pulledHistory?: { root: string; before: string | null; after: string }
     onready?: (root: string) => void; onselection?: (range: Commit[], cursorOid: string | null) => void; onopen?: (commit: Commit) => void
     onmenu?: (event: MouseEvent | KeyboardEvent, commit: Commit, beforeOpen: () => void) => void
     closeMenu?: () => void; menu?: { item: Commit; anchor?: Element | null } | null; waiting?: boolean
@@ -25,7 +29,7 @@
   let replacing = $state(false)
   let started = $state(false)
   let generation = 0
-  onDestroy(() => { generation++ })
+  onDestroy(() => { generation++; stopPullAnimation() })
   let anchor = $state(-1)
   let cursor = $state(-1)
   let list = $state<HTMLDivElement>()
@@ -35,11 +39,15 @@
   let key = ''
   let filterKey = ''
   let displayedTip: string | null = null
+  let displayedKey = ''
+  let pullWindow = $state.raw<PullWindow>()
+  let pullAnimations: Animation[] = []
   const crossfade = createViewCrossfade()
   let now = $state(Date.now())
   const rowHeight = 44
   const first = $derived(Math.max(0, Math.floor(scroll / rowHeight) - 6))
   const end = $derived(Math.min(items.length, first + Math.ceil(height / rowHeight) + 14))
+  const rows = $derived(pullWindow?.rows ?? items.slice(first, end).map((commit, offset) => ({ commit, index: first + offset })))
   const selected = $derived(items[cursor]?.oid ?? null)
   const remoteTips = $derived(remoteTipKey(snapshot.branches))
   // Without remote refs every commit is local. Until the first result arrives, status is unknown.
@@ -103,7 +111,10 @@
   })
 
   $effect(() => {
-    if (!visible) closeMenu?.()
+    if (!visible) {
+      closeMenu?.()
+      stopPullAnimation()
+    }
   })
 
   $effect(() => {
@@ -116,6 +127,7 @@
     if (changed === key) return
     key = changed
     untrack(() => {
+      stopPullAnimation()
       const preservePosition = mode === filterKey && !(followTip && !filter && head !== displayedTip)
       filterKey = mode
       closeMenu?.()
@@ -128,11 +140,57 @@
   })
 
   function load() {
-    if (loading || replacing || !started || next === null) return
+    if (loading || replacing || pullWindow || !started || next === null) return
     const filter = search?.query ? search : null
     if (key !== JSON.stringify([tip, filter, snapshot.root])) return
     loading = true
     void readPage(generation, next, tip, filter)
+  }
+
+  function pullPreview(commits: Commit[], root: string, head: string | null, filter: Search | null) {
+    const pull = pulledHistory
+    if (!pull || pull.root !== root || pull.after !== head || filter || !visible || !height || reducedMotion() ||
+        displayedKey !== JSON.stringify([pull.before, null, root])) return
+
+    // Keep at most one viewport of each kind. Any skipped new rows will be
+    // below the viewport when the slots have reached their full height.
+    const limit = Math.ceil(height / rowHeight)
+    const previous = new Set(items.map(commit => commit.oid))
+    const incoming = new Set<string>()
+    const rows: HistoryRow[] = []
+    let existing = 0
+    for (const [index, commit] of commits.entries()) {
+      if (previous.has(commit.oid)) {
+        if (existing === limit) continue
+        existing++
+      } else {
+        if (incoming.size === limit) continue
+        incoming.add(commit.oid)
+      }
+      rows.push({ commit, index })
+      if (existing === limit) break
+    }
+    if (!incoming.size) return
+    // A full page of incoming commits can put every existing row on a later page.
+    if (!existing && incoming.size === limit) {
+      rows.push(...items.slice(0, limit).map(commit => ({ commit, index: -1 })))
+    }
+    return { rows, incoming }
+  }
+
+  function stopPullAnimation() {
+    pullWindow = undefined
+    for (const animation of pullAnimations) animation.cancel()
+    pullAnimations = []
+  }
+
+  async function animatePull(preview: PullWindow) {
+    await tick()
+    if (pullWindow !== preview || !list) return
+    const incoming = Array.from(list.querySelectorAll<HTMLElement>('.pull-slot')).reverse()
+    pullAnimations = swipeRows(incoming, 200, 'in', rowHeight)
+    await Promise.allSettled(pullAnimations.map(animation => animation.finished))
+    if (pullWindow === preview) stopPullAnimation()
   }
 
   async function readPage(token: number, offset: number, head: string | null, filter: Search | null,
@@ -146,16 +204,23 @@
         const firstVisible = items[Math.floor(scroll / rowHeight)]?.oid
         const newTop = preservePosition ? page.commits.findIndex(commit => commit.oid === firstVisible) : -1
         const target = newTop < 0 ? 0 : newTop * rowHeight + scroll % rowHeight
-        crossfade(listRegion, list, () => {
+        const preview = pullPreview(page.commits, replacement.root, head, filter)
+        const update = () => {
           displayedTip = head
+          displayedKey = JSON.stringify([head, filter, replacement.root])
           items = page.commits
+          pullWindow = preview
           anchor = cursor = -1
           if (items.length) choose(Math.max(0, index))
           scroll = target
           next = page.next
           started = true
           void tick().then(() => { if (list && token === generation) list.scrollTop = target })
-        })
+        }
+        if (preview) {
+          update()
+          void animatePull(preview)
+        } else crossfade(listRegion, list, update)
       } else {
         items = [...items, ...page.commits]
         next = page.next
@@ -208,22 +273,26 @@
 
     <div class="commit-list-body loading-region motion-region" bind:this={listRegion} aria-busy={loading}>
       <LoadingSpinner pending={replacing} label="コミット履歴を読み込み中" />
-      <div class="commit-scroll" bind:this={list} bind:clientHeight={height} onscroll={event => {
+      <div class="commit-scroll" class:pulling={pullWindow !== undefined} style:--commit-row-height={rowHeight + 'px'}
+        bind:this={list} bind:clientHeight={height} onscroll={event => {
         const element = event.currentTarget
         scroll = element.scrollTop
+        if (scroll > 0 && pullWindow) stopPullAnimation()
         closeMenu?.()
         if (scroll + element.clientHeight >= element.scrollHeight - rowHeight * 10) void load()
       }}>
         {#if searchError}<div class="empty compact" role="alert" transition:slideView>{searchError}</div>{/if}
-        {#if items.length}<div inert={replacing} style:padding-top={first * rowHeight + 'px'} style:padding-bottom={Math.max(0, items.length - end) * rowHeight + 'px'}>
-          {#each items.slice(first, end) as commit, offset (commit.oid)}
-            {@const index = first + offset}
-            {@const chosen = index >= lower && index <= upper}
+        {#if items.length}<div inert={replacing || !!pullWindow}
+          style:padding-top={(pullWindow ? 0 : first) * rowHeight + 'px'}
+          style:padding-bottom={Math.max(0, items.length - (pullWindow?.rows.length ?? end)) * rowHeight + 'px'}>
+          {#each rows as { commit, index } (commit.oid)}
+            {@const chosen = index >= 0 && index >= lower && index <= upper}
             {@const message = commit.title || 'メッセージなし'}
             {@const isLocal = isUnpushed(commit.oid)}
             {@const spinning = isLocal && (pushing || checkingAfterPush)}
             {@const markLabel = isLocal ? spinning ? 'Push 中' : 'ローカルコミット' : undefined}
-            <div class="commit-row" class:active={chosen} class:current={cursor === index} style:height={rowHeight + 'px'}>
+            <div class="commit-row" class:pull-slot={pullWindow?.incoming.has(commit.oid)}
+              class:active={chosen} class:current={chosen && cursor === index}>
               <button type="button" class="commit-main quiet"
                 aria-pressed={chosen} aria-haspopup={onmenu ? 'menu' : undefined} aria-expanded={onmenu ? menu?.item.oid === commit.oid : undefined}
                 data-index={index} title={message}
@@ -263,7 +332,9 @@
 <style>
   .commit-list-body { min-height: 0; flex: 1; display: flex; }
   .commit-scroll { overflow: auto; flex: 1; padding-bottom: var(--history-list-bottom-space, 0px); }
-  .commit-row { display: flex; align-items: center; }
+  .commit-scroll.pulling { overflow-x: hidden; overflow-anchor: none; }
+  .commit-row { display: flex; align-items: center; height: var(--commit-row-height); }
+  .pull-slot { overflow: clip; align-items: start; }
   .ai-icon { flex: none; display: grid; place-items: center; color: var(--accent-hover); }
   .ai-icon :global(svg) { animation: ai-pulse 1.4s ease-in-out infinite alternate; }
   @keyframes ai-pulse { from { opacity: .45; transform: scale(.82); } to { opacity: 1; transform: scale(1); } }
@@ -271,7 +342,7 @@
   .commit-row:hover { background: var(--surface); }
   .commit-row.active:hover { background: var(--selection-strong); }
   .commit-row.current { box-shadow: inset 2px 0 var(--accent); }
-  .commit-main { flex: 1; height: 100%; gap: 9px; padding: 0 11px 0 12px; border-radius: 0; text-align: left; }
+  .commit-main { flex: 1; height: var(--commit-row-height); gap: 9px; padding: 0 11px 0 12px; border-radius: 0; text-align: left; }
   .commit-main:hover:not(:disabled), .commit-main:active:not(:disabled) { background: transparent; }
   .commit-description { flex: 1; min-width: 0; display: grid; gap: 2px; }
   .commit-description small { color: var(--muted); font-size: 10px; font-weight: 400; }

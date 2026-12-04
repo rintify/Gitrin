@@ -10,6 +10,20 @@ const duration = () => reducedMotion() ? 0 : motionDuration
 export const fadeView = (node: Element) => fade(node, { duration: duration() })
 export const slideView = (node: Element) => slide(node, { duration: duration() })
 export const flyView = (node: Element, { x = 0, y = 0 } = {}) => fly(node, { x, y, duration: duration() })
+
+export function swipeRows(nodes: readonly HTMLElement[], total: number, direction: 'in' | 'out',
+  height?: number) {
+  const gaps = Math.max(0, nodes.length - 1)
+  const stagger = Math.min(35, total * .4 / Math.max(1, gaps))
+  const duration = total - gaps * stagger
+  const shown = { transform: 'translateX(0)', opacity: 1, ...(height === undefined ? {} : { height: height + 'px' }) }
+  const hidden = { transform: 'translateX(100%)', opacity: 0, ...(height === undefined ? {} : { height: '0px' }) }
+  const entering = direction === 'in'
+  return nodes.map((node, index) => node.animate(entering ? [hidden, shown] : [shown, hidden], {
+    duration, delay: index * stagger, easing: entering ? 'ease-out' : 'ease-in', fill: 'both',
+  }))
+}
+
 export const scaleOverlay = (_node: Element) => ({
   duration: reducedMotion() ? 0 : overlayMotionDuration,
   // Ease the shared scale so closing reverses the opening curve.

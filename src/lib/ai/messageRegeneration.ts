@@ -20,7 +20,7 @@ export function regenerationKey({ root, branch, oid }: RegenerationTarget) {
   return JSON.stringify([root, branch, oid])
 }
 
-export async function startRegeneration(target: RegenerationTarget) {
+export async function startRegeneration(target: RegenerationTarget, onStarted: () => void) {
   const key = regenerationKey(target)
   const previous = get(messageRegenerations).get(key)
   if (previous?.pending) return
@@ -28,7 +28,7 @@ export async function startRegeneration(target: RegenerationTarget) {
   messageRegenerations.update(tasks => tasks.set(key, { pending: true, draft: previous?.draft }))
   const result: Regeneration = { pending: false, draft: previous?.draft }
   try {
-    const draft = await regenerateMessage(target.root, target.branch, target.oid)
+    const draft = await regenerateMessage(target.root, target.branch, target.oid, onStarted)
     if (draft) result.draft = draft
   } catch (reason) {
     result.error = String(reason)

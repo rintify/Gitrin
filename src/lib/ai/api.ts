@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import type { Draft } from '../api'
 
 export type Harness = 'codex' | 'claude'
@@ -33,8 +33,8 @@ export const openHarness = (path: string) => invoke<void>('open_worktree_harness
 export const jobs = () => invoke<Job[]>('ai_jobs')
 export const cancelJob = (id: number) => invoke<void>('cancel_ai_job', { id })
 
-export const regenerateMessage = (root: string, branch: string, oid: string) =>
-  invoke<Draft | null>('regenerate_message', { root, branch, oid })
+export const regenerateMessage = (root: string, branch: string, oid: string, onStarted: () => void) =>
+  invoke<Draft | null>('regenerate_message', { root, branch, oid, onStarted: new Channel<null>(onStarted) })
 
 export const answerPrompt = (id: number, kind: PromptKind, decision: Decision) =>
   invoke<void>('answer_ai_prompt', { id, kind, decision })

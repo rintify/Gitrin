@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import { get } from 'svelte/store'
   import { clearRegeneration, messageRegenerations, regenerationKey, startRegeneration } from '../ai/messageRegeneration'
   import EnterShortcut from '../ui/EnterShortcut.svelte'
   import type { CommitDialogRequest } from '../ui/dialog'
@@ -29,10 +30,14 @@
     body = draft.body
   })
 
+  function close() {
+    if (get(commitDialog) === request) commitDialog.set(null)
+  }
+
   function cancel() {
     if (submitting) return
     request.cancel?.({ title, body })
-    commitDialog.set(null)
+    close()
   }
 
   async function submit() {
@@ -40,7 +45,7 @@
     submitting = true
     try {
       if (await request.submit({ title, body }, branchName.trim())) {
-        if ($commitDialog === request) commitDialog.set(null)
+        close()
         if (target) clearRegeneration(target)
       }
     } finally {
@@ -49,7 +54,7 @@
   }
 
   function regenerate() {
-    if (target && communication && !locked) void startRegeneration(target)
+    if (target && communication && !locked) void startRegeneration(target, close)
   }
 </script>
 

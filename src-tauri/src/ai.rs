@@ -26,6 +26,7 @@ use std::{
 };
 use tauri::{
     async_runtime::{channel, Sender},
+    ipc::Channel,
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
 
@@ -206,6 +207,11 @@ struct MessageTarget {
     oid: String,
 }
 
+struct ManualGeneration {
+    result: Sender<Result<Option<Draft>>>,
+    on_started: Channel<()>,
+}
+
 struct Job {
     worktree: OpenWorktree,
     target: MessageTarget,
@@ -216,7 +222,7 @@ struct Job {
     prompt: Option<Prompt>,
     answer: Option<Decision>,
     cancel: Arc<AtomicBool>,
-    draft_result: Option<Sender<Result<Option<Draft>>>>,
+    manual: Option<ManualGeneration>,
 }
 
 #[derive(Serialize)]
@@ -279,7 +285,7 @@ impl AiState {
         owner: &str,
         worktree: OpenWorktree,
         target: MessageTarget,
-        draft_result: Option<Sender<Result<Option<Draft>>>>,
+        manual: Option<ManualGeneration>,
     ) -> Result<()> {
         let ticket = network_ticket()?;
         let common = worktree.repo.common.clone();
@@ -290,7 +296,7 @@ impl AiState {
         if denied {
             return Err("このリポジトリの AI 送信は拒否されています".into());
         }
-        if draft_result.is_none() && !state.settings.enabled {
+        if manual.is_none() && !state.settings.enabled {
             return Err("AI 自動生成はオフです".into());
         }
         let start = state.running.insert(common.clone());
@@ -309,7 +315,7 @@ impl AiState {
                 prompt: None,
                 answer: None,
                 cancel: Arc::new(AtomicBool::new(false)),
-                draft_result,
+                manual,
             },
         );
         drop(state);
@@ -330,6 +336,7 @@ pub async fn regenerate_message(
     root: PathBuf,
     branch: String,
     oid: String,
+    on_started: Channel<()>,
 ) -> Result<Option<Draft>> {
     check_oid(&oid)?;
     let worktree = state.require_worktree(window.label())?;
@@ -343,7 +350,10 @@ pub async fn regenerate_message(
         window.label(),
         worktree,
         MessageTarget { branch, oid },
-        Some(sender),
+        Some(ManualGeneration {
+            result: sender,
+            on_started,
+        }),
     )?;
     result.recv().await.unwrap_or(Ok(None))
 }
@@ -369,7 +379,7 @@ fn run_queue(app: AppHandle, common: PathBuf) {
                 job.settings.clone(),
                 job.cancel.clone(),
                 job.ticket,
-                job.draft_result.is_some(),
+                job.manual.is_some(),
             )
         };
         changed(&app);
@@ -383,8 +393,8 @@ fn run_queue(app: AppHandle, common: PathBuf) {
             } else {
                 generated
             };
-            if let Some(sender) = job.draft_result {
-                let _ = sender.try_send(result);
+            if let Some(manual) = job.manual {
+                let _ = manual.result.try_send(result);
             }
             changed(&app);
             continue;
@@ -398,7 +408,7 @@ fn run_queue(app: AppHandle, common: PathBuf) {
         let updated = match result {
             Ok(oids) => {
                 for job in state.jobs.values_mut().filter(|job| {
-                    job.draft_result.is_none()
+                    job.manual.is_none()
                         && job.worktree.repo.common == common
                         && job.target.branch == target.branch
                 }) {
@@ -436,7 +446,7 @@ fn confirm(app: &AppHandle, id: u64, prompt: Prompt) -> Decision {
     loop {
         let enabled = state.settings.enabled;
         let job = state.jobs.get_mut(&id).unwrap();
-        if (!enabled && job.draft_result.is_none())
+        if (!enabled && job.manual.is_none())
             || job.cancel.load(Ordering::Acquire)
             || !network_active(job.ticket)
             || app.get_webview_window(&job.owner).is_none()
@@ -519,11 +529,19 @@ fn generate_message(
         return Ok(None);
     }
     let ai = app.state::<AiState>();
-    {
+    let on_started = {
         let state = ai.0.lock().unwrap();
-        if !state.settings.enabled && state.jobs[&id].draft_result.is_none() {
+        let manual = state.jobs[&id].manual.as_ref();
+        if cancel.load(Ordering::Acquire)
+            || !network_active(ticket)
+            || (!state.settings.enabled && manual.is_none())
+        {
             return Ok(None);
         }
+        manual.map(|manual| manual.on_started.clone())
+    };
+    if let Some(on_started) = on_started {
+        let _ = on_started.send(());
     }
     cli::generate(&program, settings, input, cancel, ticket).map(Some)
 }
@@ -687,7 +705,7 @@ pub fn ai_jobs(window: WebviewWindow, state: State<'_, AiState>) -> Vec<JobView>
             model: job.settings.model.clone(),
             phase: job.phase,
             prompt: job.prompt.clone().filter(|_| job.owner == window.label()),
-            manual: job.draft_result.is_some(),
+            manual: job.manual.is_some(),
         })
         .collect()
 }

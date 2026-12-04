@@ -67,6 +67,8 @@
   let progress = 0
   let size = $state.raw<Point>({ x: 0, y: 0 })
   let layoutReady = $state(false)
+  let awaitingLayoutView = $state(false)
+  let placedGraph = false
   let empty = $state(false)
   let loading = $state(false)
   let switchingWorktree = $state(false)
@@ -370,8 +372,18 @@
     })
   })
   $effect(() => {
-    if (!visible || !layoutReady || (empty && !loading) || !width || !height) return
-    updateGraphView()
+    if (!visible || !layoutReady || !width || !height) return
+    if (awaitingLayoutView) untrack(() => {
+      if (!placedGraph) {
+        // Balance the margins around the lanes and their labels in the first view.
+        camera = { ...camera, x: Math.max(0, (width - size.x - graphOrigin.x) / 2) }
+        placedGraph = true
+      }
+      layoutView = requestGraphView()
+      awaitingLayoutView = false
+      resumeGraphActions()
+    })
+    else if (!empty || loading) updateGraphView()
   })
   $effect(() => {
     if (!visible || !layoutReady || loading || deletion || pendingSeek || !expandedFolds.length || !width || !height) return
@@ -393,6 +405,11 @@
     if (oids.length) untrack(() => { void loadLabels(oids) })
   })
   function send(message: GraphRequest) { worker?.postMessage(message) }
+
+  function resumeGraphActions() {
+    if (pendingSeek) send({ kind: 'locate', id: pendingSeek.id, key: pendingSeek.key })
+    if (deletion?.plan) sendDeletion(deletion.id, deletion.branch.reference, deletion.plan)
+  }
 
   function updateGraphView() {
     const { x, y, scale } = camera
@@ -489,6 +506,7 @@
     viewActionId = 0
     expandedFolds = []
     layoutReady = false
+    awaitingLayoutView = false
     loading = true
     loadingLabels = false
     if (switchedWorktree || !squash) operation = null
@@ -514,6 +532,7 @@
         bounds = undefined
         size = data.size
         layoutReady = true
+        awaitingLayoutView = !data.empty
         if (data.empty) {
           empty = true
           loading = false
@@ -521,11 +540,8 @@
           applyGraph({ nodes: [], strokes: [] }, true, current)
           firstView = false
           markReady()
-        } else {
-          layoutView = requestGraphView()
+          resumeGraphActions()
         }
-        if (pendingSeek) send({ kind: 'locate', id: pendingSeek.id, key: pendingSeek.key })
-        if (deletion?.plan) sendDeletion(deletion.id, deletion.branch.reference, deletion.plan)
       } else if (data.kind === 'view') {
         const actionReply = data.id === viewActionId
         if (actionReply) viewActionId = 0
@@ -710,7 +726,7 @@
     arrived = undefined
     pendingSeek = { id: ++seekId, key, select, target }
     locating = true
-    if (layoutReady) send({ kind: 'locate', id: seekId, key })
+    if (layoutReady && !awaitingLayoutView) send({ kind: 'locate', id: seekId, key })
   }
 
   function cancelSeek() {

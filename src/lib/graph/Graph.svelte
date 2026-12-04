@@ -29,8 +29,6 @@
   import CopyButton from '../ui/CopyButton.svelte'
   import Avatar from '../ui/Avatar.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
-  import Dropdown from '../ui/Dropdown.svelte'
-  import Manage from '../worktrees/Manage.svelte'
   import { worktreeRemovalState } from '../worktrees/removeWorktree'
   import WorktreeForm from '../worktrees/WorktreeForm.svelte'
   import Modal from '../ui/Modal.svelte'
@@ -47,7 +45,6 @@
     report: (error: unknown) => void; locate: GraphLocation | null; onready?: (root: string) => void
   } = $props()
 
-  let manage = $state<'branches' | 'trees' | null>(null)
   let editingBranch = $state.raw<Branch | null>(null)
   let branchRename: { from: string; to: string } | undefined
   let worktreeSource = $state.raw<Branch | null>(null)
@@ -990,7 +987,6 @@
 
   async function startDeletion(branch: Branch) {
     if (busy || deletion) return
-    manage = null
     inspector = false
     operation = null
     cancelSeek()
@@ -1489,20 +1485,8 @@
       <div class="graph-navigation" transition:slideView>
         <GraphJump branches={snapshot.branches} {worktrees} root={snapshot.root} selectedBranch={selectedBranch?.reference} {selectedWorktree} {jump} />
       </div>
-      <div class="graph-management" transition:slideView><Dropdown icon="branch" label="管理" title="ブランチとワークツリー" items={[
-        { label: 'ブランチ管理', icon: 'branch', action: () => manage = 'branches' },
-        { label: 'ワークツリー管理', icon: 'worktree', action: () => manage = 'trees' },
-      ]} /></div>
     {/if}
     <div class="graph-controls" aria-label="グラフの表示操作">
-      <button class="quiet graph-zoom" data-tooltip="縮小 · グラフにフォーカスして -" aria-label="縮小" onclick={() => changeZoom(1 / 1.2)}>
-        <Icon name="minus" /><kbd class="shortcut" aria-hidden="true">−</kbd>
-      </button>
-      <button class="zoom-value quiet" data-tooltip="100% に戻す" onclick={() => changeZoom(1 / camera.scale)}>{Math.round(camera.scale * 100)}%</button>
-      <button class="quiet graph-zoom" data-tooltip="拡大 · グラフにフォーカスして + または =" aria-label="拡大" onclick={() => changeZoom(1.2)}>
-        <Icon name="plus" /><kbd class="shortcut" aria-hidden="true">+</kbd>
-      </button>
-      <span class="divider"></span>
       <button class="quiet" disabled={!headKey || locating || !!deletion} data-tooltip="現在の HEAD を表示" onclick={() => { if (headKey) seek(headKey) }}><Icon name="target" />HEAD</button>
     </div>
     {#if snapshot.remotes.length}
@@ -1592,13 +1576,6 @@
   {/if}
 </div>
 
-{#if manage && visible}
-  <Modal title={manage === 'trees' ? 'ワークツリー' : 'ローカルブランチ'}
-    icon={manage === 'trees' ? 'worktree' : 'branch'} wide onclose={() => manage = null}>
-    <Manage {snapshot} mode={manage} {run} {busy} {openWorktree} {copyText} onRemoveWorktree={removeWorktree}
-      onEditBranch={branch => editingBranch = branch} onDeleteBranch={startDeletion} close={() => manage = null} />
-  </Modal>
-{/if}
 {#if editingBranch && visible}
   {#key editingBranch}
     <BranchEditDialog branch={editingBranch} branches={snapshot.branches} {busy} onedit={editBranch} onclose={() => editingBranch = null} />
@@ -1617,7 +1594,6 @@
     background: radial-gradient(120% 80% at 50% -10%, #0c1220 0%, #05070b 55%, #000 100%); }
   .graph-canvas-region { position: relative; flex: 1; min-height: 0; }
   .graph-viewport { --dimmed-opacity: .3; position: absolute; inset: 0; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; cursor: grab; }
-  .graph-zoom { gap: 4px; padding-inline: 6px; }
   .graph-viewport.dragging, .graph-viewport.dragging :global(button) { cursor: grabbing; }
   canvas, .world { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   /* A GPU-blurred copy of the visible edges gives every lane a soft neon halo. */
@@ -1748,7 +1724,6 @@
   .graph-mode button { color: inherit; }
   .graph-mode button:hover { background: rgb(255 255 255 / .1); }
   .graph-bottom { position: absolute; bottom: 13px; left: 13px; display: grid; justify-items: start; gap: 8px; pointer-events: none; }
-  .graph-management { pointer-events: auto; }
   .graph-navigation { display: flex; flex-wrap: wrap; gap: 6px; pointer-events: auto; }
   .worktree-form { padding: 16px 20px 20px; width: min(480px, 85vw); }
   .worktree-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 12px; overflow-wrap: anywhere; }
@@ -1761,8 +1736,6 @@
   .graph-controls button { border-radius: 7px; }
   .graph-bottom :global(.dropdown-trigger) { border-radius: 8px; }
   .graph-bottom :global(.dropdown-trigger:hover:not(:disabled)) { background: rgb(40 44 54 / .8); }
-  .graph-controls .divider { margin: 0 3px; height: 17px; }
-  .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }
   .graph-hint { padding: 4px 9px; border-radius: 999px; color: #9aa3b2; font-size: 11px; }
   .graph-empty { position: absolute; inset: 0; pointer-events: none; }
   .resize-panel { position: absolute; top: 2px; right: 5px; z-index: 3; }

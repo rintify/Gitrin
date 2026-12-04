@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export type PulledHistory = { root: string; before: string; after: string }
+</script>
+
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
   import * as api from '../api'
@@ -17,7 +21,7 @@
     pulledHistory, aiOids, onready, onselection, onopen, onmenu, closeMenu, menu, waiting = $bindable(false) }: {
     visible: boolean; tip: string | null; snapshot: Snapshot; communication: boolean; copyText: CopyText
     report: (error: unknown) => void; search?: Search; followTip?: boolean; pushing?: boolean; aiOids?: Set<string>
-    pulledHistory?: { root: string; before: string | null; after: string }
+    pulledHistory?: PulledHistory
     onready?: (root: string) => void; onselection?: (range: Commit[], cursorOid: string | null) => void; onopen?: (commit: Commit) => void
     onmenu?: (event: MouseEvent | KeyboardEvent, commit: Commit, beforeOpen: () => void) => void
     closeMenu?: () => void; menu?: { item: Commit; anchor?: Element | null } | null; waiting?: boolean
@@ -149,8 +153,8 @@
 
   function pullPreview(commits: Commit[], root: string, head: string | null, filter: Search | null) {
     const pull = pulledHistory
-    if (!pull || pull.root !== root || pull.after !== head || filter || !visible || !height || reducedMotion() ||
-        displayedKey !== JSON.stringify([pull.before, null, root])) return
+    if (!pull || pull.root !== root || pull.after !== head || !visible || !height || reducedMotion() ||
+        (filter && scroll > 0) || displayedKey !== JSON.stringify([pull.before, filter, root])) return
 
     // Keep at most one viewport of each kind. Any skipped new rows will be
     // below the viewport when the slots have reached their full height.
@@ -203,11 +207,11 @@
         const index = preservePosition ? page.commits.findIndex(commit => commit.oid === selected) : -1
         const firstVisible = items[Math.floor(scroll / rowHeight)]?.oid
         const newTop = preservePosition ? page.commits.findIndex(commit => commit.oid === firstVisible) : -1
-        const target = newTop < 0 ? 0 : newTop * rowHeight + scroll % rowHeight
         const preview = pullPreview(page.commits, replacement.root, head, filter)
+        const target = preview || newTop < 0 ? 0 : newTop * rowHeight + scroll % rowHeight
         const update = () => {
           displayedTip = head
-          displayedKey = JSON.stringify([head, filter, replacement.root])
+          displayedKey = key
           items = page.commits
           pullWindow = preview
           anchor = cursor = -1

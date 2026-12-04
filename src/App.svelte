@@ -13,6 +13,7 @@
   import { confirmDiscard } from './lib/changes/confirmDiscard'
   import { editedResolutionPaths, isEmptyPick } from './lib/changes/conflictState'
   import Timeline from './lib/history/Timeline.svelte'
+  import type { PulledHistory } from './lib/history/CommitList.svelte'
   import { jobs, type Job } from './lib/ai/api'
   import AiPrompt from './lib/ai/AiPrompt.svelte'
   import Graph from './lib/graph/Graph.svelte'
@@ -55,7 +56,7 @@
   let leavingPage = $state<Page>()
   const loadedPages = new Set<Page>(['Changes'])
   let historySearch = $state.raw<Search>({ kind: 'text', query: '' })
-  let pulledHistory = $state.raw<{ root: string; before: string | null; after: string }>()
+  let pulledHistory = $state.raw<PulledHistory>()
   let searchRequested = false
   let searchTask = Promise.resolve()
   let communication = $state(false)
@@ -374,7 +375,7 @@
   }
 
   async function refresh({ committedRoot, pulled }: {
-    committedRoot?: string; pulled?: { root: string; before: string | null }
+    committedRoot?: string; pulled?: Omit<PulledHistory, 'after'>
   } = {}) {
     const token = ++request
     try {
@@ -545,7 +546,7 @@
     }
     if (action.kind !== 'discard_all') log(label + ' を開始')
     let committedRoot: string | undefined
-    let pulled: { root: string; before: string | null } | undefined
+    let pulled: Omit<PulledHistory, 'after'> | undefined
 
     try {
       if (action.kind === 'continue') {
@@ -607,8 +608,8 @@
         committedRoot = root
         commitDialog.set(null)
       }
-      if (action.kind === 'pull' && result.outcome.kind === 'completed' && root) {
-        pulled = { root, before: previousHead ?? null }
+      if (action.kind === 'pull' && result.outcome.kind === 'completed' && root && previousHead) {
+        pulled = { root, before: previousHead }
       }
       if (action.kind === 'commit_new_branch' && root) {
         branchCommitResult = { name: action.name, root, head: action.head, branch: action.branch, notice: result.notice }

@@ -3,7 +3,7 @@
   import type { Action, Commit, Draft, Search, Snapshot } from '../api'
   import { copyMenuItem, type CopyText } from '../clipboard'
   import { commitDialog } from '../ui/dialog'
-  import CommitList from './CommitList.svelte'
+  import CommitList, { type PulledHistory } from './CommitList.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Icon from '../ui/Icon.svelte'
   import { fadeView } from '../ui/motion'
@@ -13,7 +13,7 @@
 
   let { visible, pushing, pulledHistory, communication, search, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
     visible: boolean; pushing: boolean; communication: boolean; search: Search
-    pulledHistory?: { root: string; before: string | null; after: string }
+    pulledHistory?: PulledHistory
     aiOids: Set<string>
     onsearch: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void
     onsearchpath: (path: string) => void; onclearsearch: () => void

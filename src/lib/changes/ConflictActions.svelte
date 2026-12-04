@@ -2,9 +2,10 @@
   import type { Branch, ConflictSide } from '../api'
   import type { ConflictControl } from '../diff/diffModel'
   import Icon from '../ui/Icon.svelte'
+  import { pendingUnavailable, type Reason } from '../ui/unavailable'
 
   let { control, branch, branches, busy, choose, edit }: {
-    control: ConflictControl; branch: string; branches: Branch[]; busy: boolean
+    control: ConflictControl; branch: string; branches: Branch[]; busy: Reason
     choose: (index: number, side: ConflictSide) => void
     edit: (index: number, open: boolean) => void
   } = $props()
@@ -28,11 +29,11 @@
   競合 {control.block + 1}{control.choosing ? ' · ' + current + ' → ' + incoming : ' · ' + adopted + 'を採用済み'}
 </strong>
 {#if control.choosing}
-  <button class="quiet action tone-conflict" aria-disabled={busy || undefined} onclick={() => { if (!busy) choose(control.block, 'current') }}>取り込まない</button>
-  <button class="quiet tone-conflict" aria-disabled={busy || undefined} onclick={() => { if (!busy) choose(control.block, 'incoming') }}>取り込む</button>
-  {#if control.choice}<button class="quiet" aria-disabled={busy || undefined} onclick={() => { if (!busy) edit(control.block, false) }}>閉じる</button>{/if}
+  <button class="quiet action tone-conflict" {...pendingUnavailable(busy)} onclick={() => { if (!busy) choose(control.block, 'current') }}>取り込まない</button>
+  <button class="quiet tone-conflict" {...pendingUnavailable(busy)} onclick={() => { if (!busy) choose(control.block, 'incoming') }}>取り込む</button>
+  {#if control.choice}<button class="quiet" {...pendingUnavailable(busy)} onclick={() => { if (!busy) edit(control.block, false) }}>閉じる</button>{/if}
 {:else}
-  <button class="quiet action" aria-disabled={busy || undefined} onclick={() => { if (!busy) edit(control.block, true) }}>選び直す</button>
+  <button class="quiet action" {...pendingUnavailable(busy)} onclick={() => { if (!busy) edit(control.block, true) }}>選び直す</button>
 {/if}
 
 <style>

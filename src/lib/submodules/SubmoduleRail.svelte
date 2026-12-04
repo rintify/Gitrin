@@ -7,9 +7,10 @@
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
   import { fadeView, motionDuration, reducedMotion } from '../ui/motion'
   import { submoduleStates, type Family, type Submodule } from './api'
+  import { unavailable, type Reason } from '../ui/unavailable'
 
   let { family, busy, select, actions }: {
-    family: Family; busy: boolean
+    family: Family; busy: Reason
     select: (root: string, module?: Submodule) => void
     actions: (root: string, module?: Submodule) => MenuItem[]
   } = $props()
@@ -77,7 +78,7 @@
       <button data-module-tab type="button" class="module-tab quiet" class:root-tab={!module} data-tooltip={title}
         aria-label={[label, ...states.map(state => state.label)].join(' · ')}
         aria-current={root === family.current ? 'true' : undefined} aria-haspopup="menu"
-        aria-expanded={menu?.root === root} disabled={busy}
+        aria-expanded={menu?.root === root} {...unavailable(busy)}
         onclick={event => root === family.current ? open(event, root) : select(root, module)}
         oncontextmenu={event => open(event, root)} onkeydown={event => keys(event, root)}>
         <span class="module-name">{label}</span>

@@ -1,12 +1,13 @@
 <script lang="ts">
   import Icon from './Icon.svelte'
-  let { checked, label, title = label, planned = false, disabled = false, pending = false, onclick }: {
-    checked: boolean | 'mixed'; label: string; title?: string; planned?: boolean; disabled?: boolean; pending?: boolean; onclick: () => unknown
+  import { pendingUnavailable, reasons, unavailable, type Reason } from './unavailable'
+  let { checked, label, title = label, planned = false, disabled, pending = false, onclick }: {
+    checked: boolean | 'mixed'; label: string; title?: string; planned?: boolean; disabled?: Reason; pending?: boolean; onclick: () => unknown
   } = $props()
 </script>
 
-<button type="button" class="check-button" class:planned role="checkbox" aria-checked={checked} aria-label={label} data-tooltip={title} {disabled}
-  aria-disabled={pending || undefined} onclick={() => { if (!pending) onclick() }}>
+<button type="button" class="check-button" class:planned role="checkbox" aria-checked={checked} aria-label={label} data-tooltip={title}
+  {...disabled ? unavailable(disabled) : pendingUnavailable(pending && reasons.staging)} onclick={() => { if (!pending) onclick() }}>
   <span class="mark" class:shown={checked}><Icon name={checked === 'mixed' ? 'minus' : 'check'} size={12} /></span>
 </button>
 

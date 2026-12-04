@@ -2,6 +2,7 @@ import { checkHistoryRewrite, shortRef, type Commit, type Draft, type HistoryTar
 import { remoteTipKey } from '../repositoryRefs'
 import { askConfirm, commitDialog } from '../ui/dialog'
 import type { MenuItem } from '../ui/MenuPanel.svelte'
+import { reasonOf, reasons } from '../ui/unavailable'
 
 export type HistoryContext = { root: string; expected: HistoryTarget }
 
@@ -45,22 +46,25 @@ export function createHistoryEdits(
     return false
   }
 
-  function canEdit(oid: string) {
+  /** Why the commit's history cannot be rewritten now, or undefined when it can. */
+  function editBlocked(oid: string) {
     const { snapshot, busy } = current()
-    return !busy && !snapshot.operation && permission?.oid === oid && !permission.reason
+    return reasonOf(busy && reasons.busy, !!snapshot.operation && reasons.operation(snapshot.operation),
+      permission?.oid !== oid && '履歴を変更できるか確認中です', permission?.reason)
   }
 
-  function rewriteError(oid: string) {
-    return permission?.oid === oid ? permission.reason || undefined : undefined
+  function canEdit(oid: string) {
+    return !editBlocked(oid)
   }
 
   function undoItem(oid: string, load: (oid: string) => Commit | Promise<Commit>): MenuItem {
     // The menu closes before its action runs, so keep the permission used to enable this item.
     const context = target()
-    const allowed = oid === context?.expected.head && canEdit(oid)
+    const blocked = reasonOf(oid !== context?.expected.head && '取り消せるのは最新のコミットだけです', editBlocked(oid))
+    const allowed = !blocked
     return {
       label: '直前のコミットを取り消す', term: 'Undo', icon: 'undo', tone: 'change',
-      title: rewriteError(oid), disabled: !allowed,
+      disabled: blocked,
       action: async () => {
         if (!allowed || !context || !validate(context)) return
         try {
@@ -98,5 +102,5 @@ export function createHistoryEdits(
     })
   }
 
-  return { target, matches, validate, canEdit, rewriteError, undoItem, squash }
+  return { target, matches, validate, canEdit, editBlocked, undoItem, squash }
 }

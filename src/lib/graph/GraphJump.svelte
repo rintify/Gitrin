@@ -26,5 +26,5 @@
     })))
 </script>
 
-<Dropdown icon="branch" label="ブランチ" title="ブランチの位置へ移動" items={branchItems} disabled={!branchItems.length} search="ブランチを検索" />
-<Dropdown icon="worktree" label="ワークツリー" title="ワークツリーの位置へ移動" items={worktreeItems} disabled={!worktreeItems.length} search="ワークツリーを検索" />
+<Dropdown icon="branch" label="ブランチ" title="ブランチの位置へ移動" items={branchItems} disabled={!branchItems.length && 'ブランチがありません'} search="ブランチを検索" />
+<Dropdown icon="worktree" label="ワークツリー" title="ワークツリーの位置へ移動" items={worktreeItems} disabled={!worktreeItems.length && 'ワークツリーがありません'} search="ワークツリーを検索" />

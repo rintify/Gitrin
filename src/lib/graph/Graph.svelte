@@ -29,12 +29,13 @@
   import CopyButton from '../ui/CopyButton.svelte'
   import Avatar from '../ui/Avatar.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
-  import { worktreeRemovalState } from '../worktrees/removeWorktree'
+  import { worktreeRemovalBlocked, worktreeRemovalState } from '../worktrees/removeWorktree'
   import WorktreeForm from '../worktrees/WorktreeForm.svelte'
   import Modal from '../ui/Modal.svelte'
   import { fadeView, flyView, motionDuration, reducedMotion, scaleOverlay, slideView } from '../ui/motion'
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
+  import { reasonOf, reasons, unavailable } from '../ui/unavailable'
 
   let { visible, snapshot, draft, communication, busy, run, report, locate, onready, openWorktree, showWorktreeChanges, onsearchpath, copyText }: {
     visible: boolean; snapshot: Snapshot; draft: Draft; communication: boolean; busy: boolean; run: RunAction
@@ -830,8 +831,15 @@
     else choose(selection, multiple)
   }
 
+  function mergeTargetBlocked(branch: Pick<Branch, 'remote' | 'reference'> | undefined) {
+    if (!branch) return 'マージ先にはローカルブランチを選んでください'
+    if (branch.remote) return 'リモートブランチにはマージできません'
+    if (mergeSource?.kind === 'branch' && mergeSource.reference === branch.reference) return 'マージ元と同じブランチです'
+    return undefined
+  }
+
   function canMergeInto(branch: Pick<Branch, 'remote' | 'reference'>) {
-    return !!mergeSource && !branch.remote && !(mergeSource.kind === 'branch' && mergeSource.reference === branch.reference)
+    return !!mergeSource && !mergeTargetBlocked(branch)
   }
 
   function selectTarget(reference: string) {
@@ -1061,18 +1069,18 @@
       const items: MenuItem[] = [
         {
           label: 'ワークツリーに移動', icon: 'move', tone: 'change',
-          disabled: busy || path === snapshot.root || !tree,
+          disabled: reasonOf(busy && reasons.busy, !tree && 'ワークツリーが見つかりません', path === snapshot.root && '現在のワークツリーです'),
           action: () => openWorktree(path, false),
         },
         {
           label: 'IDE で開く', icon: 'external', title: 'IDE 設定で選んだ IDE を使う',
-          disabled: busy || !tree,
+          disabled: reasonOf(busy && reasons.busy, !tree && 'ワークツリーが見つかりません'),
           action: () => openInIde(path).catch(report),
         },
         {
           label: 'ハーネス CLI で開く', icon: 'external',
           title: communication ? 'AI 設定のワークツリー起動用ハーネスを使う' : '通信設定をオンにすると起動できます',
-          disabled: busy || !tree || !communication,
+          disabled: reasonOf(busy && reasons.busy, !tree && 'ワークツリーが見つかりません', !communication && reasons.offline),
           action: () => openHarness(path).catch(report),
         },
       ]
@@ -1080,7 +1088,7 @@
       if (removalState !== 'hidden') {
         items.push({
           label: 'ワークツリーを削除', icon: 'trash', tone: 'remove', divider: true,
-          disabled: busy || removalState === 'disabled', action: () => removeWorktree(path),
+          disabled: reasonOf(busy && reasons.busy, tree && worktreeRemovalBlocked(tree)), action: () => removeWorktree(path),
         })
       }
       return items
@@ -1088,7 +1096,8 @@
     const details: MenuItem = { label: '詳細を表示', icon: selection.kind === 'branch' ? 'branch' : 'commit', action: () => choose(selection) }
     const branch = selection.kind === 'branch' ? branches.get(selection.reference) : undefined
     const external: MenuItem = {
-      label: 'GitHub で開く', icon: 'external', disabled: !githubCommunication,
+      label: 'GitHub で開く', icon: 'external',
+      disabled: githubCommunication === undefined ? reasons.noRemote : !githubCommunication && reasons.offline,
       action: () => branch?.remote ? api.external('branch', branch.reference).catch(report)
         : api.external('commit', selectionOid(selection) ?? undefined).catch(report),
     }
@@ -1096,33 +1105,33 @@
     const items: MenuItem[] = [
       details,
       { label: 'ここから比較', icon: 'compare', action: () => startOperation('compare', selection) },
-      { label: 'ここへ移動', icon: 'move', tone: 'change', divider: true, disabled: busy, action: () => move(selection) },
-      { label: 'マージ', icon: 'merge', tone: 'change', disabled: busy, action: () => startOperation('merge', selection) },
-      { label: branch?.remote ? 'ローカルブランチを作成' : 'ここからブランチを作成', icon: 'branch', tone: 'add', disabled: busy, action: async () => {
+      { label: 'ここへ移動', icon: 'move', tone: 'change', divider: true, disabled: busy && reasons.busy, action: () => move(selection) },
+      { label: 'マージ', icon: 'merge', tone: 'change', disabled: busy && reasons.busy, action: () => startOperation('merge', selection) },
+      { label: branch?.remote ? 'ローカルブランチを作成' : 'ここからブランチを作成', icon: 'branch', tone: 'add', disabled: busy && reasons.busy, action: async () => {
         const name = branch?.remote
           ? await askText(branch.name + ' を追跡するローカルブランチ名', branch.name.slice(branch.name.indexOf('/') + 1))
           : await askText('新しいブランチ名')
         if (name) await run({ kind: 'create_branch', name, start: selection })
       } },
-      ...(branch ? [{ label: 'ワークツリーを作成', icon: 'worktree', tone: 'add', disabled: busy,
+      ...(branch ? [{ label: 'ワークツリーを作成', icon: 'worktree', tone: 'add', disabled: busy && reasons.busy,
         action: () => { worktreeSource = branch },
       } satisfies MenuItem] : []),
       ...(snapshot.head && isUndoTarget(selection) ? [historyEdits.undoItem(snapshot.head, api.commit)] : []),
       ...(snapshot.head && snapshot.branch ? [{
         label: 'コミットをまとめる', term: 'Squash', icon: 'merge', tone: 'change' as const,
-        disabled: busy || !!squashBlocked, title: squashBlocked, action: () => startSquash(selection),
+        disabled: reasonOf(busy && reasons.busy, squashBlocked), action: () => startSquash(selection),
       }] : []),
-      { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', tone: 'change', divider: true, disabled: busy, action: () => pick('cherry_pick', selection) },
-      { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', disabled: busy, action: () => pick('revert', selection) },
+      { label: 'このコミットの変更を取り込む', term: 'Cherry-pick', icon: 'cherry', tone: 'change', divider: true, disabled: busy && reasons.busy, action: () => pick('cherry_pick', selection) },
+      { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', disabled: busy && reasons.busy, action: () => pick('revert', selection) },
       external,
     ]
     if (branch && !branch.remote) {
       items.push({
-        label: 'ブランチを編集', icon: 'edit', tone: 'change', divider: true, disabled: busy,
+        label: 'ブランチを編集', icon: 'edit', tone: 'change', divider: true, disabled: busy && reasons.busy,
         action: () => { editingBranch = branch },
       }, {
         label: 'ローカルブランチを削除', icon: 'trash', tone: 'remove',
-        disabled: busy || snapshot.worktrees.some(tree => tree.branch === branch.reference),
+        disabled: reasonOf(busy && reasons.busy, snapshot.worktrees.some(tree => tree.branch === branch.reference) && 'ワークツリーでチェックアウト中のブランチです'),
         action: () => startDeletion(branch),
       })
     }
@@ -1311,11 +1320,12 @@
 
 <div class="graph" class:merge-picking={!!mergeSource}>
   {#if squash}
-    <GraphOperationBar kind="squash" {copyText} cancel={cancelOperation} execute={prepareSquash} busy={busy || squash.preparing}
+    <GraphOperationBar kind="squash" {copyText} cancel={cancelOperation} execute={prepareSquash}
+      busy={reasonOf(busy && reasons.busy, squash.preparing && 'コミットメッセージを読み込み中です')}
       squashCount={squash.selected.size} squashAvailable={squash.candidates?.size} {squashReady} />
   {:else if selectionOperation}
     <GraphOperationBar kind={selectionOperation.kind} source={selectionOperation.source} target={mergeTarget} {candidates} {commitTitle} {copyText}
-      {selectTarget} cancel={cancelOperation} execute={executeMerge} {busy} />
+      {selectTarget} cancel={cancelOperation} execute={executeMerge} busy={busy && reasons.busy} />
   {/if}
   <div class="graph-canvas-region">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -1355,7 +1365,8 @@
             {@const path = node.changesPath}
             {@const changes = changesByPath.get(path)}
             {@const title = changesTitle(path, changes)}
-            <button class="node worktree-node" class:conflicted={!!changes?.conflicts} disabled={!!operation || busy || !changes}
+            <button class="node worktree-node" class:conflicted={!!changes?.conflicts}
+              {...unavailable(!!operation && reasons.graphOperation, busy && reasons.busy, !changes && reasons.loading)}
               data-tooltip={title + ' · Changes を開く\n' + path} onclick={() => showWorktreeChanges(path)}>
               <span class="node-dot" aria-hidden="true">
                 {#if changes?.conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
@@ -1394,8 +1405,10 @@
                   data-tooltip={branch?.reference ?? description}
                   aria-label={description + (branchHead ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
                   aria-haspopup={operation ? undefined : 'menu'} aria-pressed={pressed}
-                  disabled={squash ? !oid || !squash.candidates?.has(oid) || busy || squash.preparing
-                    : mergeSource ? !target || busy : !!operation && node.githubOnly}
+                  {...unavailable(squash ? reasonOf(!oid && 'まとめられるのはコミットだけです', !squash.candidates && 'まとめられるコミットを確認中です',
+                      !!oid && !squash.candidates?.has(oid) && 'このコミットはまとめる対象にできません', busy && reasons.busy, squash.preparing && reasons.working)
+                    : mergeSource ? reasonOf(mergeTargetBlocked(branch), busy && reasons.busy)
+                    : !!operation && node.githubOnly && 'GitHub にだけあるコミットは選べません')}
                   onclick={event => clickNode(event, selection)}
                   oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>
                   {#if branch && index === 0}
@@ -1417,7 +1430,7 @@
               {/each}
               {#if oid && count > 0}
                 <button class="pr-mail quiet" data-anchor={'mail:' + oid} data-graph-control data-tooltip={count + ' 件の PR メッセージ'}
-                  aria-label={commitDescription + ' · ' + count + ' 件の PR メッセージ'} disabled={!!operation || !!deletion}
+                  aria-label={commitDescription + ' · ' + count + ' 件の PR メッセージ'} {...unavailable(!!operation && reasons.graphOperation, !!deletion && reasons.deleting)}
                   aria-pressed={anchorKey === 'mail:' + oid}
                   onclick={() => selectPullTarget({ oid, details: false })}>
                   <Icon name="mail" size={Math.max(10, 13 * camera.scale)} />{count}
@@ -1432,7 +1445,7 @@
                   <button class="worktree-marker" class:current-worktree={current} data-anchor={worktreeAnchor(tree)} data-graph-control
                     in:receiveRef={{ key: 'worktree:' + tree.path }} out:sendRef={{ key: 'worktree:' + tree.path }}
                     aria-label={(current ? '現在のワークツリー · ' : 'ワークツリー · ') + tree.path} data-tooltip={tree.path}
-                    aria-pressed={!squash && selectedWorktree === tree.path} aria-haspopup="menu" disabled={!!operation || !!deletion}
+                    aria-pressed={!squash && selectedWorktree === tree.path} aria-haspopup="menu" {...unavailable(!!operation && reasons.graphOperation, !!deletion && reasons.deleting)}
                     onclick={event => clickNode(event, { kind: 'worktree', path: tree.path })}
                     oncontextmenu={event => showMenu(event, { kind: 'worktree', path: tree.path })}
                     onkeydown={event => keyboardMenu(event, { kind: 'worktree', path: tree.path })}>
@@ -1452,7 +1465,7 @@
                   {@const atHead = oid === pull.anchor}
                   {@const pullAnchor = 'pull:' + pull.summary.number + ':' + oid}
                   <button class="pr-badge" data-anchor={pullAnchor} data-graph-control class:active={anchorKey === pullAnchor} aria-pressed={anchorKey === pullAnchor}
-                    style:--pr-color={status.color} disabled={!!deletion || !!operation}
+                    style:--pr-color={status.color} {...unavailable(!!deletion && reasons.deleting, !!operation && reasons.graphOperation)}
                     data-tooltip={status.label + ' · #' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName}
                     aria-label={status.label + ' · PR #' + pull.summary.number + ' ' + pull.summary.title}
                     onclick={() => openPull(pull.summary.number, oid)}>
@@ -1487,7 +1500,7 @@
       </div>
     {/if}
     <div class="graph-controls" aria-label="グラフの表示操作">
-      <button class="quiet" disabled={!headKey || locating || !!deletion} data-tooltip="現在の HEAD を表示" onclick={() => { if (headKey) seek(headKey) }}><Icon name="target" />HEAD</button>
+      <button class="quiet" {...unavailable(!headKey && 'HEAD がグラフに表示されていません', locating && 'HEAD へ移動中です', !!deletion && reasons.deleting)} data-tooltip="現在の HEAD を表示" onclick={() => { if (headKey) seek(headKey) }}><Icon name="target" />HEAD</button>
     </div>
     {#if snapshot.remotes.length}
       <div class="pr-status graph-hint" transition:slideView>
@@ -1495,8 +1508,8 @@
         {:else if pulls.loading}<span role="status">PR を取得中…</span>
         {:else}
           {#if pulls.error}<span role="status" data-tooltip={pulls.error}>PR の取得に失敗</span>{/if}
-          {#if pulls.hasMore}<button class="quiet" disabled={pulls.reading !== null} onclick={() => pulls.load(snapshot.root, true)}>次の PR を取得</button>{/if}
-          <button class="quiet" disabled={pulls.reading !== null} onclick={() => pulls.load(snapshot.root)}>
+          {#if pulls.hasMore}<button class="quiet" {...unavailable(pulls.reading !== null && 'PR を取得中です')} onclick={() => pulls.load(snapshot.root, true)}>次の PR を取得</button>{/if}
+          <button class="quiet" {...unavailable(pulls.reading !== null && 'PR を取得中です')} onclick={() => pulls.load(snapshot.root)}>
             <Icon name="fetch" size={12} />{pulls.loaded ? 'PR を更新' : 'PR を取得'}
           </button>
         {/if}
@@ -1520,8 +1533,8 @@
       </p>
       {#if deletion.ready && deletion.plan?.force}<p class="tone-remove" transition:slideView>未マージのブランチです</p>{/if}
       <div class="button-row deletion-actions">
-        <button class="quiet" bind:this={deletionCancel} disabled={busy} onclick={() => closeDeletion(true)}>キャンセル</button>
-        <button class="primary tone-remove" disabled={!deletion.ready || busy} onclick={executeDeletion}>
+        <button class="quiet" bind:this={deletionCancel} {...unavailable(busy && reasons.busy)} onclick={() => closeDeletion(true)}>キャンセル</button>
+        <button class="primary tone-remove" {...unavailable(!deletion.ready && '削除の影響を確認中です', busy && reasons.busy)} onclick={executeDeletion}>
           {deletion.plan?.force ? '強制削除' : '削除を実行'}
         </button>
       </div>

@@ -14,7 +14,7 @@ export function replaceClipboardText(event: ClipboardEvent, value: string) {
 
 export function copyMenuItem(value: string, label: string, copy?: CopyText, keyboard = true) {
   return {
-    label: label + 'をコピー', icon: 'copy', disabled: !copy,
+    label: label + 'をコピー', icon: 'copy', disabled: !copy && 'この画面ではコピーできません',
     copy: copy && keyboard ? { value, label } : undefined,
     action: () => copy?.(value, label),
   }

@@ -8,6 +8,7 @@
   import { executeShortcut } from '../ui/shortcuts'
   import Modal from '../ui/Modal.svelte'
   import { textInputAttributes } from '../ui/textInputAttributes'
+  import { reasonOf, reasons, unavailable } from '../ui/unavailable'
 
   let { request: dialogRequest, communication }: { request: CommitDialogRequest; communication: boolean } = $props()
   const request = untrack(() => dialogRequest)
@@ -20,7 +21,7 @@
   const generation = $derived(target && $messageRegenerations.get(regenerationKey(target)))
   const generatedDraft = $derived(generation?.draft)
   const generating = $derived(generation?.pending ?? false)
-  const locked = $derived(submitting || generating)
+  const locked = $derived(reasonOf(submitting && 'コミット中です', generating && 'AI がメッセージを生成中です'))
   const missingTitle = $derived(!request.allowEmptyTitle && !title.trim())
 
   $effect(() => {
@@ -63,23 +64,22 @@
     {#if request.newBranch}
       <label for="commit-branch">新しいブランチ名</label>
       <!-- svelte-ignore a11y_autofocus -->
-      <input {...textInputAttributes} id="commit-branch" autofocus required disabled={submitting} bind:value={branchName} />
+      <input {...textInputAttributes} id="commit-branch" autofocus required {...unavailable(submitting && 'コミット中です')} bind:value={branchName} />
     {/if}
     <label for="commit-dialog-title">コミットのタイトル</label>
     <!-- svelte-ignore a11y_autofocus -->
-    <input {...textInputAttributes} id="commit-dialog-title" autofocus={!request.newBranch} required={!request.allowEmptyTitle} disabled={locked} bind:value={title} />
+    <input {...textInputAttributes} id="commit-dialog-title" autofocus={!request.newBranch} required={!request.allowEmptyTitle} {...unavailable(locked)} bind:value={title} />
     <label for="commit-dialog-body">Description（任意）</label>
-    <textarea {...textInputAttributes} id="commit-dialog-body" rows="5" disabled={locked} bind:value={body}></textarea>
+    <textarea {...textInputAttributes} id="commit-dialog-body" rows="5" {...unavailable(locked)} bind:value={body}></textarea>
     {#if generation?.error}<p class="tone-remove generation-error" role="alert">{generation.error}</p>{/if}
     <div class="dialog-buttons">
       {#if target}
-        <button type="button" class="quiet regenerate" disabled={locked || !communication}
-          data-tooltip={communication ? undefined : 'メニューバーの通信設定から通信をオンにしてください'}
+        <button type="button" class="quiet regenerate" {...unavailable(locked, !communication && reasons.offline)}
           aria-busy={generating} onclick={regenerate}>{generating ? '生成中…' : 'AI再生成'}</button>
       {/if}
-      <button type="button" class="quiet" disabled={submitting} onclick={cancel}>{generating ? '閉じる' : 'キャンセル'}</button>
+      <button type="button" class="quiet" {...unavailable(submitting && 'コミット中です')} onclick={cancel}>{generating ? '閉じる' : 'キャンセル'}</button>
       <button type="submit" class={request.label === 'Commit' ? 'commit-action' : 'primary tone-' + request.tone}
-        class:shortcut-button={request.executeWithShortcut} aria-keyshortcuts={request.executeWithShortcut ? executeShortcut.aria : undefined} disabled={locked || missingBranch || missingTitle}>
+        class:shortcut-button={request.executeWithShortcut} aria-keyshortcuts={request.executeWithShortcut ? executeShortcut.aria : undefined} {...unavailable(locked, missingBranch && reasons.required('ブランチ名'), missingTitle && reasons.required('タイトル'))}>
         <span class="shortcut-button-label">{request.label}</span>
         {#if request.executeWithShortcut}<EnterShortcut />{/if}
       </button>

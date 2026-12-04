@@ -3,13 +3,14 @@
   import Icon from './Icon.svelte'
   import EnterShortcut from './EnterShortcut.svelte'
   import { executeShortcut } from './shortcuts'
+  import { unavailable, type Reason } from './unavailable'
 
   let { kind, label, count = 0, title, disabled, progress, showShortcut = false, onclick }: {
     kind: 'fetch' | 'pull' | 'push'
     label: string
     count?: number
     title?: string
-    disabled: boolean
+    disabled: Reason
     progress?: number | null
     showShortcut?: boolean
     onclick: () => void
@@ -22,7 +23,7 @@
     class:shortcut-button={showShortcut}
     class:fetching={kind === 'fetch' && progress !== undefined} class:waiting={progress === null} aria-busy={progress !== undefined}
     aria-keyshortcuts={showShortcut ? executeShortcut.aria : undefined}
-    style:--progress={(progress ?? 0) / 100} data-tooltip={title} disabled={disabled || showRing} {onclick}>
+    style:--progress={(progress ?? 0) / 100} data-tooltip={title} {...unavailable(showRing && label + ' を実行中です', disabled)} {onclick}>
     <Icon name={kind} size={14} />{label}
     {#if showShortcut}<EnterShortcut />{/if}
     {#if count > 0}

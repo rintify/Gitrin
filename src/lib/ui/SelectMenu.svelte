@@ -1,7 +1,8 @@
 <script lang="ts" generics="T extends string | number">
   import Dropdown from './Dropdown.svelte'
-  let { value = $bindable(), options, label, icon, disabled = false, search }: {
-    value: T; options: { value: T; label: string; disabled?: boolean; icon?: string }[]; label: string; icon?: string; disabled?: boolean; search?: string
+  import type { Reason } from './unavailable'
+  let { value = $bindable(), options, label, icon, disabled, search }: {
+    value: T; options: { value: T; label: string; disabled?: Reason; icon?: string }[]; label: string; icon?: string; disabled?: Reason; search?: string
   } = $props()
 </script>
 

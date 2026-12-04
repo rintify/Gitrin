@@ -1,10 +1,11 @@
 <script lang="ts">
   import { shortOid, type Change, type ConflictFileAction } from '../api'
   import Icon from '../ui/Icon.svelte'
+  import { unavailable, type Reason } from '../ui/unavailable'
   import { compareSubmodule, family, type Submodule, type SubmoduleCommit } from './api'
 
   let { root, revision, file, busy, open, inspect, choose, useCheckout }: {
-    root: string; revision: number; file: Change; busy: boolean
+    root: string; revision: number; file: Change; busy: Reason
     open: (root: string, oid?: string) => Promise<boolean>
     inspect: () => void
     choose: (action: ConflictFileAction) => Promise<boolean>
@@ -50,20 +51,20 @@
     </div>
     <div class="button-row">
       {#if module.head}
-        <button class="quiet" disabled={busy} onclick={() => open(module.root)}><Icon name="repository" size={14} />子を開く</button>
+        <button class="quiet" {...unavailable(busy)} onclick={() => open(module.root)}><Icon name="repository" size={14} />子を開く</button>
       {:else}
-        <button class="quiet" disabled={busy} onclick={inspect}>取得状態を確認</button>
+        <button class="quiet" {...unavailable(busy)} onclick={inspect}>取得状態を確認</button>
       {/if}
       {#if file.conflict}
-        <button class="tone-conflict" disabled={busy || pending} onclick={() => choose('accept_current')}>現在側を採用</button>
-        <button class="tone-conflict" disabled={busy || pending} onclick={() => choose('accept_incoming')}>取り込み側を採用</button>
-        {#if module.head}<button class="tone-conflict" disabled={busy || pending} onclick={() => useCheckout(module)}>子の現在位置を採用</button>{/if}
+        <button class="tone-conflict" {...unavailable(busy, pending && '取り込み側の状態を確認中です')} onclick={() => choose('accept_current')}>現在側を採用</button>
+        <button class="tone-conflict" {...unavailable(busy, pending && '取り込み側の状態を確認中です')} onclick={() => choose('accept_incoming')}>取り込み側を採用</button>
+        {#if module.head}<button class="tone-conflict" {...unavailable(busy, pending && '取り込み側の状態を確認中です')} onclick={() => useCheckout(module)}>子の現在位置を採用</button>{/if}
       {/if}
     </div>
     {#if data.commits.length}
       <ul aria-label="子のコミット変更">
         {#each data.commits as entry (entry.oid + entry.added)}
-          <li><button class="quiet" disabled={busy} data-tooltip={entry.subject} onclick={() => open(module.root, entry.oid)}>
+          <li><button class="quiet" {...unavailable(busy)} data-tooltip={entry.subject} onclick={() => open(module.root, entry.oid)}>
             <span class={entry.added ? 'tone-add' : 'tone-remove'} aria-label={entry.added ? '追加' : '除外'}>{entry.added ? '+' : '−'}</span>
             <code>{shortOid(entry.oid)}</code><span class="truncate">{entry.subject}</span>
           </button></li>
@@ -71,10 +72,10 @@
       </ul>
     {:else if data.error}<p>{data.error}</p>{/if}
   {:else if !pending}
-    <button class="quiet" disabled={busy} onclick={inspect}>サブモジュールの状態を確認</button>
+    <button class="quiet" {...unavailable(busy)} onclick={inspect}>サブモジュールの状態を確認</button>
     {#if file.conflict}
-      <button class="tone-conflict" disabled={busy} onclick={() => choose('accept_current')}>現在側を採用</button>
-      <button class="tone-conflict" disabled={busy} onclick={() => choose('accept_incoming')}>取り込み側を採用</button>
+      <button class="tone-conflict" {...unavailable(busy)} onclick={() => choose('accept_current')}>現在側を採用</button>
+      <button class="tone-conflict" {...unavailable(busy)} onclick={() => choose('accept_incoming')}>取り込み側を採用</button>
     {/if}
   {/if}
 </section>

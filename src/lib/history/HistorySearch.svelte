@@ -5,6 +5,7 @@
   import type { Search } from '../api'
   import Icon from '../ui/Icon.svelte'
   import { textInputAttributes } from '../ui/textInputAttributes'
+  import { unavailable } from '../ui/unavailable'
 
   let { initial }: { initial: Search } = $props()
   let kind = $state(untrack(() => initial.kind))
@@ -54,7 +55,7 @@
       oninput={schedule} oncompositionstart={() => { composing = true; clearTimeout(timer) }}
       oncompositionend={() => { composing = false; schedule() }} />
     <button type="button" class="icon quiet" aria-label="検索を解除" data-tooltip="検索を解除"
-      disabled={!query} onclick={() => { query = ''; submit() }}><Icon name="close" size={15} /></button>
+      {...unavailable(!query && '検索語が入力されていません')} onclick={() => { query = ''; submit() }}><Icon name="close" size={15} /></button>
     <button class="primary">検索</button>
   </div>
   <div class="search-scope">

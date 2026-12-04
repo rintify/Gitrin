@@ -7,6 +7,7 @@
   import { slideView } from '../ui/motion'
   import { executeShortcut } from '../ui/shortcuts'
   import { textInputAttributes } from '../ui/textInputAttributes'
+  import { reasonOf, reasons, unavailable } from '../ui/unavailable'
 
   let { branch, branches, busy, onedit, onclose }: {
     branch: Branch
@@ -22,7 +23,6 @@
   let upstream = $state(initial.upstream ?? '')
   let saving = $state(false)
   let error = $state('')
-  const working = $derived(busy || saving)
   const sourceExists = $derived(branches.some(item => item.reference === initial.reference))
   const options = $derived.by(() => {
     const choices = branches.filter(item => item.reference !== initial.reference)
@@ -34,7 +34,10 @@
   })
   const newName = $derived(name.trim())
   const trackingChanged = $derived(upstream !== (initial.upstream ?? ''))
-  const canSave = $derived(!working && sourceExists && !!newName && (newName !== initial.name || trackingChanged))
+  const workingReason = $derived(reasonOf(saving && reasons.saving, busy && reasons.busy))
+  const saveBlocked = $derived(reasonOf(workingReason, !sourceExists && 'ブランチが見つかりません', !newName && reasons.required('ブランチ名'),
+    newName === initial.name && !trackingChanged && '変更がありません'))
+  const canSave = $derived(!saveBlocked)
 
   function close() {
     if (!saving) onclose()
@@ -63,15 +66,15 @@
   <div class="dialog-content">
     <label for={nameId}>ブランチ名</label>
     <!-- svelte-ignore a11y_autofocus -->
-    <input {...textInputAttributes} id={nameId} type="text" bind:value={name} disabled={working} autofocus />
+    <input {...textInputAttributes} id={nameId} type="text" bind:value={name} {...unavailable(workingReason)} autofocus />
     <span class="field-label">追跡先</span>
-    <SelectMenu label="追跡先" bind:value={upstream} {options} search="追跡先を検索" disabled={working} />
+    <SelectMenu label="追跡先" bind:value={upstream} {options} search="追跡先を検索" disabled={workingReason} />
     {#if error || !sourceExists && !saving}
       <p class="dialog-message tone-remove copyable" role="alert" transition:slideView>{error || 'ブランチが見つかりません'}</p>
     {/if}
     <div class="dialog-buttons">
-      <button type="button" class="quiet" disabled={saving} onclick={close}>キャンセル</button>
-      <button type="button" class="primary tone-change shortcut-button" aria-keyshortcuts={executeShortcut.aria} disabled={!canSave} onclick={save}>
+      <button type="button" class="quiet" {...unavailable(saving && reasons.saving)} onclick={close}>キャンセル</button>
+      <button type="button" class="primary tone-change shortcut-button" aria-keyshortcuts={executeShortcut.aria} {...unavailable(saveBlocked)} onclick={save}>
         <span class="shortcut-button-label">保存</span><EnterShortcut />
       </button>
     </div>

@@ -28,14 +28,15 @@
   import Icon from '../ui/Icon.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
+  import { pendingUnavailable, reasonOf, unavailable as disabledFor, type Reason } from '../ui/unavailable'
 
-  let { patch = '', sections, planned = [], busy = false, fileKey = '', onstage, loadContext, conflict, renderControl }: {
-    patch?: string; sections?: DiffSection[]; planned?: LineSelection; busy?: boolean
+  let { patch = '', sections, planned = [], busy, fileKey = '', onstage, loadContext, conflict, renderControl }: {
+    patch?: string; sections?: DiffSection[]; planned?: LineSelection; busy?: Reason
     fileKey?: string
     onstage?: (section: DiffSection, indexes: number[], state: StageState) => void
     loadContext?: () => Promise<string | null>
     conflict?: ConflictInput
-    renderControl?: Snippet<[ConflictControl, boolean]>
+    renderControl?: Snippet<[ConflictControl, Reason]>
   } = $props()
 
   const rowHeight = 26
@@ -62,7 +63,7 @@
   let measuredWidth = 0
   const top = $derived(layout?.rowAt(scroll) ?? Math.floor(scroll / rowHeight))
   const visible = $derived(Math.ceil(height / rowHeight))
-  const pending = $derived(busy || rendering)
+  const pending = $derived(reasonOf(busy, rendering && '差分を表示中です'))
   const hasCounts = $derived(!conflict && !!sections && (summary.counts.add > 0 || summary.counts.remove > 0))
   const canExpand = $derived(summary.expandable && (!!conflict || (!!loadContext && !unavailable)))
   let lastView = ''
@@ -324,7 +325,7 @@
                 {#if hunk}
                   {@const action = 'この塊を ' + actionLabel[hunk.state]}
                   <button type="button" class="hunk-gutter" class:planned={!!hunk.checked && !hunk.hasStaged} role="checkbox" aria-checked={hunk.checked}
-                    aria-disabled={pending || undefined} aria-label={action} data-tooltip={action}
+                    {...pendingUnavailable(pending)} aria-label={action} data-tooltip={action}
                     onclick={() => { if (!pending) send({ kind: 'hunk', id: readyId, key: row.key }) }}>
                     {#if hunk.checked}<span transition:fadeView><Icon name={hunk.checked === 'mixed' ? 'minus' : 'check'} size={17} /></span>{/if}
                   </button>
@@ -334,7 +335,8 @@
               {/if}
               {#if state !== undefined}
                 {@const action = row.staged === undefined ? 'ファイル単位で操作' : actionLabel[state]}
-                <button type="button" class="line-gutter" disabled={row.staged === undefined} class:planned={state === 'planned'} role="checkbox" aria-checked={state !== 'unstaged'} aria-disabled={pending || undefined}
+                <button type="button" class="line-gutter" class:planned={state === 'planned'} role="checkbox" aria-checked={state !== 'unstaged'}
+                  {...row.staged === undefined ? disabledFor('この行はファイル単位でだけ操作できます') : pendingUnavailable(pending)}
                   aria-label={(line.kind === 'add' ? '追加行 ' : '削除行 ') + (line.next ?? line.old ?? '（インデックスのみ）') + ' を ' + action}
                   data-tooltip={action} onclick={() => stage(state, [line.index])}>
                   <span class="line-check">{#if state !== 'unstaged'}<span transition:fadeView><Icon name="check" size={17} /></span>{/if}</span>

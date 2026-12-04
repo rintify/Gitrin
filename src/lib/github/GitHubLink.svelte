@@ -1,14 +1,14 @@
 <script lang="ts">
   import { external } from '../api'
   import Icon from '../ui/Icon.svelte'
+  import { reasons, unavailable } from '../ui/unavailable'
 
   let { kind, value, communication, report }: {
     kind: 'branch' | 'commit'; value: string; communication: boolean; report: (error: unknown) => void
   } = $props()
 </script>
 
-<button type="button" class="github-link quiet" disabled={!communication}
-  data-tooltip={communication ? 'GitHub で開く' : '外部通信が無効です'}
+<button type="button" class="github-link quiet" {...unavailable(!communication && reasons.offline)}
   onclick={() => external(kind, value).catch(report)}>
   <Icon name="external" size={13} />GitHub で開く
 </button>

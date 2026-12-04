@@ -4,6 +4,7 @@
   import SelectMenu from '../ui/SelectMenu.svelte'
   import * as ai from './api'
   import type { Harness, Model, Settings } from './api'
+  import { reasons, unavailable } from '../ui/unavailable'
 
   const harnessOptions = Object.entries(ai.harnessNames).map(([id, label]) => ({ value: id as Harness, label }))
   let settings = $state<Settings>()
@@ -72,25 +73,25 @@
 <main aria-label="AI 設定">
   <div class="settings-content">
     {#if settings}
-      <label class="toggle"><input type="checkbox" bind:checked={settings.enabled} disabled={saving} />空欄コミットのメッセージを自動生成</label>
+      <label class="toggle"><input type="checkbox" bind:checked={settings.enabled} {...unavailable(saving && reasons.saving)} />空欄コミットのメッセージを自動生成</label>
       <p class="hint">許可したリポジトリの差分、ファイル名、直近のコミットメッセージを送信します</p>
       <div class="choices">
         <div>生成用ハーネス
           <SelectMenu label="生成用ハーネス" bind:value={() => settings!.harness, value => selectModel(value)}
-            options={harnessOptions} disabled={saving} />
+            options={harnessOptions} disabled={saving && reasons.saving} />
         </div>
         <div>モデル
           <SelectMenu label="モデル" bind:value={() => settings!.model, value => selectModel(settings!.harness, value)}
-            options={selectable.map(model => ({ value: model.id, label: model.label }))} disabled={saving} />
+            options={selectable.map(model => ({ value: model.id, label: model.label }))} disabled={saving && reasons.saving} />
         </div>
         <div>エフォート
           <SelectMenu label="エフォート" bind:value={settings.effort}
-            options={efforts.map(value => ({ value, label: value }))} disabled={saving} />
+            options={efforts.map(value => ({ value, label: value }))} disabled={saving && reasons.saving} />
         </div>
       </div>
       <div class="worktree-harness">ワークツリー起動用ハーネス
         <SelectMenu label="ワークツリー起動用ハーネス" bind:value={settings.worktree_harness}
-          options={harnessOptions} disabled={saving} />
+          options={harnessOptions} disabled={saving && reasons.saving} />
       </div>
     {/if}
     {#if repositories.length}
@@ -99,7 +100,7 @@
           <div class="permission">
             <span class="truncate" data-tooltip={path}>{path.replace(/[\\/]\.git$/, '')}</span>
             <small>{allowed ? '許可' : '拒否'}</small>
-            <button class="quiet" disabled={saving} onclick={() => forget(path)} data-tooltip="次回の生成時に確認する">解除</button>
+            <button class="quiet" {...unavailable(saving && reasons.saving)} onclick={() => forget(path)} data-tooltip="次回の生成時に確認する">解除</button>
           </div>
         {/each}
       </section>
@@ -107,8 +108,8 @@
     {#if lastError}<p class="hint diagnostic">直近のエラー<br />{lastError}</p>{/if}
     {#if error}<p class="tone-remove diagnostic" role="alert">{error}</p>{/if}
     <div class="dialog-buttons">
-      <button class="quiet" disabled={saving} onclick={close}>キャンセル</button>
-      <button class="primary" disabled={!settings || saving} onclick={save}>保存</button>
+      <button class="quiet" {...unavailable(saving && reasons.saving)} onclick={close}>キャンセル</button>
+      <button class="primary" {...unavailable(!settings && '設定を読み込み中です', saving && reasons.saving)} onclick={save}>保存</button>
     </div>
   </div>
 </main>

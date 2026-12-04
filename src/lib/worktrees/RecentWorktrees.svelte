@@ -1,10 +1,11 @@
 <script lang="ts">
   import { basename } from '../api'
   import Icon from '../ui/Icon.svelte'
+  import { unavailable, type Reason } from '../ui/unavailable'
 
   let { paths, disabled, onopen }: {
     paths: string[]
-    disabled: boolean
+    disabled: Reason
     onopen: (path: string) => void
   } = $props()
 </script>
@@ -12,7 +13,7 @@
 <ul class="recent-list">
   {#each paths as path (path)}
     <li>
-      <button type="button" class="recent-worktree" data-tooltip={path} {disabled} onclick={() => onopen(path)}>
+      <button type="button" class="recent-worktree" data-tooltip={path} {...unavailable(disabled)} onclick={() => onopen(path)}>
         <Icon name="worktree" size={18} />
         <span class="recent-path"><strong class="truncate">{basename(path)}</strong><small class="truncate">{path}</small></span>
         <Icon name="right" size={14} />

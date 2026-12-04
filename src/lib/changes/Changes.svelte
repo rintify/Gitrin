@@ -27,6 +27,7 @@
   import CopyButton from '../ui/CopyButton.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
+  import { pendingUnavailable, reasonOf, reasons, unavailable, type Reason } from '../ui/unavailable'
 
   let { snapshot, revision, visible, draft = $bindable(), busy, staging: gitStaging, run, report, copyText, conflictRequest, continueOperation, continueLabel, editedResolutions, checkoutSelections, addSubmodule, inspectSubmodule, openSubmodule, useSubmoduleCheckout }: {
     snapshot: Snapshot; revision: number; visible: boolean; draft: Draft; busy: boolean; staging: boolean; conflictRequest: number
@@ -344,10 +345,11 @@
   }
   function commitNewBranchItem(): MenuItem {
     return { label: '新規ブランチにコミット', icon: 'branch', divider: true,
-      disabled: primaryDisabled || staging || operationActive, action: () => openCommit(true) }
+      disabled: reasonOf(primaryReason, staging && reasons.staging, operationActive && reasons.operation(snapshot.operation)),
+      action: () => openCommit(true) }
   }
   function bulkActions(directory?: string): MenuItem[] {
-    const locked = busy || staging
+    const locked = reasonOf(busy && reasons.busy, staging && reasons.staging)
     const changes = directory ? snapshot.changes.filter(file => changeInDirectory(file, directory, false)) : snapshot.changes
     const hasConflicts = directory ? changes.some(file => file.conflict) : conflicts > 0
     const items: MenuItem[] = directory ? filePathActions(directory, report, copyText, false) : []
@@ -361,22 +363,22 @@
         changeInDirectory(file, directory, file.unstaged === 'R')) : filesUnstaged
       const toUnstage = directory ? changes.filter(file => file.staged !== '.' && changeInDirectory(file, directory, true)) : filesStaged
       items.push(
-        { label: 'すべて Stage', divider: !!directory, icon: 'plus', tone: 'add', disabled: locked || !toStage.length, action: () => stageAll(toStage, false, directory) },
-        { label: 'すべて Unstage', icon: 'minus', tone: 'remove', disabled: locked || !toUnstage.length, action: () => stageAll(toUnstage, true, directory) },
+        { label: 'すべて Stage', divider: !!directory, icon: 'plus', tone: 'add', disabled: locked || !toStage.length && 'Stage する変更はありません', action: () => stageAll(toStage, false, directory) },
+        { label: 'すべて Unstage', icon: 'minus', tone: 'remove', disabled: locked || !toUnstage.length && 'Unstage する変更はありません', action: () => stageAll(toUnstage, true, directory) },
       )
     }
     if (!directory) items.push(commitNewBranchItem(), {
       label: 'サブモジュールを追加', icon: 'plus', tone: 'add',
-      disabled: locked || operationActive, action: addSubmodule,
+      disabled: locked || operationActive && reasons.operation(snapshot.operation), action: addSubmodule,
     })
     if (directory) items.push({
       label: '変更を破棄', icon: 'trash', tone: 'remove', divider: true,
-      disabled: locked || !changes.length,
+      disabled: locked || !changes.length && '破棄する変更はありません',
       action: () => discard({ directory }),
     })
     items.push({
       label: '追跡対象をリセット', icon: 'amend', divider: true, tone: 'change',
-      disabled: locked || operationActive, action: () => resetTracking(directory),
+      disabled: locked || operationActive && reasons.operation(snapshot.operation), action: () => resetTracking(directory),
     })
     return items
   }
@@ -392,7 +394,7 @@
       snapshot.root === root) await run({ kind: 'reopen_conflict', path: file.path, head })
   }
   function fileActions(file: Change): MenuItem[] {
-    const locked = busy || staging
+    const locked = reasonOf(busy && reasons.busy, staging && reasons.staging)
     const unchanged = file.staged === '.' && file.unstaged === '.'
     const items = filePathActions(file.path, report, copyText)
     if (file.conflict) {
@@ -404,8 +406,8 @@
       )
     } else if (!unchanged) {
       items.push(
-        { label: 'ファイル全体を Stage', icon: 'plus', tone: 'add', divider: true, disabled: locked || file.unstaged === '.', action: () => stage(file, false) },
-        { label: 'ファイル全体を Unstage', icon: 'minus', tone: 'remove', disabled: locked || file.staged === '.', action: () => stage(file, true) },
+        { label: 'ファイル全体を Stage', icon: 'plus', tone: 'add', divider: true, disabled: locked || file.unstaged === '.' && 'Stage する変更はありません', action: () => stage(file, false) },
+        { label: 'ファイル全体を Unstage', icon: 'minus', tone: 'remove', disabled: locked || file.staged === '.' && 'Unstage する変更はありません', action: () => stage(file, true) },
       )
     }
     items.push(commitNewBranchItem())
@@ -454,10 +456,12 @@
       adjustingLines = false
     }
   }
-  const primaryDisabled = $derived(busy || conflicts > 0 || (snapshot.operation ? staging : !!planSyncError || !commitCount))
+  const primaryReason = $derived(reasonOf(busy && reasons.busy, conflicts > 0 && reasons.conflicts, snapshot.operation
+    ? staging && reasons.staging
+    : reasonOf(planSyncError && 'ステージ予定の確認に失敗しました', !commitCount && 'コミットする変更がありません')))
 
   export function executePrimary() {
-    if (primaryDisabled || staging) return
+    if (primaryReason || staging) return
     treeMenu.close()
     if (snapshot.operation) continueOperation()
     else openCommit()
@@ -526,9 +530,9 @@
       <h2>変更ファイル</h2>
       <div class="changes-actions">
         <button class="icon quiet tone-remove" type="button" aria-label="変更を破棄" data-tooltip="変更を破棄"
-          disabled={busy || gitStaging || (!snapshot.changes.length && !snapshot.operation)}
+          {...unavailable(busy && reasons.busy, gitStaging && reasons.staging, !snapshot.changes.length && !snapshot.operation && '破棄する変更はありません')}
           onclick={() => discard()}><Icon name="trash" size={16} /></button>
-        <Dropdown compact icon="more" title="変更ファイルの一括操作" label="変更ファイルの一括操作" disabled={busy} items={bulkActions()} />
+        <Dropdown compact icon="more" title="変更ファイルの一括操作" label="変更ファイルの一括操作" disabled={busy && reasons.busy} items={bulkActions()} />
       </div>
     </header>
     <div class="file-list" bind:this={fileList} onscroll={() => treeMenu.close()}>
@@ -548,7 +552,7 @@
             {#if file.conflict || resolvedOnly}
               <span class="file-check-spacer" aria-hidden="true"></span>
             {:else}
-              <CheckButton checked={both || partial ? 'mixed' : planned || file.staged !== '.'} {planned} disabled={busy} pending={staging}
+              <CheckButton checked={both || partial ? 'mixed' : planned || file.staged !== '.'} {planned} disabled={busy && reasons.busy} pending={staging}
                 label={file.path + (plannedPaths.has(file.path) || planned ? ' をステージ予定から外す' : file.unstaged === '.' ? ' を Unstage' : ' を Stage')}
                 title={partial ? '一部の行がステージ予定' : plannedPaths.has(file.path) ? 'ステージ予定（コミット時に Stage）' : both ? '残りの変更を Stage' : undefined}
                 onclick={() => toggleFile(file)} />
@@ -584,8 +588,8 @@
           {/if}
         </div>
       {/if}
-      <button type="button" class="commit-action commit-button shortcut-button" disabled={primaryDisabled}
-        aria-disabled={staging || undefined} aria-keyshortcuts={executeShortcut.aria} onclick={executePrimary}>
+      <button type="button" class="commit-action commit-button shortcut-button"
+        {...primaryReason ? unavailable(primaryReason) : pendingUnavailable(staging && reasons.staging)} aria-keyshortcuts={executeShortcut.aria} onclick={executePrimary}>
         <span class="shortcut-button-label">
           {#if snapshot.operation}<Icon name="check" />{continueLabel}
           {:else}<Icon name="commit" />Commit <span>({commitCount})</span>{/if}
@@ -600,7 +604,7 @@
       <header class="panel-title diff-title">
         <Icon name="file" />
         <h2 class="copyable" data-tooltip={file.path}>{file.path}</h2>
-        <Dropdown compact icon="more" label="ファイル操作" title="ファイル操作" items={fileActions(file)} disabled={loading} />
+        <Dropdown compact icon="more" label="ファイル操作" title="ファイル操作" items={fileActions(file)} disabled={loading && reasons.diff} />
         {#if !detail}
           <DiffViewButtons view={diffView} />
         {/if}
@@ -610,19 +614,20 @@
         <div class="detail-content" bind:this={detailContent}>
           {#if editedResolutions.has(file.path)}
             <div class="resolution-edits" transition:slideView><span>解決後に未ステージの編集があります</span>
-              <button disabled={busy || staging || diffPending || loading} onclick={() => stage(file, false)}>編集を Stage</button></div>
+              <button {...unavailable(busy && reasons.busy, staging && reasons.staging, (diffPending || loading) && reasons.diff)} onclick={() => stage(file, false)}>編集を Stage</button></div>
           {/if}
           {#if file.submodule}
             {#key presented.key}
-              <SubmoduleDiff root={snapshot.root} {revision} {file} busy={busy || staging || loading}
+              <SubmoduleDiff root={snapshot.root} {revision} {file}
+                busy={reasonOf(busy && reasons.busy, staging && reasons.staging, loading && reasons.diff)}
                 open={openSubmodule} inspect={() => inspectSubmodule(file.path)}
                 choose={action => changeConflict(file, action)} useCheckout={useSubmoduleCheckout} />
             {/key}
           {:else if file.conflict && !conflictInput}
             <div class="conflict-tools">
-              <button class="tone-conflict" disabled={busy || staging || diffPending || loading}
+              <button class="tone-conflict" {...unavailable(busy && reasons.busy, staging && reasons.staging, (diffPending || loading) && reasons.diff)}
                 onclick={() => changeConflict(file, 'accept_current')}>取り込まない</button>
-              <button class="tone-conflict" disabled={busy || staging || diffPending || loading}
+              <button class="tone-conflict" {...unavailable(busy && reasons.busy, staging && reasons.staging, (diffPending || loading) && reasons.diff)}
                 onclick={() => changeConflict(file, 'accept_incoming')}>取り込む</button>
             </div>
           {/if}
@@ -633,10 +638,11 @@
             <div class="empty compact">解決済み · HEAD との差分なし</div>
           {:else}
             <DiffView bind:this={diffView} fileKey={presented.key} patch={previewPatch} sections={previewPatch === undefined ? sections : undefined}
-              conflict={conflictInput} planned={plannedLines} busy={busy || staging || diffPending || loading}
+              conflict={conflictInput} planned={plannedLines}
+              busy={reasonOf(busy && reasons.busy, staging && reasons.staging, (diffPending || loading) && reasons.diff)}
               loadContext={file.submodule || previewPatch !== undefined ? undefined : loadPresentedContext}
               onstage={(section, indexes, state) => toggleLines(file, section, indexes, state)}>
-              {#snippet renderControl(control: ConflictControl, pending: boolean)}
+              {#snippet renderControl(control: ConflictControl, pending: Reason)}
                 <ConflictActions {control} {branch} branches={snapshot.branches} busy={pending}
                   choose={chooseConflict} edit={editConflict} />
               {/snippet}

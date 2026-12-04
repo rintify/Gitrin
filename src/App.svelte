@@ -35,6 +35,7 @@
   import { remoteTipKey } from './lib/repositoryRefs'
   import { commandShortcut, executeShortcut } from './lib/ui/shortcuts'
   import { textInputAttributes } from './lib/ui/textInputAttributes'
+  import { reasonOf, reasons, unavailable } from './lib/ui/unavailable'
 
   const pages = ['Changes', 'History', 'Graph'] as const
   type Page = typeof pages[number]
@@ -128,12 +129,23 @@
     return snapshot.ahead === null || snapshot.ahead > 0 ? 'push' : null
   })
   const githubPublish = $derived(!!snapshot && !snapshot.remotes.length)
-  const canPublishGithub = $derived(communication && githubPublish && !!snapshot?.branch && !!snapshot.head && !snapshot.operation
-    && !snapshot.changes.some(file => file.conflict) && !busy && !staging)
+  // Why the current branch cannot be sent or received at all, whatever the remote state is.
+  const branchSyncBlocked = $derived(reasonOf(
+    !snapshot?.branch && reasons.detached,
+    !snapshot?.head && reasons.noCommit,
+    !!snapshot?.operation && reasons.operation(snapshot.operation),
+    !!snapshot?.changes.some(file => file.conflict) && reasons.conflicts))
+  const publishGithubReason = $derived(reasonOf(!communication && reasons.offline, branchSyncBlocked,
+    busy && reasons.busy, staging && reasons.staging))
+  const canPublishGithub = $derived(githubPublish && !publishGithubReason)
   const historySync = $derived(activeSync && activeSync.kind !== 'fetch'
     ? activeSync.kind : !busy && !staging ? availableSync : null)
-  const historySyncDisabled = $derived(githubPublish ? !canPublishGithub
-    : !communication || !historySync || busy || staging || availableSync !== historySync)
+  const historySyncReason = $derived(githubPublish ? publishGithubReason : reasonOf(
+    !communication && reasons.offline, busy && reasons.busy, staging && reasons.staging, branchSyncBlocked,
+    (!remoteLabel || !snapshot?.remotes.includes(remoteName)) && '送受信先のリモートブランチがありません',
+    !!snapshot?.behind && !local?.upstream && '上流ブランチが設定されていないため Pull できません',
+    !historySync && '送受信するコミットはありません',
+    availableSync !== historySync && reasons.busy))
   const repoRoot = $derived(snapshot?.worktrees[0]?.path ?? snapshot?.root ?? '')
   const repoName = $derived(api.basename(repoRoot))
   const publishNameValid = $derived(/^[a-z\d_.-]{1,100}$/i.test(publishName.trim()) && !['.', '..'].includes(publishName.trim()))
@@ -846,7 +858,7 @@
   }
 
   function executeHistorySync() {
-    if (historySyncDisabled) return
+    if (historySyncReason) return
     if (githubPublish) showPublish()
     else if (historySync) void sync(historySync)
   }
@@ -932,7 +944,7 @@
       <div class="spacer" data-tauri-drag-region></div>
       <div class="workspace-controls" transition:fadeView>
         <button type="button" class="header-value quiet" data-tooltip={repoRoot} aria-label={repoName + ' · リポジトリを開く'}
-          aria-haspopup="dialog" disabled={busy || staging} onclick={() => workspace('open')}>
+          aria-haspopup="dialog" {...unavailable(busy && reasons.busy, staging && reasons.staging)} onclick={() => workspace('open')}>
           <Icon name="repository" size={14} /><span class="truncate">{repoName}</span>
         </button>
         <WorktreeMenu {snapshot} {busy} onopen={openWorktree} {report} />
@@ -942,7 +954,7 @@
         </button>
       </div>
       <div class="sync" transition:fadeView>
-        <SyncButton kind="fetch" label="Fetch" disabled={!communication || busy || !snapshot.remotes.length}
+        <SyncButton kind="fetch" label="Fetch" disabled={reasonOf(!communication && reasons.offline, busy && reasons.busy, !snapshot.remotes.length && reasons.noRemote)}
           progress={activeSync?.kind === 'fetch' ? activeSync.progress : undefined} onclick={() => run({ kind: 'fetch' })} />
       </div>
     {:else}
@@ -998,7 +1010,7 @@
             {/if}
             <SyncButton {kind} label={githubPublish ? 'Publish' : kind === 'pull' ? 'Pull' : local?.upstream ? 'Push' : 'Publish'}
               count={githubPublish ? 0 : (kind === 'pull' ? snapshot.behind : snapshot.ahead) ?? 0}
-              title={githubPublish ? snapshot.head ? 'GitHub に公開' : '最初のコミットを作成してください' : remoteLabel} disabled={historySyncDisabled}
+              title={githubPublish ? snapshot.head ? 'GitHub に公開' : '最初のコミットを作成してください' : remoteLabel} disabled={historySyncReason}
               progress={githubPublish ? publishOpen && busy ? null : undefined : activeSync?.kind === kind ? activeSync.progress : undefined}
               showShortcut onclick={executeHistorySync} />
           </div>
@@ -1017,12 +1029,12 @@
       <section class="welcome" aria-labelledby="welcome-title">
         <div class="welcome-heading">
           <h1 id="welcome-title">{recent.length ? '最近開いたワークツリー' : 'リポジトリを開く'}</h1>
-          <button class="primary" disabled={busy} aria-keyshortcuts={commandShortcut('O').aria} onclick={() => workspace('open')}>
+          <button class="primary" {...unavailable(busy && reasons.busy)} aria-keyshortcuts={commandShortcut('O').aria} onclick={() => workspace('open')}>
             <Icon name="folder" />フォルダから開く<kbd class="shortcut" aria-hidden="true">{commandShortcut('O').label}</kbd>
           </button>
         </div>
         {#if recent.length}
-          <RecentWorktrees paths={recent} disabled={busy || staging} onopen={openRecentWorkspace} />
+          <RecentWorktrees paths={recent} disabled={reasonOf(busy && reasons.busy, staging && reasons.staging)} onopen={openRecentWorkspace} />
         {/if}
       </section>
       </div>
@@ -1043,19 +1055,20 @@
         <label for="clone-url">リポジトリ URL</label><input {...textInputAttributes} id="clone-url" placeholder="https://github.com/owner/repository.git" bind:value={url} />
       {/if}
       <label for="workspace-path">{mode === 'clone' ? 'Clone 先のパス' : 'フォルダのパス'}</label>
-      <div class="path-entry"><input {...textInputAttributes} id="workspace-path" class="grow" bind:value={path} /><button type="button" disabled={busy || picking} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
+      <div class="path-entry"><input {...textInputAttributes} id="workspace-path" class="grow" bind:value={path} /><button type="button" {...unavailable(busy && reasons.busy, picking && reasons.picking)} onclick={browseWorkspace}><Icon name="folder" />参照</button></div>
       {#if mode === 'clone'}
-        <label class="clone-submodules"><input type="checkbox" bind:checked={cloneSubmodules} disabled={busy} />サブモジュールも取得</label>
+        <label class="clone-submodules"><input type="checkbox" bind:checked={cloneSubmodules} {...unavailable(busy && reasons.busy)} />サブモジュールも取得</label>
       {/if}
       {#if mode === 'open' && recent.length}
         <section class="workspace-recent" aria-labelledby="workspace-recent-title">
           <h3 id="workspace-recent-title">最近開いたワークツリー</h3>
-          <RecentWorktrees paths={recent} disabled={busy || staging || picking} onopen={openRecentWorkspace} />
+          <RecentWorktrees paths={recent} disabled={reasonOf(busy && reasons.busy, staging && reasons.staging, picking && reasons.picking)} onopen={openRecentWorkspace} />
         </section>
       {/if}
       <div class="dialog-buttons">
-        <button type="button" class="quiet" disabled={busy} onclick={() => workspaceOpen = false}>キャンセル</button>
-        <button class="primary" class:tone-add={mode !== 'open'} disabled={busy || !path.trim() || (mode === 'clone' && (!communication || !url.trim()))}>{mode === 'clone' ? 'Clone' : mode === 'init' ? 'Init' : '開く'}</button>
+        <button type="button" class="quiet" {...unavailable(busy && reasons.busy)} onclick={() => workspaceOpen = false}>キャンセル</button>
+        <button class="primary" class:tone-add={mode !== 'open'} {...unavailable(busy && reasons.busy, mode === 'clone' && !url.trim() && reasons.required('リポジトリ URL'),
+          !path.trim() && reasons.required(mode === 'clone' ? 'Clone 先のパス' : 'フォルダのパス'), mode === 'clone' && !communication && reasons.offline)}>{mode === 'clone' ? 'Clone' : mode === 'init' ? 'Init' : '開く'}</button>
       </div>
     </form>
   </Modal>
@@ -1083,13 +1096,15 @@
         {/if}
       </div>
       <label for="publish-name">リポジトリ名</label>
-      <input {...textInputAttributes} id="publish-name" bind:value={publishName} maxlength="100" required disabled={busy} />
-      <label class="publish-visibility"><input type="checkbox" bind:checked={publishPrivate} disabled={busy} />非公開リポジトリ</label>
+      <input {...textInputAttributes} id="publish-name" bind:value={publishName} maxlength="100" required {...unavailable(busy && reasons.busy)} />
+      <label class="publish-visibility"><input type="checkbox" bind:checked={publishPrivate} {...unavailable(busy && reasons.busy)} />非公開リポジトリ</label>
       {#if !publishPrivate}<p class="tone-change" transition:slideView>公開リポジトリは誰でも閲覧できます</p>{/if}
       {#if publishError || githubError}<p class="publish-error tone-remove copyable" role="alert" transition:slideView>{publishError || githubError}</p>{/if}
       <div class="dialog-buttons">
-        <button type="button" class="quiet" disabled={busy} onclick={() => publishOpen = false}>{snapshot?.remotes.length ? '閉じる' : 'キャンセル'}</button>
-        <button class="primary" disabled={!communication || busy || githubChecking || !github?.account || !publishNameValid || !!snapshot?.remotes.length}>
+        <button type="button" class="quiet" {...unavailable(busy && reasons.busy)} onclick={() => publishOpen = false}>{snapshot?.remotes.length ? '閉じる' : 'キャンセル'}</button>
+        <button class="primary" {...unavailable(!!snapshot?.remotes.length && 'すでにリモートが登録されています', !communication && reasons.offline, busy && reasons.busy,
+          githubChecking && 'GitHub アカウントを確認中です', !github?.account && 'GitHub アカウントにサインインしてください',
+          !publishName.trim() ? reasons.required('リポジトリ名') : !publishNameValid && 'リポジトリ名には英数字と . _ - だけを使えます')}>
           <LoadingSpinner pending={busy} label="GitHub に公開中" inline />作成して Push
         </button>
       </div>
@@ -1106,13 +1121,13 @@
         <div class="log-active operation-controls" transition:slideView><Icon name="merge" /><strong>{snapshot.operation} を処理中</strong><div class="spacer"></div>
           <button class="quiet" onclick={() => { closeLog(); selectPage('Changes') }}>Changes で確認</button>
           {#if canSkipOperation && !skipEmpty}
-            <button class="quiet" disabled={busy || staging} onclick={() => finishOperation('skip')}>スキップ</button>
+            <button class="quiet" {...unavailable(busy && reasons.busy, staging && reasons.staging)} onclick={() => finishOperation('skip')}>スキップ</button>
           {/if}
           {#if snapshot.operation !== 'stash'}
-            <button class="quiet" disabled={busy || staging} onclick={() => finishOperation('quit')}>操作状態を終了</button>
+            <button class="quiet" {...unavailable(busy && reasons.busy, staging && reasons.staging)} onclick={() => finishOperation('quit')}>操作状態を終了</button>
           {/if}
-          <button class="quiet" disabled={busy || staging} onclick={() => finishOperation('abort')}>中止</button>
-          <button class="primary tone-change" disabled={busy || staging || snapshot.changes.some(file => file.conflict)} onclick={continueOperation}>{continueLabel}</button>
+          <button class="quiet" {...unavailable(busy && reasons.busy, staging && reasons.staging)} onclick={() => finishOperation('abort')}>中止</button>
+          <button class="primary tone-change" {...unavailable(busy && reasons.busy, staging && reasons.staging, snapshot.changes.some(file => file.conflict) && reasons.conflicts)} onclick={continueOperation}>{continueLabel}</button>
         </div>
       {/if}
       <div class="log-list" role="log">

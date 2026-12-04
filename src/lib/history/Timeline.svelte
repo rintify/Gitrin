@@ -10,6 +10,7 @@
   import { createHistoryEdits } from './historyEdits.svelte'
   import { createContextMenu } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
+  import { reasonOf, reasons } from '../ui/unavailable'
 
   let { visible, pushing, pulledHistory, communication, search, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
     visible: boolean; pushing: boolean; communication: boolean; search: Search
@@ -74,23 +75,23 @@
   function commitActions(commit: Commit): MenuItem[] {
     const editItems: MenuItem[] = []
     if (snapshot.branch && range.length === 1) {
-      const title = historyEdits.rewriteError(commit.oid)
+      const blocked = historyEdits.editBlocked(commit.oid)
       if (commit.oid === snapshot.head) {
         editItems.push(
           historyEdits.undoItem(commit.oid, () => commit),
-          { label: '直前のコミットを修正する', term: 'Amend', icon: 'amend', tone: 'change', title, disabled: !canEdit(commit), action: () => edit(commit, true) },
+          { label: '直前のコミットを修正する', term: 'Amend', icon: 'amend', tone: 'change', disabled: blocked, action: () => edit(commit, true) },
         )
       }
-      editItems.push({ label: 'メッセージを変更', term: 'Reword', icon: 'edit', tone: 'change', title, disabled: !canEdit(commit), action: () => edit(commit, false) })
+      editItems.push({ label: 'メッセージを変更', term: 'Reword', icon: 'edit', tone: 'change', disabled: blocked, action: () => edit(commit, false) })
     }
     return [
       { ...copyMenuItem(commit.oid, 'コミットID', copyText), term: 'SHA' },
       { label: 'グラフで表示', icon: 'graph', action: () => onlocate(commit.oid) },
       ...editItems,
-      ...(squashable ? [{ label: range.length + ' 件のコミットをまとめる', term: 'Squash', icon: 'merge', tone: 'change' as const, disabled: busy || !!snapshot.operation, action: startSquash }] : []),
-      { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', divider: true, disabled: busy || !!snapshot.operation, action: () => revert(commit) },
+      ...(squashable ? [{ label: range.length + ' 件のコミットをまとめる', term: 'Squash', icon: 'merge', tone: 'change' as const, disabled: reasonOf(busy && reasons.busy, !!snapshot.operation && reasons.operation(snapshot.operation)), action: startSquash }] : []),
+      { label: '変更を打ち消すコミットを作る', term: 'Revert', icon: 'revert', tone: 'change', divider: true, disabled: reasonOf(busy && reasons.busy, !!snapshot.operation && reasons.operation(snapshot.operation)), action: () => revert(commit) },
       ...(snapshot.branch && snapshot.head !== commit.oid ? [{
-        label: 'ここまでの変更をまとめて打ち消す', term: 'Revert', icon: 'revert', tone: 'change' as const, disabled: busy || !!snapshot.operation,
+        label: 'ここまでの変更をまとめて打ち消す', term: 'Revert', icon: 'revert', tone: 'change' as const, disabled: reasonOf(busy && reasons.busy, !!snapshot.operation && reasons.operation(snapshot.operation)),
         action: () => {
           const context = historyEdits.target()
           if (context) return run({ kind: 'revert_through', oid: commit.oid, expected: context.expected })

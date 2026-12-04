@@ -2,6 +2,7 @@
   import { fadeView } from '../ui/motion'
   import type DiffView from './DiffView.svelte'
   import Icon from '../ui/Icon.svelte'
+  import { pendingUnavailable } from '../ui/unavailable'
 
   let { view }: { view?: ReturnType<typeof DiffView> } = $props()
   const expansion = $derived(view?.expansion())
@@ -19,7 +20,7 @@
     {#if expansion}
       {@const label = expansion.expanded ? '差分だけを表示' : '全行を表示'}
       <button class="icon quiet" type="button" aria-label={label} data-tooltip={label} aria-pressed={expansion.expanded}
-        aria-disabled={expansion.rendering || undefined} onclick={expansion.toggle}>
+        {...pendingUnavailable(expansion.rendering && '差分を表示中です')} onclick={expansion.toggle}>
         <Icon name={expansion.expanded ? 'collapse' : 'expand'} size={16} />
       </button>
     {/if}

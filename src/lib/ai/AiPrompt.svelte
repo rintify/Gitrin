@@ -2,6 +2,7 @@
   import { harnessNames, answerPrompt, type Decision, type Job } from './api'
   import { shortOid } from '../api'
   import Modal from '../ui/Modal.svelte'
+  import { unavailable } from '../ui/unavailable'
 
   let { job }: { job: Job & { prompt: NonNullable<Job['prompt']> } } = $props()
   let submitting = $state(false)
@@ -43,9 +44,9 @@
     {/if}
     {#if error}<p role="alert" class="tone-remove">{error}</p>{/if}
     <div class="dialog-buttons">
-      <button type="button" class="quiet" disabled={submitting} onclick={() => answer('skip')}>{first ? '今回は見送る' : '送信しない'}</button>
-      {#if first}<button type="button" class="quiet" disabled={submitting} onclick={() => answer('deny')}>このリポジトリを拒否</button>{/if}
-      <button type="button" class={first ? 'primary' : 'primary tone-change'} disabled={submitting} onclick={() => answer('allow')}>{first ? '許可' : '今回だけ送信'}</button>
+      <button type="button" class="quiet" {...unavailable(submitting && '回答を送信中です')} onclick={() => answer('skip')}>{first ? '今回は見送る' : '送信しない'}</button>
+      {#if first}<button type="button" class="quiet" {...unavailable(submitting && '回答を送信中です')} onclick={() => answer('deny')}>このリポジトリを拒否</button>{/if}
+      <button type="button" class={first ? 'primary' : 'primary tone-change'} {...unavailable(submitting && '回答を送信中です')} onclick={() => answer('allow')}>{first ? '許可' : '今回だけ送信'}</button>
     </div>
   </div>
 </Modal>

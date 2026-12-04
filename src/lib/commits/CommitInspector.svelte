@@ -18,6 +18,7 @@
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import { createViewCrossfade } from '../ui/motion'
   import MenuPanel from '../ui/MenuPanel.svelte'
+  import { reasons } from '../ui/unavailable'
 
   let { visible, oid, comparison = null, comparisonVersion, historyRange = null, selectionCount = 0, parent = $bindable(0),
     waiting = false, subject, githubCommunication, commitTitle, swap, clear, graphLayout = false, compact = false, onexpand, copyText, report, onsearchpath }: {
@@ -327,7 +328,7 @@
         {@const file = presented.file}
         {@const current = shownSource}
         <DiffView bind:this={diffView} patch={presented.patch} fileKey={JSON.stringify([current, file.path])}
-          busy={loading} loadContext={() => api.diffContext(current, file.path, file.kind === 'D')} />
+          busy={loading && reasons.diff} loadContext={() => api.diffContext(current, file.path, file.kind === 'D')} />
       {:else if shownSource}
         <div class="empty compact">変更ファイルはありません</div>
       {:else}

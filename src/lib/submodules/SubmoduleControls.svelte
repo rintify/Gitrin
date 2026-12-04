@@ -6,6 +6,7 @@
   import Modal from '../ui/Modal.svelte'
   import { textInputAttributes } from '../ui/textInputAttributes'
   import type { MenuItem } from '../ui/MenuPanel.svelte'
+  import { reasonOf, reasons, unavailable } from '../ui/unavailable'
   import {
     displaySubmoduleUrl, family, previewSubmodule, submoduleStates, submoduleUpdates, withinCheckout,
     type Family, type Submodule, type SubmoduleAction, type SubmoduleResult, type SubmoduleUpdate,
@@ -153,17 +154,17 @@
     if (!module) return items
     items.push({ label: '状態を表示', icon: 'target', action: () => { detail = module } })
     if (!module.conflict && module.indexed) {
-      if (!module.head) items.push({ label: '取得して開く', icon: 'pull', disabled: !communication, action: () => acquire(module) })
+      if (!module.head) items.push({ label: '取得して開く', icon: 'pull', disabled: !communication && reasons.offline, action: () => acquire(module) })
       else if (module.head !== module.indexed) items.push({
-        label: '親の指定に揃える', icon: 'compare', tone: 'change', disabled: preparing, action: () => align(module),
+        label: '親の指定に揃える', icon: 'compare', tone: 'change', disabled: preparing && reasons.working, action: () => align(module),
       })
     }
     if (module.head && module.url && module.localUrl !== module.url) {
       items.push({ label: '取得先を同期', icon: 'fetch', tone: 'change', action: () => synchronize(module) })
     }
-    if (module.head) items.push({ label: '手元から外す', icon: 'minus', tone: 'remove', disabled: module.conflict,
+    if (module.head) items.push({ label: '手元から外す', icon: 'minus', tone: 'remove', disabled: module.conflict && reasons.conflicts,
       divider: true, action: () => remove(module, 'deinitialize') })
-    if (module.indexed) items.push({ label: '親から登録を削除', icon: 'trash', tone: 'remove', disabled: module.conflict,
+    if (module.indexed) items.push({ label: '親から登録を削除', icon: 'trash', tone: 'remove', disabled: module.conflict && reasons.conflicts,
       divider: !module.head, action: () => remove(module, 'remove') })
     return items
   }
@@ -224,11 +225,11 @@
 </script>
 
 {#if visibleTree?.entries.length}
-  <SubmoduleRail family={visibleTree} busy={busy || running} {select} {actions} />
+  <SubmoduleRail family={visibleTree} busy={reasonOf(running && 'サブモジュールを揃えています', busy && reasons.busy)} {select} {actions} />
 {/if}
 
 {#if hasUpdates && !updatesOpen}
-  <button class="submodule-update quiet" disabled={busy} data-tooltip="子を親の指定コミットに揃える" onclick={() => updatesOpen = true}>
+  <button class="submodule-update quiet" {...unavailable(busy && reasons.busy)} data-tooltip="子を親の指定コミットに揃える" onclick={() => updatesOpen = true}>
     <Icon name="compare" size={14} />子も揃える <span>{pending}</span>
   </button>
 {/if}
@@ -238,12 +239,13 @@
     <form class="dialog-content" onsubmit={event => { event.preventDefault(); void submitAdd() }}>
       <label class="module-checkbox"><input type="checkbox" bind:checked={existing} />既存のリポジトリを登録</label>
       <label for="module-path">親からの相対パス</label>
-      <input {...textInputAttributes} id="module-path" bind:value={addPath} placeholder="libs/parser" disabled={busy} />
+      <input {...textInputAttributes} id="module-path" bind:value={addPath} placeholder="libs/parser" {...unavailable(busy && reasons.busy)} />
       <label for="module-url">取得元 URL{existing ? '（空欄なら origin）' : ''}</label>
-      <input {...textInputAttributes} id="module-url" bind:value={addUrl} disabled={busy} />
+      <input {...textInputAttributes} id="module-url" bind:value={addUrl} {...unavailable(busy && reasons.busy)} />
       <div class="dialog-buttons">
-        <button type="button" class="quiet" disabled={busy} onclick={() => addOwner = ''}>キャンセル</button>
-        <button class="primary tone-add" disabled={busy || !addPath.trim() || (!existing && (!addUrl.trim() || !communication))}>追加</button>
+        <button type="button" class="quiet" {...unavailable(busy && reasons.busy)} onclick={() => addOwner = ''}>キャンセル</button>
+        <button class="primary tone-add" {...unavailable(busy && reasons.busy, !addPath.trim() && reasons.required('パス'),
+          !existing && !addUrl.trim() && reasons.required('URL'), !existing && !communication && reasons.offline)}>追加</button>
       </div>
     </form>
   </Modal>
@@ -261,14 +263,14 @@
         {#if module.head}<dt>子のコミット</dt><dd class="copyable">{module.head}</dd>{/if}
       </dl>
       <div class="dialog-buttons">
-        <button class="quiet" disabled={busy} onclick={() => detail = undefined}>閉じる</button>
+        <button class="quiet" {...unavailable(busy && reasons.busy)} onclick={() => detail = undefined}>閉じる</button>
         {#if module.head && module.indexed && module.head !== module.indexed && !module.conflict}
-          <button class="tone-change" disabled={busy || preparing} onclick={() => align(module)}>親の指定に揃える</button>
+          <button class="tone-change" {...unavailable(busy && reasons.busy, preparing && reasons.working)} onclick={() => align(module)}>親の指定に揃える</button>
         {/if}
         {#if module.head}
-          <button class="primary" disabled={busy} onclick={() => { detail = undefined; void switchTo(module.root) }}>子を開く</button>
+          <button class="primary" {...unavailable(busy && reasons.busy)} onclick={() => { detail = undefined; void switchTo(module.root) }}>子を開く</button>
         {:else if module.indexed}
-          <button class="primary" disabled={busy || !communication || module.conflict} onclick={() => acquire(module)}>取得して開く</button>
+          <button class="primary" {...unavailable(busy && reasons.busy, !communication && reasons.offline, module.conflict && reasons.conflicts)} onclick={() => acquire(module)}>取得して開く</button>
         {/if}
       </div>
     </div>
@@ -291,8 +293,8 @@
               {#if row.error}<div class="update-error">{row.error}</div>{/if}
             </div>
             {#if row.state !== 'done'}
-              <button class="quiet" disabled={running || busy} onclick={() => { updatesOpen = false; void switchTo(module.root) }}>子を開く</button>
-              {#if updateRows.length > 1}<button disabled={running || busy} onclick={() => execute(module.root)}>揃える</button>{/if}
+              <button class="quiet" {...unavailable(running && 'サブモジュールを揃えています', busy && reasons.busy)} onclick={() => { updatesOpen = false; void switchTo(module.root) }}>子を開く</button>
+              {#if updateRows.length > 1}<button {...unavailable(running && 'サブモジュールを揃えています', busy && reasons.busy)} onclick={() => execute(module.root)}>揃える</button>{/if}
             {/if}
           </div>
         {/each}
@@ -301,7 +303,7 @@
         <LoadingSpinner pending={running} label="子を更新中" />
         {#if running}<button onclick={cancelUpdates}>キャンセル</button>{:else}
           <button class="quiet" onclick={() => updatesOpen = false}>閉じる</button>
-          {#if pending}<button class="primary tone-change" disabled={busy} onclick={() => execute()}>{pending === 1 ? '揃える' : 'まとめて揃える'}</button>{/if}
+          {#if pending}<button class="primary tone-change" {...unavailable(busy && reasons.busy)} onclick={() => execute()}>{pending === 1 ? '揃える' : 'まとめて揃える'}</button>{/if}
         {/if}
       </div>
     </div>

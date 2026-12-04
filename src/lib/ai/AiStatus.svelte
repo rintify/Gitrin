@@ -5,6 +5,7 @@
   import { fadeView } from '../ui/motion'
   import { shortOid, shortRef } from '../api'
   import { cancelJob, harnessNames, jobs as listJobs, type Job } from './api'
+  import { unavailable } from '../ui/unavailable'
 
   let jobs = $state.raw<Job[]>([])
   onMount(() => {
@@ -50,7 +51,7 @@
               <small class="truncate">{shortRef(job.branch)} · {shortOid(job.oid)} · {harnessNames[job.harness]} · {job.model}</small>
             </div>
             <span>{phases[job.phase]}</span>
-            <button class="quiet" disabled={job.phase === 'applying' || job.phase === 'cancelling'} onclick={() => cancel(job.id)}>中断</button>
+            <button class="quiet" {...unavailable(job.phase === 'applying' && '生成したメッセージを反映中です', job.phase === 'cancelling' && '中断しています')} onclick={() => cancel(job.id)}>中断</button>
           </li>
         {/each}
       </ul>

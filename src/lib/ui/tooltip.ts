@@ -1,10 +1,12 @@
 import { overlayMotionDuration, reducedMotion } from './motion'
 import { tooltipPosition } from './tooltipPosition'
+import { disabledReasonAttribute } from './unavailable'
 
 // Elements carry their full text in data-tooltip instead of title, so the OS
 // tooltip never appears. The custom tooltip opens only while the pointer is on
 // text that is visibly clipped, because otherwise it would repeat what is shown
-// or describe a part of the element the pointer is not on.
+// or describe a part of the element the pointer is not on. A control that is
+// grayed out instead explains why it cannot be used, whether or not it is clipped.
 export const tooltipAttribute = 'data-tooltip'
 export const tooltipDelay = 200
 
@@ -51,9 +53,14 @@ export function installTooltips(doc: Document = document) {
 
   const duration = () => reducedMotion() ? 0 : overlayMotionDuration
 
+  // Read when the delay ends, so the text matches the element's state at that moment.
+  const textFor = (owner: Element, target: Element) => owner === target && target.hasAttribute(disabledReasonAttribute)
+    ? target.getAttribute(disabledReasonAttribute)
+    : isClipped(target) ? owner.getAttribute(tooltipAttribute) : null
+
   const show = (owner: Element, target: Element) => {
-    const text = owner.getAttribute(tooltipAttribute)
-    if (!text || !target.isConnected || !isClipped(target)) return
+    const text = target.isConnected ? textFor(owner, target) : null
+    if (!text) return
     clearTimeout(closing)
     tip.textContent = text
     // Re-entering the top layer keeps the tooltip above dialogs opened after it.
@@ -87,8 +94,10 @@ export function installTooltips(doc: Document = document) {
   doc.addEventListener('pointerover', event => {
     const target = event.target instanceof Element ? event.target : null
     adoptTitles(target)
-    const owner = target?.closest(`[${tooltipAttribute}]`)
-    const next = target && owner && event.pointerType !== 'touch' ? clippedUnderPointer(target, owner) : undefined
+    const blocked = target?.closest(`[${disabledReasonAttribute}]`)
+    const owner = blocked ?? target?.closest(`[${tooltipAttribute}]`)
+    const next = !target || !owner || event.pointerType === 'touch' ? undefined
+      : blocked ?? clippedUnderPointer(target, owner)
     if (next === source) return
     hide()
     if (!next || !owner) return

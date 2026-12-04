@@ -1,4 +1,5 @@
 <script lang="ts" module>
+  import type { Reason } from './unavailable'
   export interface MenuItem {
     label: string
     term?: string
@@ -9,7 +10,8 @@
     icon?: string
     tone?: 'add' | 'remove' | 'change'
     checked?: boolean
-    disabled?: boolean
+    /** Why the item cannot be chosen right now; shown when the grayed-out item is hovered. */
+    disabled?: Reason
     divider?: boolean
     action: () => unknown
   }
@@ -22,6 +24,7 @@
   import { copyCommand } from './shortcuts'
   import { scaleOverlay } from './motion'
   import { textInputAttributes } from './textInputAttributes'
+  import { unavailable } from './unavailable'
   let { items, title, close, point, anchor, anchorEdge = 'left', search }: {
     items: MenuItem[]; title?: string; close: (restore?: boolean) => void
     point?: { x: number; y: number }; anchor?: HTMLElement
@@ -145,7 +148,7 @@
       id={index !== undefined ? `${listId}-${index}` : undefined} tabindex={index !== undefined ? -1 : undefined}
       class:cursor={index !== undefined && cursor === index}
       aria-keyshortcuts={item.copy ? copyCommand.aria : undefined}
-      class={item.tone ? 'tone-' + item.tone : undefined} data-tooltip={item.title} disabled={item.disabled}
+      class={item.tone ? 'tone-' + item.tone : undefined} data-tooltip={item.title} {...unavailable(item.disabled)}
       oncontextmenu={event => { if (item.context) { event.preventDefault(); item.context(event) } }} onclick={() => pick(item)}>
       {#if item.icon}<Icon name={item.icon} />{/if}
       <span class="menu-label">

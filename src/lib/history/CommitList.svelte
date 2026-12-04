@@ -13,6 +13,7 @@
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import { createViewCrossfade, fadeView, reducedMotion, slideView, swipeRows } from '../ui/motion'
   import { remoteTipKey } from '../repositoryRefs'
+  import { reasons, unavailable } from '../ui/unavailable'
 
   type HistoryRow = { commit: Commit; index: number }
   type PullWindow = { rows: HistoryRow[]; incoming: Set<string> }
@@ -326,7 +327,7 @@
             </div>
           {/each}
         </div>{/if}
-        {#if next !== null}<button class="list-bottom quiet" disabled={loading} onclick={load} transition:fadeView>さらに読み込む
+        {#if next !== null}<button class="list-bottom quiet" {...unavailable(loading && reasons.loading)} onclick={load} transition:fadeView>さらに読み込む
           <LoadingSpinner pending={loading} inline />
         </button>
         {:else if started && !items.length && !searchError}<div class="empty compact" transition:fadeView>コミットが見つかりません</div>{/if}

@@ -3,6 +3,7 @@
   import type { Snapshot, Worktree } from '../api'
   import Icon from '../ui/Icon.svelte'
   import MenuPanel from '../ui/MenuPanel.svelte'
+  import { reasons, unavailable } from '../ui/unavailable'
 
   let { snapshot, busy, onopen, report }: {
     snapshot: Snapshot; busy: boolean
@@ -38,7 +39,7 @@
     return [{
       label: alreadyOpen ? '開いているウィンドウに切り替え' : '新しいウィンドウで開く',
       icon: 'external',
-      disabled: !opened,
+      disabled: !opened && '開いているウィンドウを確認中です',
       action: () => onopen(path, !alreadyOpen),
     }]
   }
@@ -52,7 +53,7 @@
 
 <button class="dropdown-trigger worktree-trigger" type="button" bind:this={anchor}
   data-tooltip={'ワークツリー · ' + snapshot.root} aria-label={'ワークツリー · ' + label}
-  aria-haspopup="menu" aria-expanded={open || !!context} disabled={busy || !choices.length}
+  aria-haspopup="menu" aria-expanded={open || !!context} {...unavailable(busy && reasons.busy, !choices.length && 'ほかのワークツリーがありません')}
   onclick={toggle} onkeydown={event => {
     if (event.key === 'ArrowDown' && !open) { event.preventDefault(); toggle() }
   }}>

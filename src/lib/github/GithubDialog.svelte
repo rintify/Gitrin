@@ -5,6 +5,7 @@
   import Icon from '../ui/Icon.svelte'
   import Modal from '../ui/Modal.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
+  import { reasons, unavailable } from '../ui/unavailable'
 
   let { status, checking, checkError, communication, refresh, close }: {
     status: GithubAccount | null; checking: boolean; checkError: string; communication: boolean
@@ -28,7 +29,7 @@
     </div>
     {#if checkError}<p class="tone-remove" role="alert" transition:slideView>{checkError}</p>{/if}
     <div class="dialog-buttons">
-      <button type="button" class="quiet" disabled={!communication || checking} onclick={refresh}><Icon name="fetch" />再確認</button>
+      <button type="button" class="quiet" {...unavailable(!communication && reasons.offline, checking && 'GitHub アカウントを確認中です')} onclick={refresh}><Icon name="fetch" />再確認</button>
       <button type="button" class="primary" onclick={close}>閉じる</button>
     </div>
   </div>

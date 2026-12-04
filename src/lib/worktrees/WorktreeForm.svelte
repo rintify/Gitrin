@@ -4,6 +4,7 @@
   import SelectMenu from '../ui/SelectMenu.svelte'
   import { fadeView } from '../ui/motion'
   import { textInputAttributes } from '../ui/textInputAttributes'
+  import { reasonOf, reasons, unavailable } from '../ui/unavailable'
 
   let { snapshot, source, busy, run, oncreated }: {
     snapshot: Snapshot; source?: Branch; busy: boolean; run: RunAction; oncreated?: (reference: string) => void
@@ -27,8 +28,11 @@
   const path = $derived(parentFolder && validName
     ? parentFolder + ((separator === '/' ? /\/$/ : /[\\/]$/).test(parentFolder) ? '' : separator) + worktreeName
     : '')
-  const working = $derived(busy || submitting)
-  const canSubmit = $derived(!working && !picking && sourceExists && !!path && !!branch)
+  const working = $derived(reasonOf(submitting && reasons.working, busy && reasons.busy))
+  const submitBlocked = $derived(reasonOf(working, picking && reasons.picking, !sourceExists && '起点のブランチが見つかりません',
+    !branch && (create ? reasons.required('新しいブランチ名') : 'ブランチを選んでください'),
+    !validName && 'ワークツリー名にはフォルダ名を1つ入力してください', !parentFolder && reasons.required('親フォルダ')))
+  const canSubmit = $derived(!submitBlocked)
 
   async function browse() {
     if (picking || working) return
@@ -65,29 +69,29 @@
     </div>
   {:else}
     <h3>ワークツリーを作成</h3>
-    <label><input type="checkbox" bind:checked={newBranch} disabled={working} /> 新しいブランチを作成</label>
+    <label><input type="checkbox" bind:checked={newBranch} {...unavailable(working)} /> 新しいブランチを作成</label>
   {/if}
   <div class="branch-fields">
     {#if create}
-      <div class="branch-field" transition:fadeView><input {...textInputAttributes} placeholder="新しいブランチ名" aria-label="新しいブランチ名" bind:value={name} disabled={working} /></div>
+      <div class="branch-field" transition:fadeView><input {...textInputAttributes} placeholder="新しいブランチ名" aria-label="新しいブランチ名" bind:value={name} {...unavailable(working)} /></div>
     {:else if !source}
       <div class="branch-field" transition:fadeView><SelectMenu label="ブランチ" bind:value={existing} disabled={working} options={[
         { value: '', label: 'ブランチを選択' },
-        ...snapshot.branches.filter(item => !item.remote).map(item => ({ value: item.name, label: item.name, disabled: occupied.has(item.reference) })),
+        ...snapshot.branches.filter(item => !item.remote).map(item => ({ value: item.name, label: item.name, disabled: occupied.has(item.reference) && 'ほかのワークツリーでチェックアウト中です' })),
       ]} /></div>
     {/if}
   </div>
   <label class="field">ワークツリー名
-    <input {...textInputAttributes} value={worktreeName} oninput={event => folderName = event.currentTarget.value} disabled={working}
+    <input {...textInputAttributes} value={worktreeName} oninput={event => folderName = event.currentTarget.value} {...unavailable(working)}
       aria-invalid={!validName} aria-describedby={!validName ? 'worktree-name-error' : undefined} />
   </label>
   {#if !validName}<small id="worktree-name-error" class="muted">フォルダ名を1つ入力してください</small>{/if}
   <label class="field">親フォルダ
-    <input {...textInputAttributes} placeholder="親フォルダの絶対パス" bind:value={parentFolder} disabled={working} />
+    <input {...textInputAttributes} placeholder="親フォルダの絶対パス" bind:value={parentFolder} {...unavailable(working)} />
   </label>
   <div class="button-row">
-    <button type="button" disabled={working || picking} onclick={browse}>親フォルダを選択</button>
-    <button class="primary tone-add" disabled={!canSubmit}>作成</button>
+    <button type="button" {...unavailable(working, picking && reasons.picking)} onclick={browse}>親フォルダを選択</button>
+    <button class="primary tone-add" {...unavailable(submitBlocked)}>作成</button>
   </div>
   {#if !sourceExists || error}
     <p role="alert" class="error" transition:fadeView>{sourceExists ? error : '起点のブランチが見つかりません'}</p>

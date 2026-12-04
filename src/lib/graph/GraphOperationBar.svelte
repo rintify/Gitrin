@@ -4,6 +4,7 @@
   import RevisionPair from '../commits/RevisionPair.svelte'
   import Dropdown from '../ui/Dropdown.svelte'
   import Icon from '../ui/Icon.svelte'
+  import { reasonOf, unavailable, type Reason } from '../ui/unavailable'
   import { fadeView } from '../ui/motion'
 
   let { kind, source, target, commitTitle, copyText, candidates = [], selectTarget, cancel, execute, busy,
@@ -12,7 +13,7 @@
     copyText: CopyText
     commitTitle?: (oid: string) => string | undefined
     candidates?: Branch[]; selectTarget?: (reference: string) => void
-    cancel: () => void; execute: () => void; busy: boolean
+    cancel: () => void; execute: () => void; busy: Reason
     squashCount?: number; squashAvailable?: number; squashReady?: boolean
   } = $props()
   const merging = $derived(kind === 'merge')
@@ -43,9 +44,9 @@
   {/if}
   <div class="actions">
     {#if merging}
-      <button class="primary tone-change" disabled={!target || busy} onclick={execute}><Icon name="merge" size={15} />マージを実行</button>
+      <button class="primary tone-change" {...unavailable(busy, !target && '取り込み先のブランチを選んでください')} onclick={execute}><Icon name="merge" size={15} />マージを実行</button>
     {:else if squashing}
-      <button class="primary tone-change" disabled={!squashReady || busy} onclick={execute}>まとめる</button>
+      <button class="primary tone-change" {...unavailable(busy, !squashReady && '連続する 2 件以上のコミットを選んでください')} onclick={execute}>まとめる</button>
     {/if}
     <button class="dismiss quiet" data-tooltip="キャンセル (Esc)" aria-label="キャンセル" onclick={cancel}><Icon name="close" size={16} /></button>
   </div>
@@ -54,7 +55,7 @@
 {#snippet branchPicker()}
   <div class="branch-picker">
     <Dropdown icon="branch" title="取り込み先のローカルブランチ" label={target?.name ?? 'ブランチを選択'}
-      disabled={busy || !candidates.length} items={candidates.map(branch => ({ label: branch.name,
+      disabled={reasonOf(busy, !candidates.length && '取り込み先の候補がありません')} items={candidates.map(branch => ({ label: branch.name,
         checked: branch.reference === target?.reference, action: () => selectTarget?.(branch.reference) }))} />
   </div>
 {/snippet}

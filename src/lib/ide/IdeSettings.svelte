@@ -4,6 +4,7 @@
   import { basename } from '../api'
   import SelectMenu from '../ui/SelectMenu.svelte'
   import { pickApplication, preferences, saveSettings } from './api'
+  import { reasonOf, reasons, unavailable } from '../ui/unavailable'
 
   const applicationChoice = 'application'
   let editor = $state('')
@@ -15,7 +16,7 @@
   let error = $state('')
   let saving = $state(false)
   let choosing = $state(false)
-  const busy = $derived(saving || choosing)
+  const busy = $derived(reasonOf(saving && reasons.saving, choosing && 'アプリを選択中です'))
 
   onMount(() => {
     void preferences().then(result => {
@@ -74,7 +75,7 @@
       {#if presets.length}
         <div class="choice-controls">
           <SelectMenu label="ファイルやワークツリーを開く IDE" bind:value={editor} {options} disabled={busy} />
-          <button class="quiet choose" disabled={busy} onclick={chooseApplication}>アプリを選択…</button>
+          <button class="quiet choose" {...unavailable(busy)} onclick={chooseApplication}>アプリを選択…</button>
         </div>
         {#if editor === applicationChoice}
           <div class="application-path truncate" data-tooltip={application}>{application}</div>
@@ -83,8 +84,8 @@
     </div>
     {#if error}<p class="tone-remove" role="alert">{error}</p>{/if}
     <div class="dialog-buttons">
-      <button class="quiet" disabled={busy} onclick={close}>キャンセル</button>
-      <button class="primary" disabled={!presets.length || busy} onclick={save}>保存</button>
+      <button class="quiet" {...unavailable(busy)} onclick={close}>キャンセル</button>
+      <button class="primary" {...unavailable(!presets.length && 'IDE の候補を読み込み中です', busy)} onclick={save}>保存</button>
     </div>
   </div>
 </main>

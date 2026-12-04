@@ -3,7 +3,7 @@
   import type { Action, Commit, Draft, Search, Snapshot } from '../api'
   import { copyMenuItem, type CopyText } from '../clipboard'
   import { commitDialog } from '../ui/dialog'
-  import CommitList from './CommitList.svelte'
+  import CommitList, { type PulledHistory } from './CommitList.svelte'
   import CommitInspector from '../commits/CommitInspector.svelte'
   import Icon from '../ui/Icon.svelte'
   import { fadeView } from '../ui/motion'
@@ -11,8 +11,9 @@
   import { createContextMenu } from '../ui/contextMenu.svelte'
   import MenuPanel, { type MenuItem } from '../ui/MenuPanel.svelte'
 
-  let { visible, pushing, communication, search, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
+  let { visible, pushing, pulledHistory, communication, search, aiOids, onsearch, onsearchpath, onclearsearch, snapshot, draft, busy, run, report, copyText, onlocate, onready }: {
     visible: boolean; pushing: boolean; communication: boolean; search: Search
+    pulledHistory?: PulledHistory
     aiOids: Set<string>
     onsearch: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void
     onsearchpath: (path: string) => void; onclearsearch: () => void
@@ -121,7 +122,7 @@
       </div>
     </header>
     <CommitList {visible} tip={snapshot.head} {snapshot} {communication} {copyText} {report} {search} followTip
-      {pushing} {aiOids} {onready} {menu} bind:waiting onselection={selectionChanged} closeMenu={contextMenu.close}
+      {pushing} {pulledHistory} {aiOids} {onready} {menu} bind:waiting onselection={selectionChanged} closeMenu={contextMenu.close}
       onmenu={(event, commit, beforeOpen) => contextMenu.toggle(event, commit, { beforeOpen })} />
   </aside>
   <CommitInspector {visible} oid={range.length > 1 ? null : selected} {historyRange} selectionCount={range.length}

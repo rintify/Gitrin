@@ -2,7 +2,7 @@
   import { tick, untrack, type Snippet } from 'svelte'
   import { buildFileTree, fileTreeIndent, fileTreeRows, fileTreeLayout, visibleFileTreeRows } from './fileTree'
   import Icon from '../ui/Icon.svelte'
-  import { createViewCrossfade, reducedMotion } from '../ui/motion'
+  import { createViewCrossfade, reducedMotion, swipeRows } from '../ui/motion'
   import { isContextMenuKey } from '../ui/contextMenu.svelte'
 
   let { files, pathFor, keyFor = pathFor, row, scroller, ondirectorymenu }: {
@@ -94,12 +94,7 @@
     if (!removed.length) return
 
     swipedLayout = layout
-    const stagger = Math.min(35, 120 / Math.max(1, removed.length - 1))
-    const duration = 300 - stagger * (removed.length - 1)
-    const animations = removed.map((node, index) => node.animate([
-      { transform: 'translateX(0)', opacity: 1 },
-      { transform: 'translateX(100%)', opacity: 0 },
-    ], { duration, delay: index * stagger, easing: 'ease-in', fill: 'forwards' }))
+    const animations = swipeRows(removed, 300, 'out')
     await Promise.allSettled(animations.map(animation => animation.finished))
     for (const animation of animations) animation.cancel()
   }

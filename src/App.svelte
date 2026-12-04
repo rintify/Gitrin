@@ -13,6 +13,7 @@
   import { confirmDiscard } from './lib/changes/confirmDiscard'
   import { editedResolutionPaths, isEmptyPick } from './lib/changes/conflictState'
   import Timeline from './lib/history/Timeline.svelte'
+  import type { PulledHistory } from './lib/history/CommitList.svelte'
   import { jobs, type Job } from './lib/ai/api'
   import AiPrompt from './lib/ai/AiPrompt.svelte'
   import Graph from './lib/graph/Graph.svelte'
@@ -55,6 +56,7 @@
   let leavingPage = $state<Page>()
   const loadedPages = new Set<Page>(['Changes'])
   let historySearch = $state.raw<Search>({ kind: 'text', query: '' })
+  let pulledHistory = $state.raw<PulledHistory>()
   let searchRequested = false
   let searchTask = Promise.resolve()
   let communication = $state(false)
@@ -376,7 +378,9 @@
     refreshTimer = setTimeout(() => { if (!busy && !staging && !document.hidden && document.hasFocus()) void refresh() }, 140)
   }
 
-  async function refresh(committedRoot?: string) {
+  async function refresh({ committedRoot, pulled }: {
+    committedRoot?: string; pulled?: Omit<PulledHistory, 'after'>
+  } = {}) {
     const token = ++request
     try {
       const next = await api.snapshot()
@@ -413,6 +417,11 @@
           }
         }
         if (next && !pushForPull(next)) interruptedPushes.delete(next.root)
+        if (opened || next?.head !== snapshot?.head) {
+          pulledHistory = pulled && !opened && next?.head && next.root === pulled.root &&
+            snapshot?.head === pulled.before && shownPage === 'History' && page === 'History'
+            ? { ...pulled, after: next.head } : undefined
+        }
         snapshot = next
         if (!next) recent = paths
         revision++
@@ -541,6 +550,7 @@
     }
     if (action.kind !== 'discard_all') log(label + ' を開始')
     let committedRoot: string | undefined
+    let pulled: Omit<PulledHistory, 'after'> | undefined
 
     try {
       if (action.kind === 'continue') {
@@ -602,6 +612,9 @@
         committedRoot = root
         commitDialog.set(null)
       }
+      if (action.kind === 'pull' && result.outcome.kind === 'completed' && root && previousHead) {
+        pulled = { root, before: previousHead }
+      }
       if (action.kind === 'commit_new_branch' && root) {
         branchCommitResult = { name: action.name, root, head: action.head, branch: action.branch, notice: result.notice }
       }
@@ -614,7 +627,7 @@
       } else report(failure)
       return false
     } finally {
-      await refresh(committedRoot)
+      await refresh({ committedRoot, pulled })
       const current = snapshot
       if (affectsSubmodules && root && previousHead && current?.root === root && current.head !== previousHead && !current.operation) {
         void modules?.parentMoved(root, previousHead)
@@ -961,7 +974,7 @@
       <div class="page history-page" class:active-page={shownPage === 'History'} class:requested-page={page === 'History'} class:leaving-page={leavingPage === 'History'}
         class:show-sync={historySync !== null || githubPublish} inert={shownPage !== 'History'}>
         {#key JSON.stringify([historySearch.kind, historySearch.query])}
-        <Timeline {pushing} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
+        <Timeline {pushing} {pulledHistory} {aiOids} {communication} visible={page === 'History'} search={historySearch} onsearch={openSearch}
           onsearchpath={showFileHistory}
           onclearsearch={() => setHistorySearch({ ...historySearch, query: '' })} {snapshot} {draft} {busy} {run} {report} {copyText} onlocate={showGraph} onready={root => pageReady('History', root)} />
         {/key}

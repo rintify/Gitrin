@@ -1,3 +1,4 @@
+import { MinHeap } from './minHeap.ts'
 import { atOrBelow, branchLabelPitch, graphOrigin, lanePitch, rowPitch, type Point } from './graphViewport.ts'
 import { createGraphFolds, graphFoldKey, type ExpandedFold, type GraphFoldOptions } from './graphFolds.ts'
 import type { PullGraphData, PullMerge } from '../github/pullRequests.ts'
@@ -35,8 +36,6 @@ interface VirtualNodes {
 }
 export interface GraphStroke {
   id: string
-  /** Fraction of the merge drawing phase occupied by this connector. */
-  reveal?: [number, number]
   x1: number; y1: number; x2: number; y2: number
   color: number; dimmed?: boolean; fromColor?: number; arrow?: boolean; doubleArrow?: boolean; dashed?: boolean; controls?: [Point, Point]
   removing?: boolean
@@ -80,47 +79,6 @@ const branchHue = (color: number) => (211 + color * hueStep) % 360
 
 export function graphColor(color: number) {
   return 'hsl(' + branchHue(color) + ' 76% 65%)'
-}
-
-class MinHeap<T> {
-  private readonly values: T[] = []
-  private readonly priority: (item: T) => number
-
-  constructor(priority: (item: T) => number) {
-    this.priority = priority
-  }
-
-  peek() { return this.values[0] }
-
-  push(item: T) {
-    const values = this.values
-    let index = values.length
-    values.push(item)
-    while (index > 0) {
-      const parent = (index - 1) >>> 1
-      if (this.priority(values[parent]) <= this.priority(item)) break
-      values[index] = values[parent]
-      index = parent
-    }
-    values[index] = item
-  }
-
-  pop() {
-    const values = this.values
-    const first = values[0]
-    const last = values.pop()
-    if (last === undefined || !values.length) return first
-    let index = 0
-    while (index * 2 + 1 < values.length) {
-      let next = index * 2 + 1
-      if (next + 1 < values.length && this.priority(values[next + 1]) < this.priority(values[next])) next++
-      if (this.priority(values[next]) >= this.priority(last)) break
-      values[index] = values[next]
-      index = next
-    }
-    values[index] = last
-    return first
-  }
 }
 
 function layoutLanes(tracks: LaneSpan[]) {
@@ -966,8 +924,8 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       extendRail(base, node.y + radius, changesIndexes.has(route.child), false, !!removing?.[route.child])
     }
   }
-  function curve(id: string, from: Point, a: Point, b: Point, to: Point, color: number, fromColor?: number, dimmed?: boolean, dashed?: boolean, disappearing?: boolean, reveal?: [number, number]) {
-    connectors.push({ id, reveal, x1: from.x, y1: from.y, x2: to.x, y2: to.y, controls: [a, b], color, fromColor, dimmed, dashed,
+  function curve(id: string, from: Point, a: Point, b: Point, to: Point, color: number, fromColor?: number, dimmed?: boolean, dashed?: boolean, disappearing?: boolean) {
+    connectors.push({ id, x1: from.x, y1: from.y, x2: to.x, y2: to.y, controls: [a, b], color, fromColor, dimmed, dashed,
       ...(disappearing ? { removing: true } : {}) })
   }
   const routeDashed = (route: Route) => changesIndexes.has(route.child)
@@ -1036,18 +994,16 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       const x = base.x + direction * radius
       const id = 'merge:' + graphNodeKey(base) + ':' + graphNodeKey(node)
       curve(id, { x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
-        { x: x - direction * tangent, y: node.y }, { x, y: node.y }, base.color, undefined, dimmed, dashed, disappearing, [0, .18])
+        { x: x - direction * tangent, y: node.y }, { x, y: node.y }, base.color, undefined, dimmed, dashed, disappearing)
       return { id, x, color: base.color, dimmed }
     }).sort((a, b) => direction * (a.x - b.x))
     const tip = node.x - direction * 10
-    const distance = tip - entries[0].x
-    const progressAt = (x: number) => .18 + .82 * (x - entries[0].x) / distance
     let dimmed = true
     for (const [index, entry] of entries.entries()) {
       dimmed &&= entry.dimmed
       const next = entries[index + 1]
       const end = next?.x ?? tip
-      if (entry.x !== end) connectors.push({ id: entry.id + ':shaft', reveal: [progressAt(entry.x), progressAt(end)], x1: entry.x, x2: end, y1: node.y, y2: node.y,
+      if (entry.x !== end) connectors.push({ id: entry.id + ':shaft', x1: entry.x, x2: end, y1: node.y, y2: node.y,
         color: index ? node.color : entry.color, dimmed, arrow: !next, dashed,
         ...(!next && squashArrival ? { doubleArrow: true } : {}),
         ...(disappearing ? { removing: true } : {}) })

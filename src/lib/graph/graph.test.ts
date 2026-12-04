@@ -247,7 +247,7 @@ test('a merged branch previews its next commit on the same rail with a dimmed ex
   })
   const animate = graphTransition(idleView, committedView)!
   const mergeShaft = (view: ReturnType<typeof animate>) => view.strokes.find(stroke => stroke.id === 'merge:side:merge:shaft')!
-  assert.equal(mergeShaft(animate(committedView, .5)).dimmedMix, .5)
+  assert.ok(Math.abs(mergeShaft(animate(committedView, .5)).dimmedMix! - .5) < 1e-9)
   assert.equal(mergeShaft(animate(committedView, 1)).dimmed, true)
 })
 
@@ -349,9 +349,9 @@ test('a merge moves shared nodes and rails before drawing its curve and arrow', 
   const y = (nodes: typeof before.nodes) => nodes.find(node => node.oid === 'main')!.y
   assert.ok(y(before.nodes) < y(midway.nodes) && y(midway.nodes) < y(after.nodes))
   const side = midway.nodes.find(node => node.oid === 'side')!
-  assert.ok(midway.strokes.some(stroke => stroke.x1 === side.x && stroke.x2 === side.x && stroke.y2 === side.y))
+  assert.ok(midway.strokes.some(stroke => stroke.x1 === side.x && stroke.x2 === side.x && stroke.y1 === side.y))
   assert.equal(midway.strokes.find(stroke => stroke.arrow)!.drawn, 0)
-  const bend = sample(after, .53).strokes.find(stroke => stroke.controls && stroke.reveal)!
+  const bend = sample(after, .568).strokes.find(stroke => stroke.id === 'merge:side:merge')!
   assert.ok(bend.drawn! > 0 && bend.drawn! < 1)
   const drawing = sample(after, .8)
   const arrow = drawing.strokes.find(stroke => stroke.arrow)!
@@ -362,6 +362,56 @@ test('a merge moves shared nodes and rails before drawing its curve and arrow', 
   assert.equal(interrupted.nodes.find(node => node.oid === 'merge')?.leaving, true)
   assert.equal(sample(after, 1), after)
   assert.equal(graphTransition(after, structuredClone(after)), undefined)
+})
+
+test('a continuous rail reaches each added node in order and retracts in reverse', () => {
+  const before = layoutGraph(parseTopology('main root\nroot'), []).view(all)
+  const after = layoutGraph(parseTopology('n3 n2\nn2 n1\nn1 main\nmain root\nroot'), []).view(all)
+  const grow = graphTransition(before, after)!
+  const retract = graphTransition(after, before)!
+  const tips: number[] = []
+  const newNodes = ['n1', 'n2', 'n3']
+  const firstVisible = new Map<string, number>()
+  for (let i = 1; i < 100; i++) {
+    const progress = i / 100
+    const frame = grow(after, progress)
+    const reversed = retract(before, 1 - progress)
+    if (progress >= .42) {
+      const tip = Math.min(...frame.strokes.map(stroke => stroke.y1))
+      tips.push(tip)
+      assert.ok(Math.abs(tip - Math.min(...reversed.strokes.map(stroke => stroke.y1))) < 1e-8)
+      for (const oid of newNodes) {
+        const node = frame.nodes.find(node => node.oid === oid)!
+        const leaving = reversed.nodes.find(node => node.oid === oid)
+        assert.equal(node.scale, node.opacity)
+        assert.ok(Math.abs(node.scale! - (leaving?.scale ?? 0)) < 1e-8)
+        if (node.scale! > 0) {
+          assert.ok(tip <= node.y)
+          if (!firstVisible.has(oid)) firstVisible.set(oid, i)
+        }
+      }
+    }
+  }
+  assert.deepEqual([...firstVisible.keys()], newNodes)
+  assert.ok(tips.every((tip, i) => i === 0 || tip <= tips[i - 1]))
+  assert.ok(new Set(tips).size > 20)
+})
+
+test('a new sibling grows from the end of the existing shared fork', () => {
+  const before = layoutGraph(parseTopology('main root\nnear root\nroot'), []).view(all)
+  const after = layoutGraph(parseTopology('main root\nnear root\nright root\nroot'), []).view(all)
+  const sample = graphTransition(before, after)!
+  const retract = graphTransition(after, before)!
+  const oldRail = before.strokes.find(stroke => stroke.id.startsWith('fork:') && !stroke.controls)!
+  const last = after.strokes.find(stroke => stroke.id === oldRail.id)!
+  const fork = sample(after, .35).strokes.find(stroke => stroke.id === oldRail.id)!
+  assert.equal(fork.x1, oldRail.x1)
+  assert.ok(fork.x2 > oldRail.x2 && fork.x2 < last.x2)
+  const leaving = retract(before, .65).strokes.find(stroke => stroke.id === oldRail.id)!
+  assert.ok(Math.abs(fork.x2 - leaving.x2) < 1e-8)
+  assert.equal(sample(after, .35).strokes.find(stroke => stroke.id === 'leg:root:right:0')?.drawn, 0)
+  assert.equal(sample(after, .35).nodes.find(node => node.oid === 'right')?.scale, 0)
+  assert.ok(sample(after, .9).nodes.find(node => node.oid === 'right')!.scale! > 0)
 })
 
 test('the worktree uses the same vertices and edges as a new merge commit', () => {

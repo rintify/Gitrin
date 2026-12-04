@@ -1,12 +1,14 @@
 import { graphNodeKey, type GraphNode, type GraphStroke, type GraphView } from './graph.ts'
+import { sharedSpans, strokeSpan, tracePaths } from './graphTrace.ts'
 import type { Point } from './graphViewport.ts'
 
-export type RenderedNode = GraphNode & { opacity?: number; leaving?: boolean }
-export type RenderedStroke = GraphStroke & { opacity?: number; drawn?: number; dimmedMix?: number }
+export type RenderedNode = GraphNode & { opacity?: number; scale?: number; leaving?: boolean }
+export type RenderedStroke = GraphStroke & { opacity?: number; drawn?: number; backwards?: boolean; dimmedMix?: number }
 export interface GraphFrame { nodes: RenderedNode[]; strokes: RenderedStroke[] }
 
 const clamp = (n: number) => Math.max(0, Math.min(1, n))
 const mix = (a: number, b: number, t: number) => a + (b - a) * t
+export const graphTransitionDuration = 300
 const ease = (t: number) => t * t * (3 - 2 * t)
 export const mixPoint = (a: Point, b: Point, t: number) => ({ x: mix(a.x, b.x, t), y: mix(a.y, b.y, t) })
 
@@ -46,72 +48,161 @@ function strokeChanged(old: RenderedStroke, next: GraphStroke) {
     || !!(old.controls && next.controls && (shifted(old.controls[0], next.controls[0]) || shifted(old.controls[1], next.controls[1])))
 }
 
+function moveStroke(old: RenderedStroke, next: GraphStroke, t: number): RenderedStroke {
+  const frame: RenderedStroke = {
+    ...next,
+    x1: mix(old.x1, next.x1, t), y1: mix(old.y1, next.y1, t),
+    x2: mix(old.x2, next.x2, t), y2: mix(old.y2, next.y2, t),
+    opacity: mix(old.opacity ?? 1, 1, t),
+  }
+  const fromDimmed = old.dimmedMix ?? Number(!!old.dimmed)
+  const toDimmed = Number(!!next.dimmed)
+  if (fromDimmed !== toDimmed && t < 1) frame.dimmedMix = mix(fromDimmed, toDimmed, t)
+  if (old.controls && next.controls) frame.controls = [
+    mixPoint(old.controls[0], next.controls[0], t), mixPoint(old.controls[1], next.controls[1], t),
+  ]
+  return frame
+}
+
+// Adjacent fragments of one rail share a stroke so round caps do not darken the join.
+function appendTrace(strokes: RenderedStroke[], trace: RenderedStroke[], kept?: RenderedStroke) {
+  for (const piece of trace) {
+    if (kept && kept.dimmedMix === undefined && (kept.opacity ?? 1) === (piece.opacity ?? 1)
+      && kept.dimmed === piece.dimmed && kept.dashed === piece.dashed && kept.color === piece.color
+      && kept.removing === piece.removing) {
+      if (piece.x2 === kept.x1 && piece.y2 === kept.y1) {
+        kept.x1 = piece.x1
+        kept.y1 = piece.y1
+        continue
+      }
+      if (piece.x1 === kept.x2 && piece.y1 === kept.y2) {
+        kept.x2 = piece.x2
+        kept.y2 = piece.y2
+        continue
+      }
+    }
+    strokes.push(piece)
+  }
+}
+
 /** Match only the worker's buffered viewport. A pan can replace that slice during a transition. */
-export function graphTransition(from: GraphFrame, to: GraphView, pushedNodes?: ReadonlyMap<string, number>) {
+export function graphTransition(frame: GraphFrame, to: GraphView, pushedNodes?: ReadonlyMap<string, number>) {
+  const from = {
+    nodes: frame.nodes.filter(node => node.opacity !== 0),
+    strokes: frame.strokes.filter(stroke => stroke.opacity !== 0 && stroke.drawn !== 0),
+  }
   const nodeChanges = matchItems<RenderedNode, string>(from.nodes, to.nodes, graphNodeKey,
-    (old, next) => shifted(old, next) || (old.opacity ?? 1) !== 1)
+    (old, next) => shifted(old, next) || (old.opacity ?? 1) !== 1 || (old.scale ?? 1) !== 1)
   const edgeChanges = matchItems<RenderedStroke, string>(from.strokes, to.strokes, stroke => stroke.id, strokeChanged)
   if (!nodeChanges.size && !edgeChanges.size) return
 
-  const drawingMerge = to.strokes.some(stroke => stroke.reveal && (edgeChanges.entering.has(stroke.id)
-    || (edgeChanges.moving.get(stroke.id)?.drawn ?? 1) < 1))
   const foldOrigins = new Map(from.nodes.flatMap(node => node.fold ? [[node.fold.id, node] as const] : []))
-  // A new vertical span grows upwards from the branch, even while the parent itself moves.
-  const origins = new Map<string, Point>()
-  for (const node of to.nodes) {
-    const old = nodeChanges.moving.get(graphNodeKey(node))
-    if (old) origins.set(node.x + ',' + node.y, old)
+  const folding = !!pushedNodes || to.nodes.some(node => node.fold && nodeChanges.entering.has(graphNodeKey(node)))
+    || from.nodes.some(node => node.fold && nodeChanges.leaving.has(graphNodeKey(node)))
+  const oldStrokes = new Map(from.strokes.map(stroke => [stroke.id, stroke]))
+  const oldStable = new Map<string, [number, number]>()
+  const newStable = new Map<string, [number, number]>()
+  const matchSpan = sharedSpans(from, to)
+  let adding = !folding && (nodeChanges.entering.size > 0 || edgeChanges.entering.size > 0)
+  let removing = !folding && (nodeChanges.leaving.size > 0 || edgeChanges.leaving.size > 0)
+  const toNodes = new Map(to.nodes.map(node => [graphNodeKey(node), node]))
+  let moving = [...nodeChanges.moving].some(([key, node]) => {
+    const target = toNodes.get(key)
+    return target && shifted(node, target)
+  })
+  const keptStrokes = new Map<string, [RenderedStroke, GraphStroke]>()
+  for (const next of to.strokes) {
+    const old = oldStrokes.get(next.id)
+    if (!old) continue
+    if ((old.drawn ?? 1) < 1) {
+      adding ||= !folding
+      continue
+    }
+    const [a, b] = folding || !edgeChanges.moving.has(next.id) ? [[0, 1], [0, 1]] as const : matchSpan(old, next)
+    oldStable.set(old.id, [...a])
+    newStable.set(next.id, [...b])
+    removing ||= a[0] > 0 || a[1] < 1
+    adding ||= b[0] > 0 || b[1] < 1
+    const previous = strokeSpan(old, [...a])
+    const target = strokeSpan(next, [...b])
+    moving ||= previous.x1 !== target.x1 || previous.y1 !== target.y1 || previous.x2 !== target.x2 || previous.y2 !== target.y2
+      || !!(previous.controls && target.controls && previous.controls.some((p, i) => shifted(p, target.controls![i])))
+    keptStrokes.set(next.id, [previous, target])
   }
-  const layoutPhase = drawingMerge ? .42 : 1
+
+  const sharedNodes = new Set(to.nodes.map(graphNodeKey).filter(key => !nodeChanges.entering.has(key)))
+  const incoming = adding ? tracePaths(to, newStable, sharedNodes) : undefined
+  const outgoing = removing ? tracePaths(from, oldStable, sharedNodes) : undefined
+  const layoutStart = removing && (moving || adding) ? adding ? .33 : .58 : 0
+  const layoutEnd = adding && (moving || removing) ? removing ? .67 : .42 : 1
+  const removeEnd = layoutStart || 1
+  const addStart = layoutEnd === 1 ? 0 : layoutEnd
+
   return (view: GraphView, progress: number): GraphFrame => {
     if (progress >= 1) return view
-    const movement = ease(clamp(progress / layoutPhase))
-    const drawing = drawingMerge ? ease(clamp((progress - layoutPhase) / (1 - layoutPhase))) : 1
+    if (progress <= 0 && view === to) {
+      // A new layout may interrupt the animation. Preserve the exact pixels
+      // that were being displayed until the replacement starts moving.
+      const nodes = from.nodes.map(node => nodeChanges.leaving.has(graphNodeKey(node)) ? { ...node, leaving: true } : node)
+      return { nodes, strokes: from.strokes }
+    }
+    const movement = ease(clamp((progress - layoutStart) / (layoutEnd - layoutStart)))
+    const growing = ease(clamp((progress - addStart) / (1 - addStart)))
+    const shrinking = ease(clamp(1 - progress / removeEnd))
     const nodes: RenderedNode[] = view.nodes.map(node => {
       const key = graphNodeKey(node)
       const old = nodeChanges.moving.get(key)
-      if (old) return { ...node, ...mixPoint(old, node, movement), opacity: mix(old.opacity ?? 1, 1, movement) }
+      if (old) return { ...node, ...mixPoint(old, node, movement),
+        opacity: mix(old.opacity ?? 1, 1, ease(progress)), scale: mix(old.scale ?? 1, 1, ease(progress)) }
       if (!nodeChanges.entering.has(key)) return node
       const origin = node.foldedIn && foldOrigins.get(node.foldedIn)
-      return { ...node, ...(origin ? mixPoint(origin, node, movement) : {}), opacity: movement }
+      const amount = folding ? movement : ease(clamp(incoming?.node(key, growing) ?? growing))
+      return { ...node, ...(origin ? mixPoint(origin, node, movement) : {}), opacity: amount, scale: amount }
     })
-    const strokes: RenderedStroke[] = view.strokes.map(stroke => {
-      const old = edgeChanges.moving.get(stroke.id)
-      if (!old && !edgeChanges.entering.has(stroke.id)) return stroke
-      const frame: RenderedStroke = { ...stroke }
-      if (old) {
-        frame.x1 = mix(old.x1, stroke.x1, movement)
-        frame.y1 = mix(old.y1, stroke.y1, movement)
-        frame.x2 = mix(old.x2, stroke.x2, movement)
-        frame.y2 = mix(old.y2, stroke.y2, movement)
-        frame.opacity = mix(old.opacity ?? 1, 1, movement)
-        const fromDimmed = old.dimmedMix ?? Number(!!old.dimmed)
-        const toDimmed = Number(!!stroke.dimmed)
-        if (fromDimmed !== toDimmed && movement < 1) frame.dimmedMix = mix(fromDimmed, toDimmed, movement)
-        if (old.controls && stroke.controls) frame.controls = [
-          mixPoint(old.controls[0], stroke.controls[0], movement), mixPoint(old.controls[1], stroke.controls[1], movement),
-        ]
-      } else if (stroke.x1 === stroke.x2) {
-        const origin = origins.get(stroke.x2 + ',' + stroke.y2)
-        frame.x1 = frame.x2 = mix(origin?.x ?? stroke.x2, stroke.x2, movement)
-        frame.y1 = mix(origin?.y ?? stroke.y2, stroke.y1, movement)
-        frame.y2 = mix(origin?.y ?? stroke.y2, stroke.y2, movement)
-        frame.opacity = movement
-      } else if (!stroke.reveal) frame.opacity = movement
-      if (stroke.reveal && (!old || old.drawn !== undefined)) {
-        const [start, end] = stroke.reveal
-        frame.drawn = mix(old?.drawn ?? 0, 1, clamp((drawing - start) / (end - start)))
+    const strokes: RenderedStroke[] = []
+    const displayed = new Map<string, RenderedStroke>()
+    for (const stroke of view.strokes) {
+      const kept = keptStrokes.get(stroke.id)
+      if (kept) {
+        const [previous, target] = kept
+        if (previous.x1 !== previous.x2 || previous.y1 !== previous.y2 || target.x1 !== target.x2 || target.y1 !== target.y2) {
+          const current = edgeChanges.moving.has(stroke.id) ? moveStroke(previous, target, movement) : stroke
+          strokes.push(current)
+          if (current !== stroke) displayed.set(stroke.id, current)
+        }
       }
-      return frame
-    })
-    if (movement < 1 && view === to) {
-      for (const [key, node] of nodeChanges.leaving) {
-        const destination = pushedNodes?.get(key)
-        nodes.push({ ...node, leaving: true,
-          y: destination === undefined ? node.y : mix(node.y, destination, movement),
-          opacity: (node.opacity ?? 1) * (destination === undefined ? 1 - movement : 1),
-        })
+      const newStroke = edgeChanges.entering.has(stroke.id)
+      if (incoming) {
+        const old = oldStrokes.get(stroke.id)
+        const trace = incoming.strokes(stroke, growing)
+        if (old?.drawn !== undefined && trace[0]?.drawn !== undefined) {
+          const [sample] = trace
+          strokes.push({ ...moveStroke(old, sample, movement), backwards: old.backwards ?? sample.backwards,
+            drawn: mix(old.drawn, 1, sample.drawn!) })
+        } else if (growing > 0) appendTrace(strokes, trace, displayed.get(stroke.id))
+        else strokes.push(...trace)
       }
+      if (!kept) {
+        if (folding && newStroke) strokes.push({ ...stroke, opacity: movement })
+        else if (!newStroke && !oldStrokes.has(stroke.id)) strokes.push(stroke)
+      }
+    }
+    for (const [key, node] of nodeChanges.leaving) {
+      const destination = pushedNodes?.get(key)
+      const amount = folding ? 1 - movement
+        : ease(clamp(outgoing?.node(key, shrinking) ?? shrinking))
+      if (amount > 0 || destination !== undefined) nodes.push({ ...node, leaving: true,
+        y: destination === undefined ? node.y : mix(node.y, destination, movement),
+        opacity: (node.opacity ?? 1) * (destination === undefined ? amount : 1),
+        scale: (node.scale ?? 1) * (destination === undefined ? amount : 1),
+      })
+    }
+    if (outgoing && shrinking > 0) {
+      for (const stroke of from.strokes) {
+        if ((stroke.drawn ?? 1) < 1 && !edgeChanges.leaving.has(stroke.id)) continue
+        appendTrace(strokes, outgoing.strokes(stroke, shrinking), displayed.get(stroke.id))
+      }
+    } else if (folding) {
       for (const stroke of edgeChanges.leaving.values()) strokes.push({ ...stroke, opacity: (stroke.opacity ?? 1) * (1 - movement) })
     }
     return { nodes, strokes }

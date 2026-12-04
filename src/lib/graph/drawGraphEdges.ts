@@ -50,17 +50,21 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
     line(context, stroke.x1, stroke.y1, stroke.x2, stroke.y2)
   }
   for (const stroke of strokes) {
-    const { x1, y1, y2, color, fromColor, arrow, doubleArrow, controls } = stroke
+    const { color, fromColor, arrow, doubleArrow } = stroke
+    const reversed = stroke.backwards && stroke.controls
+    const [x1, y1, endX, y2] = reversed
+      ? [stroke.x2, stroke.y2, stroke.x1, stroke.y1] : [stroke.x1, stroke.y1, stroke.x2, stroke.y2]
+    const controls = reversed ? [reversed[1], reversed[0]] : stroke.controls
     const drawn = stroke.drawn ?? 1
-    if (drawn <= 0 || stroke.opacity === 0 || (x1 === stroke.x2 && !controls && arrow === undefined)) continue
-    const x2 = x1 + (stroke.x2 - x1) * drawn
+    if (drawn <= 0 || stroke.opacity === 0 || (x1 === endX && !controls && arrow === undefined)) continue
+    const x2 = x1 + (endX - x1) * drawn
     const context = contextFor(stroke)
     context.globalAlpha = alphaFor(stroke, context)
     context.setLineDash(stroke.dashed ? dashedLine : solidLine)
     const strokeColor = context === highlight ? removalColor : graphColor(color)
     context.strokeStyle = strokeColor
     if (fromColor !== undefined && context !== highlight) {
-      const gradient = context.createLinearGradient(x1, y1, x2, y2)
+      const gradient = context.createLinearGradient(stroke.x1, stroke.y1, stroke.x2, stroke.y2)
       gradient.addColorStop(.25, graphColor(fromColor))
       gradient.addColorStop(1, graphColor(color))
       context.strokeStyle = gradient
@@ -74,7 +78,7 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
         // Split the cubic at the moving tip, preserving the original curve.
         const first = mixPoint({ x: x1, y: y1 }, a, drawn)
         const middle = mixPoint(a, b, drawn)
-        const last = mixPoint(b, { x: stroke.x2, y: y2 }, drawn)
+        const last = mixPoint(b, { x: endX, y: y2 }, drawn)
         const second = mixPoint(first, middle, drawn)
         const tip = mixPoint(second, mixPoint(middle, last, drawn), drawn)
         context.bezierCurveTo(first.x, first.y, second.x, second.y, tip.x, tip.y)
@@ -121,11 +125,12 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
   for (const node of nodes) {
     if (!node.branch || node.opacity === 0) continue
     const { x, y } = node
-    cutout.moveTo(x - halfWidth, y + tipTop)
-    cutout.lineTo(x + halfWidth, y + tipTop)
-    cutout.lineTo(x + halfWidth, y + tail + notchBottom - notch)
-    cutout.lineTo(x, y + notchBottom)
-    cutout.lineTo(x - halfWidth, y + tail + notchBottom - notch)
+    const scale = node.scale ?? 1
+    cutout.moveTo(x - halfWidth * scale, y + tipTop * scale)
+    cutout.lineTo(x + halfWidth * scale, y + tipTop * scale)
+    cutout.lineTo(x + halfWidth * scale, y + (tail + notchBottom - notch) * scale)
+    cutout.lineTo(x, y + notchBottom * scale)
+    cutout.lineTo(x - halfWidth * scale, y + (tail + notchBottom - notch) * scale)
     cutout.closePath()
   }
   for (const context of layers) {

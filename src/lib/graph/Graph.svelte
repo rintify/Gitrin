@@ -9,7 +9,7 @@
   import { remoteTipKey } from '../repositoryRefs'
   import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView, type GraphViewAction } from './graph'
   import type { ExpandedFold } from './graphFolds'
-  import { graphTransition, shiftGraphFrame, type GraphFrame } from './graphMotion'
+  import { graphTransitionDuration, graphTransition, shiftGraphFrame, type GraphFrame } from './graphMotion'
   import GraphWorker from './graph.worker?worker'
   import { drawGraphEdges } from './drawGraphEdges'
   import { branchArrow, branchLabelPitch, graphOrigin, initialCamera, lanePitch, midpoint, revealOffset, zoomCamera, type Camera, type Point } from './graphViewport'
@@ -125,7 +125,6 @@
   let viewId = 0
   let appliedView = 0
   let layoutView = 0
-  let openingView = 0
   let viewActionId = 0
   let expandedFolds = $state.raw<ExpandedFold[]>([])
   let bounds: (GraphBounds & { preview: number }) | undefined
@@ -443,7 +442,7 @@
     frame = graph
   }
 
-  function applyGraph(view: GraphView, layout: boolean, current: Snapshot, animate = true, duration = 560, pushedNodes?: ReadonlyMap<string, number>) {
+  function applyGraph(view: GraphView, layout: boolean, current: Snapshot, animate = true, pushedNodes?: ReadonlyMap<string, number>) {
     graph = view
     if (!layout) {
       frame = transition?.(view, progress) ?? view
@@ -469,7 +468,7 @@
     }
     const start = performance.now()
     function advance(now: number) {
-      progress = Math.min(1, (now - start) / duration)
+      progress = Math.min(1, (now - start) / graphTransitionDuration)
       if (progress === 1) finishTransition()
       else {
         frame = transition!(graph, progress)
@@ -502,7 +501,6 @@
     sentPulls = undefined
     bounds = undefined
     layoutView = 0
-    openingView = 0
     viewActionId = 0
     expandedFolds = []
     layoutReady = false
@@ -563,8 +561,7 @@
         expandedFolds = data.expandedFolds
         empty = false
         loading = false
-        const opening = data.pushedNodes !== undefined || openingView === data.id
-        applyGraph(data.view, layoutView !== 0, current, !firstView || !switchedWorktree, opening ? 300 : 560, data.pushedNodes)
+        applyGraph(data.view, layoutView !== 0, current, !firstView || !switchedWorktree, data.pushedNodes)
         firstView = false
         layoutView = 0
         if (actionReply) updateGraphView()
@@ -580,7 +577,7 @@
         layoutView = requestGraphView()
         focusDeletion(data.bounds)
       } else if (data.kind === 'locate') {
-        if (data.expanded) openingView = layoutView = requestGraphView()
+        if (data.expanded) layoutView = requestGraphView()
         const pending = pendingSeek
         if (data.id !== pending?.id) return
         if (!visible || !data.point) {
@@ -1356,7 +1353,7 @@
         {@const point = screenPoint(node)}
         {@const labelY = nodeLabelOffset(node)}
         <div class="vertex" style:--label-y={labelY}
-          inert={node.leaving || node.opacity === 0} style:opacity={node.opacity} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(node.color)}>
+          inert={node.leaving || node.opacity === 0} style:opacity={node.opacity} style:scale={node.scale} style:left={point.x + 'px'} style:top={point.y + 'px'} style:--track={graphColor(node.color)}>
           {#if node.fold}
             {@const fold = node.fold}
             {@const title = fold.count + ' 件のコミットを展開'}

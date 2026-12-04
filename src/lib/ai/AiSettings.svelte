@@ -97,9 +97,9 @@
       <section class="permissions" aria-label="送信の許可">
         {#each repositories as [path, allowed] (path)}
           <div class="permission">
-            <span class="truncate" title={path}>{path.replace(/[\\/]\.git$/, '')}</span>
+            <span class="truncate" data-tooltip={path}>{path.replace(/[\\/]\.git$/, '')}</span>
             <small>{allowed ? '許可' : '拒否'}</small>
-            <button class="quiet" disabled={saving} onclick={() => forget(path)} title="次回の生成時に確認する">解除</button>
+            <button class="quiet" disabled={saving} onclick={() => forget(path)} data-tooltip="次回の生成時に確認する">解除</button>
           </div>
         {/each}
       </section>

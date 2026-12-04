@@ -9,7 +9,7 @@
   function close(restore?: boolean) { open = false; if (restore) anchor?.focus({ preventScroll: true }) }
   $effect(() => { if (disabled) close() })
 </script>
-<button type="button" class="dropdown-trigger" class:compact class:more-trigger={icon === 'more'} bind:this={anchor} aria-label={title ?? label} title={title ?? label}
+<button type="button" class="dropdown-trigger" class:compact class:more-trigger={icon === 'more'} bind:this={anchor} aria-label={title ?? label} data-tooltip={title ?? label}
   aria-haspopup={search ? 'listbox' : 'menu'} aria-expanded={open} {disabled} onclick={() => open = !open}
   onkeydown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); open = true } }}>
   {#if icon}<Icon name={icon} />{/if}

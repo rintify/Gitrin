@@ -3480,3 +3480,18 @@ fn submodule_nested_updates_only_align_descendants_whose_recorded_commit_changed
     assert_eq!(refreshed.iter().map(|entry| entry.module.path.as_str()).collect::<Vec<_>>(), ["changed"]);
     assert_eq!(unchanged.head().as_deref(), Some(new_leaf.as_str()));
 }
+
+#[test]
+fn needs_init_only_for_folders_outside_repositories() {
+    let fixture = Fixture::new();
+    let plain = fixture.temp.path().join("plain");
+    fs::create_dir(&plain).unwrap();
+    fs::write(plain.join("note.txt"), "text").unwrap();
+    assert!(gitrin_core::needs_init(&plain).unwrap());
+    assert!(!gitrin_core::needs_init(&plain.join("note.txt")).unwrap());
+    fs::create_dir(fixture.repo.root.join("nested")).unwrap();
+    assert!(!gitrin_core::needs_init(&fixture.repo.root).unwrap());
+    assert!(!gitrin_core::needs_init(&fixture.repo.root.join("nested")).unwrap());
+    let repo = gitrin_core::init(&plain).unwrap();
+    assert!(!gitrin_core::needs_init(&repo.root).unwrap());
+}

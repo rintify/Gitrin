@@ -24,7 +24,7 @@
 </script>
 
 {#if !control.choosing}<span class="adopted tone-add"><Icon name="check" size={14} /></span>{/if}
-<strong class="truncate" role="heading" aria-level="3" title={current + ' → ' + incoming}>
+<strong class="truncate" role="heading" aria-level="3" data-tooltip={current + ' → ' + incoming}>
   競合 {control.block + 1}{control.choosing ? ' · ' + current + ' → ' + incoming : ' · ' + adopted + 'を採用済み'}
 </strong>
 {#if control.choosing}

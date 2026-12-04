@@ -10,7 +10,7 @@
   const initial = $derived(Array.from(displayName)[0]?.toLocaleUpperCase())
 </script>
 
-<span class="avatar" title={displayName || name} aria-hidden="true" style:--avatar-size={size + 'px'}>
+<span class="avatar" data-tooltip={displayName || name} aria-hidden="true" style:--avatar-size={size + 'px'}>
   <span class="fallback">{#if initial}{initial}{:else}<Icon name="user" size={Math.round(size * .63)} />{/if}</span>
   {#if source}
     {#key source}

@@ -77,7 +77,7 @@
           <button class="quiet choose" disabled={busy} onclick={chooseApplication}>アプリを選択…</button>
         </div>
         {#if editor === applicationChoice}
-          <div class="application-path truncate" title={application}>{application}</div>
+          <div class="application-path truncate" data-tooltip={application}>{application}</div>
         {/if}
       {/if}
     </div>

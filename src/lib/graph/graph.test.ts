@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { branchNodeKey, changesNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, layoutGraph, layoutWorkspaceGraph, parseTopology, type GraphBranch, type GraphStroke, type TopologyNode } from './graph.ts'
+import { branchNodeKey, changesNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, layoutGraph, layoutWorkspaceGraph, mergeArrowHalfHeight, parseTopology, type GraphBranch, type GraphStroke, type TopologyNode } from './graph.ts'
 import { graphTransition } from './graphMotion.ts'
 import { graphOrigin, lanePitch, revealOffset, rowPitch, zoomCamera } from './graphViewport.ts'
 import { parseDiff } from '../diff/diff.ts'
@@ -13,8 +13,8 @@ const branch = (name: string, oid: string, remote = false): GraphBranch =>
 const changesAt = (head: string | null, mergeHeads: string[] = [], reference: string | null = null, path = '/repo') =>
   ({ path, branch: reference, head, mergeHeads })
 
-const linearHistory = (length: number) =>
-  Array.from({ length }, (_, index) => commit('c' + index, ...(index + 1 < length ? ['c' + (index + 1)] : [])))
+const linearHistory = (length: number, prefix = 'c') =>
+  Array.from({ length }, (_, index) => commit(prefix + index, ...(index + 1 < length ? [prefix + (index + 1)] : [])))
 const folding = { pinned: new Set<string>() }
 
 test('a straight stretch folds starting at 12 commits and expands from the marker', () => {
@@ -52,6 +52,28 @@ test('a straight stretch folds starting at 12 commits and expands from the marke
   assert.deepEqual(graph.view(all), closed)
 })
 
+test('folding a parallel history spaces the visible commits on the remaining grid rows', () => {
+  const history = (prefix: string, count: number) => Array.from({ length: count }, (_, i) =>
+    commit(prefix + i, i + 1 === count ? 'base' : prefix + (i + 1)))
+  const rows = [commit('top', 'long0', 'short0'), ...history('long', 48), ...history('short', 6), commit('base')]
+  const tips = { local: 'short0', remote: null }
+  const graph = layoutWorkspaceGraph(rows, [], tips, [], [], undefined, undefined, undefined, folding)
+  const full = layoutGraph(rows, [], tips)
+  const positions = () => Array.from({ length: 6 }, (_, i) => graph.locate('short' + i)!.y)
+  const closed = positions()
+  const gaps = closed.slice(1).map((y, i) => y - closed[i])
+  assert.ok(Math.max(...gaps) - Math.min(...gaps) <= rowPitch)
+  for (const [i, y] of closed.entries()) {
+    assert.equal((y - graphOrigin.y) % rowPitch, 0)
+    assert.ok(graph.view({ ...all, top: y, bottom: y }).nodes.some(node => node.oid === 'short' + i))
+  }
+  const marker = graph.view(all).nodes.find(node => node.fold)!.fold!
+  assert.ok(graph.openFold(marker.id))
+  assert.deepEqual(positions(), closed.map((_, i) => full.locate('short' + i)!.y))
+  graph.closeFolds([marker.id], 0)
+  assert.deepEqual(positions(), closed)
+})
+
 test('published and local stretches are counted independently along the same rail', () => {
   const mixed = layoutWorkspaceGraph(linearHistory(22), ['c11'], null, [], [], undefined, undefined, undefined, folding)
   assert.equal(mixed.view(all).nodes.filter(node => node.fold).length, 0)
@@ -71,13 +93,50 @@ test('forks, merges and other lanes stay visible when a straight stretch folds',
   assert.deepEqual(graph.view(all).nodes.flatMap(node => node.fold?.id ?? []), [])
   assert.deepEqual(graph.view(all), baseline.view(all))
 
-  const history = linearHistory(16).concat(linearHistory(11).map(({ oid, parents }) =>
-    commit('other-' + oid, ...parents.map(parent => 'other-' + parent))))
+  const history = linearHistory(16).concat(linearHistory(11, 'other-c'))
+  const unfolded = layoutGraph(history, [])
   const parallel = layoutWorkspaceGraph(history, [], null, [], [], undefined, undefined, undefined, folding)
-  assert.deepEqual(parallel.view(all).nodes.flatMap(node => node.fold?.id ?? []), ['c4'])
+  const visible = parallel.view(all).nodes
+  assert.deepEqual(visible.flatMap(node => node.fold ?? []), [{ id: 'c4', count: 2 }])
+  assert.deepEqual(visible.flatMap(node => node.oid?.startsWith('c') ? [node.oid] : []),
+    ['c0', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'c9', 'c12', 'c13', 'c14', 'c15'])
+  assert.equal(parallel.reveal('c4').expanded, false)
+  assert.equal(unfolded.locate('c15')!.y - parallel.locate('c15')!.y, rowPitch)
   for (let index = 1; index < 11; index++) {
     assert.equal(parallel.locate('other-c' + index)!.y - parallel.locate('other-c' + (index - 1))!.y, rowPitch)
   }
+})
+
+test('a stretch stays visible if other nodes occupy every row it could free', () => {
+  const history = linearHistory(12).concat(linearHistory(11, 'other-c'))
+  const unfolded = layoutGraph(history, [])
+  const graph = layoutWorkspaceGraph(history, [], null, [], [], undefined, undefined, undefined, folding)
+  assert.deepEqual(graph.view(all), unfolded.view(all))
+})
+
+test('parallel folds free shared rows together and restore them when either fold opens', () => {
+  const history = linearHistory(20).concat(linearHistory(20, 'other-c'))
+  const options = { pinned: new Set(['other-c3', 'other-c16']) }
+  const unfolded = layoutGraph(history, [])
+  const graph = layoutWorkspaceGraph(history, [], null, [], [], undefined, undefined, undefined, options)
+  const closed = graph.view(all)
+  const markers = closed.nodes.filter(node => node.fold)
+  assert.deepEqual(markers.map(node => node.fold), [{ id: 'c4', count: 6 }, { id: 'other-c7', count: 6 }])
+  assert.equal(markers[0].y, unfolded.locate('c7')!.y)
+  assert.equal(unfolded.locate('c19')!.y - graph.locate('c19')!.y, 5 * rowPitch)
+  assert.ok(closed.nodes.some(node => node.oid === 'c13'))
+
+  assert.equal(graph.reveal('c10').expanded, true)
+  const open = graph.view(all)
+  assert.equal(open.nodes.length, 40)
+  assert.deepEqual(open.strokes, unfolded.view(all).strokes)
+  const half = graphTransition(closed, open)!(open, .5)
+  const expanding = half.nodes.find(node => node.oid === 'c10')!
+  assert.equal(expanding.y, (markers[0].y + unfolded.locate('c10')!.y) / 2)
+  assert.equal(expanding.opacity, .5)
+  const anchor = graph.locate('c19')!.y
+  assert.equal(graph.closeFolds(['c4'], anchor), -5 * rowPitch)
+  assert.deepEqual(graph.view(all), closed)
 })
 
 test('a fold can skip tens of thousands of commits and reveal a deep viewport', () => {
@@ -585,6 +644,40 @@ test('successive merges from main keep both first-parent histories straight', ()
   for (const [source, merge, next] of [['base', 'first', 'm1'], ['m1', 'second', 'm2']]) {
     assert.ok(node(next).y < node(merge).y && node(merge).y < node(source).y)
   }
+})
+
+test('parallel histories stay aligned to the grid and a lone commit centers below a crossing arrow', () => {
+  const chain = (length: number, prefix: string, parent: string) => {
+    const commits = linearHistory(length, prefix)
+    commits.at(-1)!.parents = [parent]
+    return commits
+  }
+  const rows = [
+    ...chain(7, 'a', 'am'), ...chain(7, 'b', 'bm'), ...chain(10, 'c', 'root'),
+    ...chain(8, 'main', 'source'),
+    ...parseTopology('am abase source\nbm bbase source\nabase root\nbbase root\nsource root\nroot'),
+  ]
+  const graph = layoutGraph(rows, [], { local: 'main0', remote: null })
+  const point = (oid: string) => graph.locate(oid)!
+  const gap = (upper: string, lower: string) => point(lower).y - point(upper).y
+  const arrows = graph.view(all).strokes.filter(stroke => stroke.arrow)
+  assert.equal(arrows.length, 2)
+  assert.equal(gap('am', 'bm'), 60)
+  assert.equal(gap('a5', 'a6'), rowPitch)
+  assert.equal(gap('a6', 'am'), rowPitch)
+  for (let index = 0; index < 7; index++) {
+    assert.equal(point('a' + index).y, point('b' + index).y)
+  }
+
+  const before = point('c7')
+  const centered = point('c8')
+  const older = point('c9')
+  for (const arrow of arrows) {
+    assert.ok(arrow.x1 < before.x && before.x < arrow.x2)
+    assert.ok(before.y + 14 < arrow.y1 && arrow.y1 < centered.y - 14)
+  }
+  const lastArrow = Math.max(...arrows.map(arrow => arrow.y1))
+  assert.equal(centered.y, (lastArrow + mergeArrowHalfHeight + older.y) / 2)
 })
 
 test('later work on a merged side branch forks at the merged parent in both graph views', () => {

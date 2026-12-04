@@ -11,7 +11,7 @@
 </script>
 
 {#if value && copyText}
-  <button type="button" class="copy-button quiet" title={action + ' · ' + value}
+  <button type="button" class="copy-button quiet" data-tooltip={action + ' · ' + value}
     aria-label={action} aria-keyshortcuts={copyCommand.aria}
     data-copy-value={target['data-copy-value']} data-copy-label={target['data-copy-label']}
     onclick={() => copyText?.(value, label)}

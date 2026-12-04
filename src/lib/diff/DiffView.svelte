@@ -305,7 +305,7 @@
           {@const status = line.kind === 'meta' ? fileStatus(line.text) : undefined}
           <div class="patch-line {line.kind}" class:adopted class:file-status={status} class:tone-add={status?.tone === 'add'}
             class:tone-remove={status?.tone === 'remove'} style:max-width={status && width ? width + 'px' : undefined}
-            title={status || line.kind === 'hunk' || line.submodule ? line.text : undefined}>
+            data-tooltip={status || line.kind === 'hunk' || line.submodule ? line.text : undefined}>
             {#if status}
               <Icon name={status.icon} size={14} />
               <span class="file-status-label">{status.label}</span>
@@ -324,7 +324,7 @@
                 {#if hunk}
                   {@const action = 'この塊を ' + actionLabel[hunk.state]}
                   <button type="button" class="hunk-gutter" class:planned={!!hunk.checked && !hunk.hasStaged} role="checkbox" aria-checked={hunk.checked}
-                    aria-disabled={pending || undefined} aria-label={action} title={action}
+                    aria-disabled={pending || undefined} aria-label={action} data-tooltip={action}
                     onclick={() => { if (!pending) send({ kind: 'hunk', id: readyId, key: row.key }) }}>
                     {#if hunk.checked}<span transition:fadeView><Icon name={hunk.checked === 'mixed' ? 'minus' : 'check'} size={17} /></span>{/if}
                   </button>
@@ -336,7 +336,7 @@
                 {@const action = row.staged === undefined ? 'ファイル単位で操作' : actionLabel[state]}
                 <button type="button" class="line-gutter" disabled={row.staged === undefined} class:planned={state === 'planned'} role="checkbox" aria-checked={state !== 'unstaged'} aria-disabled={pending || undefined}
                   aria-label={(line.kind === 'add' ? '追加行 ' : '削除行 ') + (line.next ?? line.old ?? '（インデックスのみ）') + ' を ' + action}
-                  title={action} onclick={() => stage(state, [line.index])}>
+                  data-tooltip={action} onclick={() => stage(state, [line.index])}>
                   <span class="line-check">{#if state !== 'unstaged'}<span transition:fadeView><Icon name="check" size={17} /></span>{/if}</span>
                   {@render numbers(line)}
                 </button>

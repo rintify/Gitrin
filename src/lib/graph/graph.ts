@@ -78,7 +78,7 @@ const hueStep = 137.508
 const branchHue = (color: number) => (211 + color * hueStep) % 360
 
 export function graphColor(color: number) {
-  return 'hsl(' + branchHue(color) + ' 76% 65%)'
+  return 'hsl(' + branchHue(color) + ' 88% 66%)'
 }
 
 function layoutLanes(tracks: LaneSpan[]) {
@@ -460,6 +460,159 @@ function placeRows(parents: number[][], trackOf: Int32Array, changes: Set<number
   return { depth, maxDepth }
 }
 
+function projectStroke(stroke: GraphStroke, project: (y: number) => number): GraphStroke[] {
+  const y1 = project(stroke.y1)
+  const y2 = project(stroke.y2)
+  if (y1 === y2 && stroke.x1 === stroke.x2) return []
+  if (stroke.controls) {
+    const [a, b] = stroke.controls
+    const ay = project(a.y)
+    const by = project(b.y)
+    if (ay !== a.y || by !== b.y) return [{ ...stroke, y1, y2, controls: [{ ...a, y: ay }, { ...b, y: by }] }]
+  }
+  return [y1 === stroke.y1 && y2 === stroke.y2 ? stroke : { ...stroke, y1, y2 }]
+}
+
+function spaceLinearCommits(nodes: GraphNode[], rows: Float64Array, depth: Uint32Array | undefined, parents: number[][],
+  tracks: Track[], synthetic: Set<number>, forks: Map<number, Route[]>, merges: Map<number, Route[]>,
+  connectorIndex: StrokeRange | undefined, protectedRows?: Set<number>, anchored?: Set<number>) {
+  const children = new Uint32Array(nodes.length)
+  for (const list of parents) {
+    for (const parent of list) {
+      if (parent >= 0) children[parent]++
+    }
+  }
+  const fixed = new Set(synthetic)
+  for (const index of synthetic) {
+    const [parent] = parents[index]
+    if (parent >= 0) fixed.add(parent)
+  }
+  const siblingRows = new Map<number, Set<number>>()
+  for (const routes of forks.values()) {
+    for (const { child, parent } of routes) {
+      fixed.add(child)
+      fixed.add(parent)
+      let rows = siblingRows.get(parent)
+      if (!rows) siblingRows.set(parent, rows = new Set())
+      rows.add(nodes[child].y)
+    }
+  }
+  for (const routes of merges.values()) {
+    for (const { child, parent } of routes) {
+      fixed.add(child)
+      fixed.add(parent)
+    }
+  }
+
+  const nodeHalfHeight = 14
+  const run: number[] = []
+  const obstacles: GraphStroke[] = []
+  const gridRows: number[] = []
+  const rowAt = (y: number) => atOrBelow(rows, y, value => value)
+  function nearestRow(y: number) {
+    const next = rowAt(y)
+    return next === rows.length || (next > 0 && y - rows[next - 1] <= rows[next] - y) ? next - 1 : next
+  }
+
+  function centerCommit(index: number, y: number) {
+    if (y === nodes[index].y) return
+    const row = nearestRow(y)
+    nodes[index].y = y
+    if (depth) depth[index] = row
+    if (!protectedRows || rows[row] === y) return
+    // A fold cut must clear the whole node even when it sits between grid rows.
+    const clearance = rowPitch / 2 + nodeHalfHeight
+    protectedRows.add(row)
+    for (let other = rowAt(y - clearance); other < rows.length && rows[other] <= y + clearance; other++) {
+      protectedRows.add(other)
+    }
+  }
+
+  function alignToGrid(first: number, end: number, top: number, bottom: number, minY: number, maxY: number) {
+    const count = end - first
+    let from = rowAt(minY)
+    const limit = rowAt(Math.floor(maxY) + 1)
+    if (limit - from < count) return
+    if (limit - from === count && depth && depth[run[first]] === from && depth[run[end - 1]] === limit - 1) return
+
+    // Compare the squared gaps with the original layout to keep a grid move
+    // from replacing one large interval with a larger one elsewhere.
+    gridRows.length = 0
+    const pitch = (bottom - top) / (count + 1)
+    let originalY = top
+    let alignedY = top
+    let originalCost = 0
+    let alignedCost = 0
+    for (let item = first; item < end; item++) {
+      const ideal = top + (item - first + 1) * pitch
+      const row = Math.max(from, Math.min(limit - (end - item), nearestRow(ideal)))
+      const currentY = nodes[run[item]].y
+      originalCost += (currentY - originalY) ** 2
+      alignedCost += (rows[row] - alignedY) ** 2
+      originalY = currentY
+      alignedY = rows[row]
+      gridRows.push(row)
+      from = row + 1
+    }
+    originalCost += (bottom - originalY) ** 2
+    alignedCost += (bottom - alignedY) ** 2
+    if (alignedCost >= originalCost) return
+    for (const [offset, row] of gridRows.entries()) {
+      const index = run[first + offset]
+      nodes[index].y = rows[row]
+      if (depth) depth[index] = row
+    }
+  }
+
+  function spaceRun(upper: GraphNode, lower: GraphNode) {
+    const firstY = upper.y + (upper.branchAliases?.length ?? 0) * branchLabelPitch
+    let top = firstY
+    let first = 0
+    const { x } = upper
+    obstacles.length = 0
+    visibleStrokes(connectorIndex, { left: x - nodeHalfHeight, right: x + nodeHalfHeight, top, bottom: lower.y }, obstacles)
+    for (const stroke of obstacles) {
+      const bottom = topOf(stroke)
+      if (bottom > top) spaceSection(bottom, nodeHalfHeight)
+      top = Math.max(top, bottomOf(stroke))
+      // A curve's bounding box may contain an existing node even if its stroke
+      // passes to the side. Keep those nodes where the original routing put them.
+      while (first < run.length && nodes[run[first]].y <= top) first++
+    }
+    spaceSection(lower.y, 2 * nodeHalfHeight)
+
+    function spaceSection(bottom: number, lowerClearance: number) {
+      let end = first
+      while (end < run.length && nodes[run[end]].y < bottom) end++
+      const count = end - first
+      const minY = top + (top === firstY ? 2 : 1) * nodeHalfHeight
+      const maxY = bottom - lowerClearance
+      if (count && minY <= maxY) {
+        if (count === 1) {
+          // A lone commit can use the center even when it falls between grid rows.
+          const midpoint = (top + bottom) / 2
+          centerCommit(run[first], Math.max(minY, Math.min(maxY, midpoint)))
+        } else alignToGrid(first, end, top, bottom, minY, maxY)
+      }
+      first = end
+    }
+  }
+
+  for (const track of tracks) {
+    let upper = track.top
+    for (let index = upper; index !== track.bottom; ) {
+      const parent = parents[index][0]
+      if (parent === track.bottom || fixed.has(parent) || anchored?.has(parent) || parents[parent].length !== 1 || children[parent] !== 1
+        || siblingRows.get(parents[parent][0])?.has(nodes[parent].y)) {
+        if (run.length) spaceRun(nodes[upper], nodes[parent])
+        upper = parent
+        run.length = 0
+      } else run.push(parent)
+      index = parent
+    }
+  }
+}
+
 function orderByParents(nodes: Map<string, TopologyNode>) {
   const remaining = new Map<string, number>()
   const children = new Map<string, string[]>()
@@ -828,7 +981,6 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     previousBottom = y[row] + Math.max(0, levels - 1) * lineSpacing + (extraLabelSpace.get(row) ?? 0)
   }
 
-  const byLane: GraphNode[][] = Array.from({ length: laneCount }, () => [])
   const nodes: GraphNode[] = records.map(({ oid, parents }, index) => {
     const { lane, color } = tracks[trackOf[index]]
     const branch = branchByKey.get(oid)
@@ -837,12 +989,9 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       remote: branch ? branch.remote || !!branchAliases?.some(alias => alias.remote) : !!published[index],
       parents: combined?.gitParents.get(oid)?.length ?? parents.length }
     const change = changesByKey.get(oid)
-    const node = branch ? { ...position, oid: null, branch, branchAliases, dimmed: dimmedBranches.has(index) }
+    return branch ? { ...position, oid: null, branch, branchAliases, dimmed: dimmedBranches.has(index) }
       : change ? { ...position, oid: null, changesPath: change.path } : { ...position, oid }
-    byLane[lane].push(node)
-    return node
   })
-  for (const lane of byLane) lane.sort((a, b) => a.y - b.y)
 
   const connectors: GraphStroke[] = []
   const vertical: GraphStroke[][] = Array.from({ length: laneCount }, () => [])
@@ -1009,6 +1158,13 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
         ...(disappearing ? { removing: true } : {}) })
     }
   }
+  const connectorIndex = strokeIndex(connectors.sort((a, b) => topOf(a) - topOf(b)))
+  const protectedRows = new Set([...forkRows.keys(), ...mergeBands.keys()])
+  spaceLinearCommits(nodes, y, depth, parents, tracks, synthetic, forks, merges, connectorIndex, protectedRows)
+  const byLane: GraphNode[][] = Array.from({ length: laneCount }, () => [])
+  for (const [index, node] of nodes.entries()) byLane[tracks[trackOf[index]].lane].push(node)
+  for (const lane of byLane) lane.sort((a, b) => a.y - b.y)
+
   for (const track of tracks) {
     const x = laneX(track.lane)
     const bottom = nodes[track.bottom].y
@@ -1053,13 +1209,43 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
       }
     }
   }
-  const connectorIndex = strokeIndex(connectors.sort((a, b) => topOf(a) - topOf(b)))
   const indexes = vertical.map(strokes => strokeIndex(strokes.sort((a, b) => a.y1 - b.y1)))
   const size = { x: laneX(Math.max(0, laneCount - 1)) + lanePitch, y: previousBottom + rowPitch }
   // Keep the full routing and its indexes. A fold only removes empty row space
   // outside the bands reserved for merge arrows and fork curves.
   const folds = foldOptions && createGraphFolds(nodes, parents, trackOf, depth, y,
-    new Set([...forkRows.keys(), ...mergeBands.keys()]), foldOptions)
+    protectedRows, foldOptions)
+
+  // Fold cuts change the distances between visible rows, including on other lanes.
+  // Keep the uncompressed coordinates for fold membership and restore them on expansion.
+  const unfoldedY = folds?.hasFolds() ? Float64Array.from(nodes, node => node.y) : undefined
+  const railEnds = unfoldedY && vertical.map(strokes => new Set(strokes.flatMap(stroke => [stroke.y1, stroke.y2])))
+  function spaceFoldedView() {
+    if (!folds || !unfoldedY || !railEnds) return
+    for (let i = 0; i < nodes.length; i++) nodes[i].y = unfoldedY[i]
+    if (!folds.hasCuts()) return
+
+    const anchored = new Set<number>()
+    for (const [index, node] of nodes.entries()) {
+      if (folds.forNode(node) || railEnds[tracks[trackOf[index]].lane].has(node.y)) anchored.add(index)
+    }
+    const grid = y.filter((_, row) => !folds.isCutRow(row)).map(folds.project)
+    for (const node of nodes) node.y = folds.project(node.y)
+    const edges = connectors.flatMap(stroke => projectStroke(stroke, folds.project)).sort((a, b) => topOf(a) - topOf(b))
+    spaceLinearCommits(nodes, grid, undefined, parents, tracks, synthetic, forks, merges,
+      strokeIndex(edges), undefined, anchored)
+    for (const [index, node] of nodes.entries()) {
+      const original = unfoldedY[index]
+      node.y = node.y === folds.project(original) ? original : folds.unproject(node.y)
+    }
+  }
+  spaceFoldedView()
+
+  function openFold(id: string) {
+    if (!folds?.open(id)) return false
+    spaceFoldedView()
+    return true
+  }
 
   function view(bounds: GraphBounds): GraphView {
     if (folds) bounds = { ...bounds, top: folds.unproject(bounds.top), bottom: folds.unproject(bounds.bottom, true) }
@@ -1076,14 +1262,14 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
           visibleNodes.push(node)
           continue
         }
-        const fold = folds.byNode.get(node)
-        if (fold && !fold.open) {
-          if (node === fold.first) visibleNodes.push({
-            ...node, y: folds.project(node.y), oid: null, fold: { id: fold.id, count: fold.middle.length },
+        const fold = folds.forNode(node)
+        if (fold?.range && !fold.open) {
+          if (node === fold.range.first) visibleNodes.push({
+            ...node, y: folds.project(node.y), oid: null, fold: { id: fold.id, count: fold.range.count },
           })
           // The hidden commits follow each other on one track. Skip the whole
           // span even when the viewport intersects a cut thousands of rows long.
-          index = atOrBelow(items, fold.last.y, item => item.y)
+          index = atOrBelow(items, fold.range.last.y, item => item.y)
         } else {
           const y = folds.project(node.y)
           visibleNodes.push(fold ? { ...node, y, foldedIn: fold.id } : y === node.y ? node : { ...node, y })
@@ -1093,18 +1279,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     }
     visibleStrokes(connectorIndex, bounds, strokes)
     visibleNodes.sort((a, b) => a.y - b.y || a.x - b.x)
-    return { nodes: visibleNodes, strokes: folds ? strokes.flatMap(stroke => {
-      const y1 = folds.project(stroke.y1)
-      const y2 = folds.project(stroke.y2)
-      if (y1 === y2 && stroke.x1 === stroke.x2) return []
-      if (stroke.controls) {
-        const [a, b] = stroke.controls
-        const ay = folds.project(a.y)
-        const by = folds.project(b.y)
-        if (ay !== a.y || by !== b.y) return [{ ...stroke, y1, y2, controls: [{ ...a, y: ay }, { ...b, y: by }] }]
-      }
-      return [y1 === stroke.y1 && y2 === stroke.y2 ? stroke : { ...stroke, y1, y2 }]
-    }) : strokes }
+    return { nodes: visibleNodes, strokes: folds ? strokes.flatMap(stroke => projectStroke(stroke, folds.project)) : strokes }
   }
 
   function rawNode(key: string) { return key ? nodes[byOid.get(layoutKey(key)) ?? -1] : undefined }
@@ -1115,15 +1290,15 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
 
   function reveal(key: string) {
     const node = rawNode(key)
-    const fold = node && folds?.byNode.get(node)
-    const expanded = fold ? folds!.open(fold.id) : false
+    const fold = node && folds?.forNode(node)
+    const expanded = fold ? openFold(fold.id) : false
     return { point: locate(key), expanded }
   }
 
   function closeFolds(ids: string[], anchorY: number) {
     if (!folds) return 0
     const anchor = folds.unproject(anchorY)
-    folds.close(ids)
+    if (folds.close(ids)) spaceFoldedView()
     return folds.project(anchor) - anchorY
   }
 
@@ -1154,7 +1329,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   return {
     get size() { return folds ? { ...size, y: folds.project(size.y) } : size },
     view, locate, reveal, deletionBounds, closeFolds, projectY, unprojectY,
-    openFold: (id: string) => folds?.open(id),
+    openFold,
     expandedFolds: () => folds?.expanded() ?? [],
   }
 }

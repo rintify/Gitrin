@@ -51,7 +51,7 @@
 </script>
 
 <button class="dropdown-trigger worktree-trigger" type="button" bind:this={anchor}
-  title={'ワークツリー · ' + snapshot.root} aria-label={'ワークツリー · ' + label}
+  data-tooltip={'ワークツリー · ' + snapshot.root} aria-label={'ワークツリー · ' + label}
   aria-haspopup="menu" aria-expanded={open || !!context} disabled={busy || !choices.length}
   onclick={toggle} onkeydown={event => {
     if (event.key === 'ArrowDown' && !open) { event.preventDefault(); toggle() }

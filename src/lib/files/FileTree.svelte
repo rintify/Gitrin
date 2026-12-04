@@ -145,14 +145,14 @@
             <span class="truncate">{entry.label}</span>
           {/snippet}
           {#if ondirectorymenu}
-            <button class="directory quiet" type="button" title={entry.path} aria-haspopup="menu"
+            <button class="directory quiet" type="button" data-tooltip={entry.path} aria-haspopup="menu"
               onclick={event => ondirectorymenu?.(event, entry.path)}
               oncontextmenu={event => ondirectorymenu?.(event, entry.path)}
               onkeydown={event => { if (isContextMenuKey(event)) ondirectorymenu?.(event, entry.path) }}>
               {@render directoryContents()}
             </button>
           {:else}
-            <div class="directory" title={entry.path}>{@render directoryContents()}</div>
+            <div class="directory" data-tooltip={entry.path}>{@render directoryContents()}</div>
           {/if}
         {:else}
           {@render row(entry.file, entry.label)}

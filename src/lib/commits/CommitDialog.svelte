@@ -74,7 +74,7 @@
     <div class="dialog-buttons">
       {#if target}
         <button type="button" class="quiet regenerate" disabled={locked || !communication}
-          title={communication ? undefined : 'メニューバーの通信設定から通信をオンにしてください'}
+          data-tooltip={communication ? undefined : 'メニューバーの通信設定から通信をオンにしてください'}
           aria-busy={generating} onclick={regenerate}>{generating ? '生成中…' : 'AI再生成'}</button>
       {/if}
       <button type="button" class="quiet" disabled={submitting} onclick={cancel}>{generating ? '閉じる' : 'キャンセル'}</button>

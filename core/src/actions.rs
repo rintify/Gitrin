@@ -759,6 +759,18 @@ fn in_directory(directory: Option<&str>, path: &str) -> bool {
     directory.is_none_or(|prefix| path.starts_with(prefix))
 }
 
+/// フォルダがどのワークツリーにも属さず、リポジトリを作成できる状態かを返す。
+pub fn needs_init(path: &Path) -> Result<bool> {
+    if !path.is_dir() {
+        return Ok(false);
+    }
+    match Git::new(path).text(&["rev-parse", "--git-dir"]) {
+        Ok(_) => Ok(false),
+        Err(error) if error.contains("not a git repository") => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 pub fn init(path: &Path) -> Result<Repository> {
     let git = Git::new(path);
     git.write(&["init"])?;

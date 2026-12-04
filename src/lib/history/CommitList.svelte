@@ -299,7 +299,7 @@
               class:active={chosen} class:current={chosen && cursor === index}>
               <button type="button" class="commit-main quiet"
                 aria-pressed={chosen} aria-haspopup={onmenu ? 'menu' : undefined} aria-expanded={onmenu ? menu?.item.oid === commit.oid : undefined}
-                data-index={index} title={message}
+                data-index={index} data-tooltip={message}
                 data-copy-value={commit.oid} data-copy-label="SHA"
                 onclick={event => {
                   event.currentTarget.focus({ preventScroll: true })
@@ -311,14 +311,14 @@
                 <Avatar name={commit.author} online={communication && visible} />
                 <span class="commit-description">
                   <span class="truncate">{message}</span>
-                  <small class="truncate" title={commit.date}>{commit.author.replace(/ <[^<>]*>$/, '')} · {relativeTime(commit.date)}</small>
+                  <small class="truncate" data-tooltip={commit.date}>{commit.author.replace(/ <[^<>]*>$/, '')} · {relativeTime(commit.date)}</small>
                 </span>
                 {#if visible && aiOids?.has(commit.oid)}
-                  <span class="ai-icon" role="img" aria-label="AI がメッセージを処理中" title="AI がメッセージを処理中" transition:fadeView>
+                  <span class="ai-icon" role="img" aria-label="AI がメッセージを処理中" data-tooltip="AI がメッセージを処理中" transition:fadeView>
                     <Icon name="ai" size={14} />
                   </span>
                 {/if}
-                <span class="local-status" title={markLabel} role="img" aria-hidden={!isLocal} aria-label={markLabel}>
+                <span class="local-status" data-tooltip={markLabel} role="img" aria-hidden={!isLocal} aria-label={markLabel}>
                   {#if spinning}<span class="spinner" transition:fadeView></span>
                   {:else if isLocal}<span class="local-icon" transition:fadeView><Icon name="local" size={12} /></span>{/if}
                 </span>

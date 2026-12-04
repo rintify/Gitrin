@@ -9,7 +9,7 @@
 
 <header class="inspector-bar">
   <Icon name={kind} size={14} />
-  <strong class="truncate" title={subject}>{subject}</strong>
+  <strong class="truncate" data-tooltip={subject}>{subject}</strong>
   {@render action?.()}
 </header>
 

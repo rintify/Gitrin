@@ -525,7 +525,7 @@
     <header class="panel-title changes-title">
       <h2>変更ファイル</h2>
       <div class="changes-actions">
-        <button class="icon quiet tone-remove" type="button" aria-label="変更を破棄" title="変更を破棄"
+        <button class="icon quiet tone-remove" type="button" aria-label="変更を破棄" data-tooltip="変更を破棄"
           disabled={busy || gitStaging || (!snapshot.changes.length && !snapshot.operation)}
           onclick={() => discard()}><Icon name="trash" size={16} /></button>
         <Dropdown compact icon="more" title="変更ファイルの一括操作" label="変更ファイルの一括操作" disabled={busy} items={bulkActions()} />
@@ -553,7 +553,7 @@
                 title={partial ? '一部の行がステージ予定' : plannedPaths.has(file.path) ? 'ステージ予定（コミット時に Stage）' : both ? '残りの変更を Stage' : undefined}
                 onclick={() => toggleFile(file)} />
             {/if}
-            <button class="file-name quiet" title={file.path} aria-pressed={selected?.key === key} aria-haspopup="menu" onclick={event => {
+            <button class="file-name quiet" data-tooltip={file.path} aria-pressed={selected?.key === key} aria-haspopup="menu" onclick={event => {
                 event.currentTarget.focus({ preventScroll: true })
                 if (selected?.key === key || treeMenu.current?.anchor === event.currentTarget) toggleMenu(event)
                 else select(file, key)
@@ -576,7 +576,7 @@
       {#if operationActive}
         <div class="operation-summary" transition:slideView>
           {#if conflicts}
-            <button type="button" class="conflict-jump" title="最初の未解決ファイルに移動" onclick={() => focusFirstConflict(true)}>
+            <button type="button" class="conflict-jump" data-tooltip="最初の未解決ファイルに移動" onclick={() => focusFirstConflict(true)}>
               <Icon name="merge" size={14} />{conflicts}件コンフリクト中
             </button>
           {:else}
@@ -599,7 +599,7 @@
       {@const file = presented.file}
       <header class="panel-title diff-title">
         <Icon name="file" />
-        <h2 class="copyable" title={file.path}>{file.path}</h2>
+        <h2 class="copyable" data-tooltip={file.path}>{file.path}</h2>
         <Dropdown compact icon="more" label="ファイル操作" title="ファイル操作" items={fileActions(file)} disabled={loading} />
         {#if !detail}
           <DiffViewButtons view={diffView} />

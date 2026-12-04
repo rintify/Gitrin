@@ -58,6 +58,7 @@
   let bottomControls = $state<HTMLDivElement>()
   let canvas = $state<HTMLCanvasElement>()
   let dimmedCanvas = $state<HTMLCanvasElement>()
+  let glowCanvas = $state<HTMLCanvasElement>()
   let deletionCanvas = $state<HTMLCanvasElement>()
   let graph = $state.raw<GraphView>({ nodes: [], strokes: [] })
   let frame = $state.raw<GraphFrame>({ nodes: [], strokes: [] })
@@ -586,16 +587,13 @@
           return
         }
         if (pending.target) {
-          focusNode(data.point, () => { if (pendingSeek?.id === pending.id) arrived = pending }, pending.target)
+          focusNode(data.point, () => { if (pendingSeek?.id === pending.id) arrived = pending })
           return
         }
         finishSeek()
         if (pending.select) {
           operation = null
-          const point = screenPoint(data.point)
-          if (point.y < 16 || point.y > height - 16 || !graph.nodes.some(node => node.oid === pending.key)) {
-            focusNode(data.point, () => { if (pending.id === seekId) choose({ kind: 'commit', oid: pending.key }) })
-          } else void choose({ kind: 'commit', oid: pending.key })
+          focusNode(data.point, () => { if (pending.id === seekId) choose({ kind: 'commit', oid: pending.key }) })
         } else focusNode(data.point)
       }
     }
@@ -700,21 +698,13 @@
     return { left: rect.left - view.left, top: rect.top - view.top, width: rect.width, height: rect.height }
   }
 
-  function focusNode(point: Point, done?: () => void, target?: GraphTarget) {
-    const key = target && targetAnchor(target)
-    const measured = key && anchorRect(key)
+  /** Focus requests that do not come from clicking the node place it at the center of the visible area. */
+  function focusNode(point: Point, done?: () => void) {
     const screen = screenPoint(point)
-    // Reserve room for the labels when the worker has not rendered the destination yet.
-    const above = Math.max(36, 35 * camera.scale)
-    const below = Math.max(36, 34 * camera.scale)
-    const rect = measured || { left: screen.x - 80, top: screen.y - above,
-      width: 80 + (target?.kind === 'branch' ? 234 : 205) * camera.scale, height: above + below }
     const right = width - (panelTarget ? panelWidth : 0)
-    const x = revealOffset(rect.left, rect.width, 16, right - 16)
-    const bottom = bottomControls && rect.left + x < bottomControls.offsetLeft + bottomControls.offsetWidth
-      ? bottomControls.offsetTop : height
-    const y = revealOffset(rect.top, rect.height, 16, bottom - 16)
-    if (x || y) moveCamera({ ...camera, x: camera.x + x, y: camera.y + y }, 280, done)
+    const x = Math.round(right / 2 - screen.x)
+    const y = Math.round(height / 2 - screen.y)
+    if (x || y) moveCamera({ ...camera, x: camera.x + x, y: camera.y + y }, 320, done)
     else done?.()
   }
 
@@ -1305,7 +1295,7 @@
 
   $effect(() => {
     if (visible && canvas && dimmedCanvas && width && height) {
-      drawGraphEdges(canvas, dimmedCanvas, deletionCanvas, frame, width, height, camera)
+      drawGraphEdges(canvas, dimmedCanvas, deletionCanvas, frame, width, height, camera, glowCanvas)
     }
   })
 </script>
@@ -1344,6 +1334,7 @@
       else if (panelTarget && event.target === viewport) closePanel()
     }}>
     <canvas class="dimmed-edges" bind:this={dimmedCanvas} aria-hidden="true"></canvas>
+    <canvas class="edge-glow" bind:this={glowCanvas} aria-hidden="true"></canvas>
     <canvas class="commit-edges" bind:this={canvas} aria-hidden="true"></canvas>
     {#if deletion?.ready}
       <canvas class="deletion-edges" transition:fadeView bind:this={deletionCanvas} aria-hidden="true"></canvas>
@@ -1357,7 +1348,7 @@
           {#if node.fold}
             {@const fold = node.fold}
             {@const title = fold.count + ' 件のコミットを展開'}
-            <button class="node fold-node" data-graph-control aria-label={title} {title} onclick={() => expandFold(fold.id)}>
+            <button class="node fold-node" data-graph-control aria-label={title} data-tooltip={title} onclick={() => expandFold(fold.id)}>
               <svg viewBox="-10 -8 20 16" aria-hidden="true">
                 <rect x="-10" y="-8" width="20" height="16" />
                 <path d="M-8 -2 C-5 -6 -2 -6 0 -2 S5 2 8 -2 M-8 3 C-5 -1 -2 -1 0 3 S5 7 8 3" />
@@ -1369,7 +1360,7 @@
             {@const changes = changesByPath.get(path)}
             {@const title = changesTitle(path, changes)}
             <button class="node worktree-node" class:conflicted={!!changes?.conflicts} disabled={!!operation || busy || !changes}
-              title={title + ' · Changes を開く\n' + path} onclick={() => showWorktreeChanges(path)}>
+              data-tooltip={title + ' · Changes を開く\n' + path} onclick={() => showWorktreeChanges(path)}>
               <span class="node-dot" aria-hidden="true">
                 {#if changes?.conflicts}<Icon name="alert" size={Math.max(10, 14 * camera.scale)} />{:else}☆{/if}
               </span>
@@ -1404,7 +1395,7 @@
                   class:published={!branch && (node.remote || node.githubOnly)} class:pr-highlight={!!oid && highlighted.has(oid)}
                   class:merge-node={node.parents > 1}
                   class:removing={branch ? deletion?.ready && branch.reference === deletion.branch.reference : !!oid && deletingOids.has(oid)}
-                  title={branch?.reference ?? description}
+                  data-tooltip={branch?.reference ?? description}
                   aria-label={description + (branchHead ? ' · HEAD' : '') + (role ? ' · ' + role : '')}
                   aria-haspopup={operation ? undefined : 'menu'} aria-pressed={pressed}
                   disabled={squash ? !oid || !squash.candidates?.has(oid) || busy || squash.preparing
@@ -1429,7 +1420,7 @@
                 </button>
               {/each}
               {#if oid && count > 0}
-                <button class="pr-mail quiet" data-anchor={'mail:' + oid} data-graph-control title={count + ' 件の PR メッセージ'}
+                <button class="pr-mail quiet" data-anchor={'mail:' + oid} data-graph-control data-tooltip={count + ' 件の PR メッセージ'}
                   aria-label={commitDescription + ' · ' + count + ' 件の PR メッセージ'} disabled={!!operation || !!deletion}
                   aria-pressed={anchorKey === 'mail:' + oid}
                   onclick={() => selectPullTarget({ oid, details: false })}>
@@ -1444,7 +1435,7 @@
                   {@const current = tree.path === snapshot.root}
                   <button class="worktree-marker" class:current-worktree={current} data-anchor={worktreeAnchor(tree)} data-graph-control
                     in:receiveRef={{ key: 'worktree:' + tree.path }} out:sendRef={{ key: 'worktree:' + tree.path }}
-                    aria-label={(current ? '現在のワークツリー · ' : 'ワークツリー · ') + tree.path} title={tree.path}
+                    aria-label={(current ? '現在のワークツリー · ' : 'ワークツリー · ') + tree.path} data-tooltip={tree.path}
                     aria-pressed={!squash && selectedWorktree === tree.path} aria-haspopup="menu" disabled={!!operation || !!deletion}
                     onclick={event => clickNode(event, { kind: 'worktree', path: tree.path })}
                     oncontextmenu={event => showMenu(event, { kind: 'worktree', path: tree.path })}
@@ -1466,7 +1457,7 @@
                   {@const pullAnchor = 'pull:' + pull.summary.number + ':' + oid}
                   <button class="pr-badge" data-anchor={pullAnchor} data-graph-control class:active={anchorKey === pullAnchor} aria-pressed={anchorKey === pullAnchor}
                     style:--pr-color={status.color} disabled={!!deletion || !!operation}
-                    title={status.label + ' · #' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName}
+                    data-tooltip={status.label + ' · #' + pull.summary.number + ' · ' + pull.summary.title + ' · ' + pull.summary.headRefName}
                     aria-label={status.label + ' · PR #' + pull.summary.number + ' ' + pull.summary.title}
                     onclick={() => openPull(pull.summary.number, oid)}>
                     <Icon name={status.icon} size={Math.max(10, 12 * camera.scale)} />
@@ -1504,22 +1495,22 @@
       ]} /></div>
     {/if}
     <div class="graph-controls" aria-label="グラフの表示操作">
-      <button class="quiet graph-zoom" title="縮小 · グラフにフォーカスして -" aria-label="縮小" onclick={() => changeZoom(1 / 1.2)}>
+      <button class="quiet graph-zoom" data-tooltip="縮小 · グラフにフォーカスして -" aria-label="縮小" onclick={() => changeZoom(1 / 1.2)}>
         <Icon name="minus" /><kbd class="shortcut" aria-hidden="true">−</kbd>
       </button>
-      <button class="zoom-value quiet" title="100% に戻す" onclick={() => changeZoom(1 / camera.scale)}>{Math.round(camera.scale * 100)}%</button>
-      <button class="quiet graph-zoom" title="拡大 · グラフにフォーカスして + または =" aria-label="拡大" onclick={() => changeZoom(1.2)}>
+      <button class="zoom-value quiet" data-tooltip="100% に戻す" onclick={() => changeZoom(1 / camera.scale)}>{Math.round(camera.scale * 100)}%</button>
+      <button class="quiet graph-zoom" data-tooltip="拡大 · グラフにフォーカスして + または =" aria-label="拡大" onclick={() => changeZoom(1.2)}>
         <Icon name="plus" /><kbd class="shortcut" aria-hidden="true">+</kbd>
       </button>
       <span class="divider"></span>
-      <button class="quiet" disabled={!headKey || locating || !!deletion} title="現在の HEAD を表示" onclick={() => { if (headKey) seek(headKey) }}><Icon name="target" />HEAD</button>
+      <button class="quiet" disabled={!headKey || locating || !!deletion} data-tooltip="現在の HEAD を表示" onclick={() => { if (headKey) seek(headKey) }}><Icon name="target" />HEAD</button>
     </div>
     {#if snapshot.remotes.length}
       <div class="pr-status graph-hint" transition:slideView>
         {#if !communication}<span>通信オフ</span>
         {:else if pulls.loading}<span role="status">PR を取得中…</span>
         {:else}
-          {#if pulls.error}<span role="status" title={pulls.error}>PR の取得に失敗</span>{/if}
+          {#if pulls.error}<span role="status" data-tooltip={pulls.error}>PR の取得に失敗</span>{/if}
           {#if pulls.hasMore}<button class="quiet" disabled={pulls.reading !== null} onclick={() => pulls.load(snapshot.root, true)}>次の PR を取得</button>{/if}
           <button class="quiet" disabled={pulls.reading !== null} onclick={() => pulls.load(snapshot.root)}>
             <Icon name="fetch" size={12} />{pulls.loaded ? 'PR を更新' : 'PR を取得'}
@@ -1555,7 +1546,7 @@
 
   {#if panelTarget}
     <div class="graph-inspector" style:width={panelWidth + 'px'} transition:flyView={{ x: panelWidth }}>
-      <button class="resize-panel quiet icon" title={expanded ? 'パネルを狭める' : 'パネルを広げる'}
+      <button class="resize-panel quiet icon" data-tooltip={expanded ? 'パネルを狭める' : 'パネルを広げる'}
         aria-label={expanded ? 'パネルを狭める' : 'パネルを広げる'} aria-expanded={expanded} onclick={() => expanded = !expanded}>
         <Icon name={expanded ? 'collapse' : 'expand'} size={15} />
       </button>
@@ -1579,7 +1570,7 @@
             <dt>ブランチ</dt><dd>{api.shortRef(inspectedWorktree.branch) || 'detached HEAD'}</dd>
             <dt>HEAD</dt><dd class="copy-value">
               {#if inspectedWorktree.head}
-                <code class="copyable" title={inspectedWorktree.head}>{api.shortOid(inspectedWorktree.head)}</code>
+                <code class="copyable" data-tooltip={inspectedWorktree.head}>{api.shortOid(inspectedWorktree.head)}</code>
                 <CopyButton value={inspectedWorktree.head} label="コミットID" {copyText} />
               {/if}
             </dd>
@@ -1620,12 +1611,18 @@
 {/if}
 
 <style>
-  .graph { display: flex; flex-direction: column; --deletion-color: #fff; height: 100%; position: relative; isolation: isolate; overflow: hidden; background: #000; }
+  .graph { display: flex; flex-direction: column; --deletion-color: #fff; height: 100%; position: relative; isolation: isolate; overflow: hidden;
+    --graph-panel: rgb(16 18 24 / .66); --graph-panel-line: rgb(255 255 255 / .08);
+    --graph-panel-shadow: 0 0 0 1px var(--graph-panel-line), 0 10px 30px rgb(0 0 0 / .55), inset 0 1px 0 rgb(255 255 255 / .05);
+    background: radial-gradient(120% 80% at 50% -10%, #0c1220 0%, #05070b 55%, #000 100%); }
   .graph-canvas-region { position: relative; flex: 1; min-height: 0; }
   .graph-viewport { --dimmed-opacity: .3; position: absolute; inset: 0; overflow: hidden; overscroll-behavior: none; touch-action: none; user-select: none; cursor: grab; }
   .graph-zoom { gap: 4px; padding-inline: 6px; }
   .graph-viewport.dragging, .graph-viewport.dragging :global(button) { cursor: grabbing; }
   canvas, .world { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  /* A GPU-blurred copy of the visible edges gives every lane a soft neon halo. */
+  .edge-glow { filter: blur(7px) saturate(1.35); opacity: .6; transition: opacity var(--view-duration) ease-out; }
+  .deletion-preview .edge-glow { opacity: .18; }
   /* Composite all dimmed strokes together so their overlaps stay equally transparent. */
   .dimmed-edges { opacity: var(--dimmed-opacity); }
   .dimmed-edges, .commit-edges { transition: opacity var(--view-duration) ease-out; }
@@ -1662,15 +1659,19 @@
   .node:hover:not(:disabled), .node:active:not(:disabled) { background: transparent; }
   .fold-node { left: calc(-16 * var(--unit)); padding-left: calc(5 * var(--unit)); color: var(--track); }
   .fold-node svg { width: calc(22 * var(--unit)); height: calc(18 * var(--unit)); flex: none; }
-  .fold-node rect { fill: #000; }
+  .fold-node rect { fill: #05070b; }
   .fold-node path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 1.8; }
   .fold-node:hover, .fold-node:focus-visible { color: #fff; }
   .fold-node:focus-visible .node-label { color: var(--text-strong); }
   .node-dot { width: calc(14 * var(--unit)); height: calc(14 * var(--unit)); border: max(1px, calc(2 * var(--unit))) solid var(--track);
-    border-radius: 50%; background: #000; flex: 0 0 auto;
-    transition: border-color var(--view-duration) ease-out, background-color var(--view-duration) ease-out; }
+    border-radius: 50%; background: color-mix(in srgb, var(--track) 16%, #05070b); flex: 0 0 auto;
+    box-shadow: 0 0 calc(10 * var(--unit)) color-mix(in srgb, var(--track) 55%, transparent);
+    transition: border-color var(--view-duration) ease-out, background-color var(--view-duration) ease-out, box-shadow var(--view-duration) ease-out; }
+  .node:hover:not(:disabled, .selected) .node-dot:not(.branch-arrow) {
+    box-shadow: 0 0 0 calc(3 * var(--unit)) color-mix(in srgb, var(--track) 22%, transparent), 0 0 calc(14 * var(--unit)) color-mix(in srgb, var(--track) 70%, transparent); }
   .worktree-node .node-dot {
-    display: flex; align-items: center; justify-content: center; border: 0;
+    display: flex; align-items: center; justify-content: center; border: 0; background: transparent; box-shadow: none;
+    text-shadow: 0 0 calc(8 * var(--unit)) var(--track);
     color: var(--track); font-size: max(10px, calc(16 * var(--unit))); line-height: 1;
   }
   .worktree-node.conflicted .node-dot, .worktree-node.conflicted .node-label { color: #ffb766; }
@@ -1678,7 +1679,8 @@
   .merge-node .node-dot { border-radius: 2px; transform: rotate(45deg); }
   .branch-node .branch-arrow {
     width: calc(14 * var(--unit)); height: calc(14 * var(--unit)); margin-left: 0;
-    overflow: visible; color: var(--track); border: 0; border-radius: 0; background: transparent;
+    overflow: visible; color: var(--track); border: 0; border-radius: 0; background: transparent; box-shadow: none;
+    filter: drop-shadow(0 0 calc(4 * var(--unit)) color-mix(in srgb, currentColor 70%, transparent));
     fill: none; stroke: currentColor; stroke-linejoin: round;
     transition: opacity var(--view-duration) ease-out, color var(--view-duration) ease-out;
   }
@@ -1705,8 +1707,8 @@
   .node-label > :global(svg) { flex: none; }
   .node-label, .pr-mail, .node sup { transform: translateY(calc(var(--label-y) * var(--unit))); }
   .node:hover:not(:disabled) .node-label { color: var(--text-strong); text-decoration: underline; }
-  .node sup { padding: 1px 4px; white-space: nowrap; border-radius: 3px; background: #2b2f34;
-    color: #d1d2d3; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
+  .node sup { padding: 1px 5px; white-space: nowrap; border-radius: 999px; background: rgb(255 255 255 / .08);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / .1); color: #d6dbe4; font: 600 max(9px, calc(10 * var(--unit))) var(--sans); }
   .merge-picking .endpoint { opacity: 1; }
   .merge-picking .endpoint sup { background: #38321b; color: var(--color-change); }
   .pr-badges { position: absolute; left: calc(13 * var(--unit)); top: calc(var(--pr-badge-y) * var(--unit)); display: flex;
@@ -1718,7 +1720,8 @@
   .node.target:is(:hover,.endpoint) .branch-arrow { color: var(--color-change); }
   .node.selected .node-label, .worktree-marker[aria-pressed="true"] { color: var(--text-strong); }
   .node.marked-arrow .branch-arrow { color: #fff; opacity: 1; }
-  .node.selected:not(.branch-node) .node-dot { border-color: #fff; }
+  .node.selected:not(.branch-node) .node-dot { border-color: #fff;
+    box-shadow: 0 0 0 calc(3.5 * var(--unit)) color-mix(in srgb, var(--track) 40%, transparent), 0 0 calc(18 * var(--unit)) var(--track); }
   .node.selected.published .node-dot { background-color: #fff; }
 
   .overview .node-label, .overview .pr-badges { display: none; }
@@ -1739,10 +1742,11 @@
     .branch-labels .node.removing .node-label { animation: none; }
   }
   .graph-tools { position: absolute; top: 15px; left: 16px; right: 16px; display: grid; justify-items: center; pointer-events: none; }
-  .graph-mode { grid-area: 1 / 1; pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 8px 9px 8px 14px; background: #eee; color: #080808; border-radius: 2px; box-shadow: 0 8px 22px #000b; }
+  .graph-mode { grid-area: 1 / 1; pointer-events: auto; display: flex; align-items: center; gap: 12px; padding: 8px 9px 8px 14px; background: var(--graph-panel); color: var(--text-strong); border-radius: 10px;
+    box-shadow: var(--graph-panel-shadow); -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5); }
 
-  .graph-mode button { color: #111; }
-  .graph-mode button:hover { background: #ccc; }
+  .graph-mode button { color: inherit; }
+  .graph-mode button:hover { background: rgb(255 255 255 / .1); }
   .graph-bottom { position: absolute; bottom: 13px; left: 13px; display: grid; justify-items: start; gap: 8px; pointer-events: none; }
   .graph-management { pointer-events: auto; }
   .graph-navigation { display: flex; flex-wrap: wrap; gap: 6px; pointer-events: auto; }
@@ -1750,17 +1754,23 @@
   .worktree-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 12px; overflow-wrap: anywhere; }
   .worktree-details dt { color: var(--muted); }
   .worktree-details dd { margin: 0; }
-  .graph-controls { display: flex; align-items: center; gap: 2px; padding: 4px; pointer-events: auto; background: #151515; box-shadow: 0 0 0 1px #383838, 0 8px 24px #000; border-radius: 2px; }
+  .graph-controls, .graph-hint, .graph-bottom :global(.dropdown-trigger), .deletion-panel {
+    background: var(--graph-panel); box-shadow: var(--graph-panel-shadow);
+    -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5); }
+  .graph-controls { display: flex; align-items: center; gap: 2px; padding: 4px; pointer-events: auto; border-radius: 10px; }
+  .graph-controls button { border-radius: 7px; }
+  .graph-bottom :global(.dropdown-trigger) { border-radius: 8px; }
+  .graph-bottom :global(.dropdown-trigger:hover:not(:disabled)) { background: rgb(40 44 54 / .8); }
   .graph-controls .divider { margin: 0 3px; height: 17px; }
   .zoom-value { min-width: 51px; font: 12px var(--mono); justify-content: center; }
-  .graph-hint { padding: 4px 7px; border-radius: 2px; background: #080808e8; color: #ababab; font-size: 11px; }
+  .graph-hint { padding: 4px 9px; border-radius: 999px; color: #9aa3b2; font-size: 11px; }
   .graph-empty { position: absolute; inset: 0; pointer-events: none; }
   .resize-panel { position: absolute; top: 2px; right: 5px; z-index: 3; }
   .graph-inspector :global(.inspector-bar), .graph-inspector :global(aside[aria-label] > header:first-child) { padding-right: 40px; }
   .graph-inspector { display: flex; flex-direction: column; position: absolute; inset: 0 0 0 auto; transition: width var(--view-duration) ease-out; background: #080808; border-left: 1px solid var(--line); }
   .deletion-panel {
     position: absolute; top: 15px; right: 14px; width: min(290px, 39%); padding: 14px;
-    background: #151515; border: 1px solid #49363b; border-radius: 3px; box-shadow: 0 8px 26px #000c;
+    border-radius: 12px; box-shadow: 0 0 0 1px rgb(255 120 140 / .28), 0 12px 34px rgb(0 0 0 / .6), inset 0 1px 0 rgb(255 255 255 / .05);
   }
   .deletion-panel h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 14px; }
   .deletion-branch { display: block; overflow-wrap: anywhere; font: 13px var(--mono); }

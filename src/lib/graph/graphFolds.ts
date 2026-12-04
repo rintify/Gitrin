@@ -12,9 +12,8 @@ export interface ExpandedFold {
   id: string; x: number; top: number; bottom: number
 }
 
-interface Fold {
-  id: string; first: GraphNode; last: GraphNode; middle: number[]; open: boolean
-}
+interface FoldRange { first: GraphNode; last: GraphNode; count: number }
+interface Fold { id: string; middle: number[]; open: boolean; range?: FoldRange }
 
 interface RowCut { start: number; end: number; removedBefore: number }
 
@@ -27,7 +26,8 @@ export function createGraphFolds(nodes: GraphNode[], parents: number[][], trackO
   const children = new Uint32Array(nodes.length)
   const pinned = new Uint8Array(nodes.length)
   const occupied = new Uint32Array(rows.length)
-  const hidden = new Uint32Array(rows.length)
+  const potentiallyHidden = new Uint32Array(rows.length)
+  const removable = new Uint8Array(rows.length)
   for (const [index, node] of nodes.entries()) {
     occupied[depth[index]]++
     if (node.oid && options.pinned.has(node.oid)) pinned[index] = 1
@@ -42,16 +42,13 @@ export function createGraphFolds(nodes: GraphNode[], parents: number[][], trackO
   const visited = new Uint8Array(nodes.length)
   const byNode = new Map<GraphNode, Fold>()
   const byId = new Map<string, Fold>()
-  const opened = new Set(options.opened)
   function add(middle: number[]) {
-    const first = nodes[middle[0]]
-    const last = nodes[middle.at(-1)!]
-    const id = first.oid!
-    const open = middle.some(index => opened.has(nodes[index].oid!) || options.shownForDeletion?.has(nodes[index].oid!))
-    const fold: Fold = { id, first, last, middle, open }
+    // Keep the ID stable when another fold changes the marker's position.
+    const id = nodes[middle[0]].oid!
+    const fold: Fold = { id, middle, open: false }
     byId.set(id, fold)
     for (const index of middle) byNode.set(nodes[index], fold)
-    if (!open) countHidden(fold, 1)
+    countCandidates(fold, 1)
   }
 
   // A ref or worktree can end both neighboring stretches while staying visible.
@@ -74,9 +71,9 @@ export function createGraphFolds(nodes: GraphNode[], parents: number[][], trackO
     }
   }
 
-  function countHidden(fold: Fold, change: number) {
-    // The first hidden commit is replaced by the marker on the same row.
-    for (let index = 1; index < fold.middle.length; index++) hidden[depth[fold.middle[index]]] += change
+  function countCandidates(fold: Fold, change: number) {
+    // Count every row that could be freed. The first candidate can only hold the marker.
+    for (let index = 1; index < fold.middle.length; index++) potentiallyHidden[depth[fold.middle[index]]] += change
   }
 
   let cuts: RowCut[] = []
@@ -84,7 +81,9 @@ export function createGraphFolds(nodes: GraphNode[], parents: number[][], trackO
     cuts = []
     let removedBefore = 0
     for (let row = 0; row < rows.length; row++) {
-      if (!hidden[row] || occupied[row] !== hidden[row] || connectorRows.has(row)) continue
+      const canRemove = potentiallyHidden[row] > 0 && occupied[row] === potentiallyHidden[row] && !connectorRows.has(row)
+      removable[row] = Number(canRemove)
+      if (!canRemove) continue
       const start = rows[row] - rowPitch / 2
       const end = start + rowPitch
       const previous = cuts.at(-1)
@@ -92,8 +91,21 @@ export function createGraphFolds(nodes: GraphNode[], parents: number[][], trackO
       else cuts.push({ start, end, removedBefore })
       removedBefore += rowPitch
     }
+    for (const fold of byId.values()) {
+      if (fold.open) continue
+      const { middle } = fold
+      const first = middle.findIndex(index => removable[depth[index]] !== 0)
+      if (first === -1) {
+        fold.range = undefined
+        continue
+      }
+      let last = middle.length - 1
+      while (!removable[depth[middle[last]]]) last--
+      // One marker just before the first cut is enough to keep every removable row.
+      const marker = first - 1
+      fold.range = { first: nodes[middle[marker]], last: nodes[middle[last]], count: last - marker + 1 }
+    }
   }
-  if (byId.size) updateCuts()
 
   function project(y: number) {
     const cut = cuts[atOrBelow(cuts, y, cut => cut.end)]
@@ -110,13 +122,37 @@ export function createGraphFolds(nodes: GraphNode[], parents: number[][], trackO
     return previous ? y + previous.removedBefore + (previous.end - previous.start) : y
   }
 
-  const expanded = new Set([...byId.values()].filter(fold => fold.open))
+  const expanded = new Map<Fold, FoldRange>()
+  function markOpen(fold: Fold, range: FoldRange) {
+    fold.open = true
+    expanded.set(fold, range)
+    countCandidates(fold, -1)
+  }
+  if (byId.size) {
+    updateCuts()
+    const opened = new Set(options.opened)
+    const shown = options.shownForDeletion
+    for (const fold of byId.values()) {
+      const { range } = fold
+      if (range && (opened.has(fold.id) || (shown && fold.middle.some(index =>
+        inRange(nodes[index], range) && shown.has(nodes[index].oid!))))) markOpen(fold, range)
+    }
+    if (expanded.size) updateCuts()
+  }
+
+  function inRange(node: GraphNode, range: FoldRange) {
+    return node.y >= range.first.y && node.y <= range.last.y
+  }
+
+  function forNode(node: GraphNode) {
+    const fold = byNode.get(node)
+    return fold?.range && inRange(node, fold.range) ? fold : undefined
+  }
+
   function open(id: string) {
     const fold = byId.get(id)
-    if (!fold || fold.open) return false
-    fold.open = true
-    expanded.add(fold)
-    countHidden(fold, -1)
+    if (!fold?.range || fold.open) return false
+    markOpen(fold, fold.range)
     updateCuts()
     return true
   }
@@ -128,15 +164,19 @@ export function createGraphFolds(nodes: GraphNode[], parents: number[][], trackO
       if (!fold?.open) continue
       fold.open = false
       expanded.delete(fold)
-      countHidden(fold, 1)
+      countCandidates(fold, 1)
       changed = true
     }
     if (changed) updateCuts()
+    return changed
   }
 
   return {
-    byNode, project, unproject, open, close,
-    expanded: (): ExpandedFold[] => Array.from(expanded, fold =>
-      ({ id: fold.id, x: fold.first.x, top: project(fold.first.y), bottom: project(fold.last.y) })),
+    forNode, project, unproject, open, close,
+    hasFolds: () => byId.size > 0,
+    hasCuts: () => cuts.length > 0,
+    isCutRow: (row: number) => !!removable[row],
+    expanded: (): ExpandedFold[] => Array.from(expanded, ([{ id }, { first, last }]) =>
+      ({ id, x: first.x, top: project(first.y), bottom: project(last.y) })),
   }
 }

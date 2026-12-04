@@ -204,7 +204,7 @@
                     {#snippet row(file, label)}
                       {@const pathCopy = copyFilePath(file.path, copyText)}
                       <button class="history-file quiet" class:active={file.path === selectedFile}
-                        aria-pressed={file.path === selectedFile} title={file.path}
+                        aria-pressed={file.path === selectedFile} data-tooltip={file.path}
                         data-copy-value={pathCopy['data-copy-value']} data-copy-label={pathCopy['data-copy-label']}
                         onclick={event => {
                           event.currentTarget.focus({ preventScroll: true })
@@ -232,7 +232,7 @@
   <section class="inspection motion-region" bind:this={detailRegion} aria-label={selectedFile ? 'ファイルの差分' : 'コミットの詳細'}>
     {#if selectedFile && !compact}
       <header class="panel-title inspect-files">
-        <Icon name="file" /><h2 class="copyable" title={selectedFile}>{selectedFile}</h2>
+        <Icon name="file" /><h2 class="copyable" data-tooltip={selectedFile}>{selectedFile}</h2>
         <DiffViewButtons view={diffView} />
         <CopyButton value={selectedFile} label="相対パス" {copyText} />
       </header>
@@ -275,12 +275,12 @@
         </div>
         <div>
           <dt>作成日</dt>
-          <dd><time class="copyable" datetime={details.date} title={details.date}>{dateLabel(details.date)}</time></dd>
+          <dd><time class="copyable" datetime={details.date} data-tooltip={details.date}>{dateLabel(details.date)}</time></dd>
         </div>
         <div class="commit-id">
           <dt>コミットID</dt>
           <dd class="copy-value">
-            <code class="copyable" title={details.oid}>{api.shortOid(details.oid)}</code>
+            <code class="copyable" data-tooltip={details.oid}>{api.shortOid(details.oid)}</code>
             <CopyButton value={details.oid} label="コミットID" {copyText} showShortcut />
           </dd>
         </div>
@@ -305,7 +305,7 @@
       {#each commit.parents as oid, index (oid)}
         {@const role = index === 0 ? '取り込み先' : commit.parents.length === 2 ? '取り込み元' : '取り込み元 ' + index}
         {@const subject = parentTitles.get(oid)}
-        <label class="merge-parent" class:chosen={parent === index} title={subject ? subject + ' · ' + oid : oid}>
+        <label class="merge-parent" class:chosen={parent === index} data-tooltip={subject ? subject + ' · ' + oid : oid}>
           <input type="radio" name={inspectorId + '-merge-parent'} value={index} bind:group={parent} />
           <span class="merge-parent-text">
             <strong>{role}</strong>

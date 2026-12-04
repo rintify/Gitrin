@@ -6,6 +6,7 @@ import HistorySearch from './lib/history/HistorySearch.svelte'
 import IdeSettings from './lib/ide/IdeSettings.svelte'
 import type { Search } from './lib/api'
 import { motionDuration } from './lib/ui/motion'
+import { installTooltips } from './lib/ui/tooltip'
 import './style.css'
 
 const implicitSubmitInputs = new Set([
@@ -22,6 +23,7 @@ document.addEventListener('keydown', event => {
 })
 
 document.documentElement.style.setProperty('--motion-duration', motionDuration + 'ms')
+installTooltips()
 const target = document.getElementById('app')!
 const page = new URLSearchParams(location.search)
 if (page.has('ai-settings')) {

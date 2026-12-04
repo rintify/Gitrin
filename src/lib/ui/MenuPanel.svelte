@@ -145,7 +145,7 @@
       id={index !== undefined ? `${listId}-${index}` : undefined} tabindex={index !== undefined ? -1 : undefined}
       class:cursor={index !== undefined && cursor === index}
       aria-keyshortcuts={item.copy ? copyCommand.aria : undefined}
-      class={item.tone ? 'tone-' + item.tone : undefined} title={item.title} disabled={item.disabled}
+      class={item.tone ? 'tone-' + item.tone : undefined} data-tooltip={item.title} disabled={item.disabled}
       oncontextmenu={event => { if (item.context) { event.preventDefault(); item.context(event) } }} onclick={() => pick(item)}>
       {#if item.icon}<Icon name={item.icon} />{/if}
       <span class="menu-label">
@@ -168,7 +168,7 @@
     </div>
     {#if !matches.length}<p role="status">該当する項目がありません</p>{/if}
   {:else}
-    {#if title}<div class="menu-title" title={title}>{title}</div>{/if}
+    {#if title}<div class="menu-title" data-tooltip={title}>{title}</div>{/if}
     {#each items as item}
       {#if item.divider}<div role="separator" class="menu-divider"></div>{/if}
       {@render row(item)}

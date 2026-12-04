@@ -253,7 +253,7 @@
     subscribe('ai-changed', updateAiJobs, { ready: updateAiJobs })
     subscribe('repo-opened', () => { void refresh() })
     subscribe<{ paths: string[] }>(TauriEvent.DRAG_DROP, ({ paths }) => {
-      if (paths.length === 1) void openWorkspace(paths[0], 'open')
+      if (paths.length === 1) void openDropped(paths[0])
     }, { target: { kind: 'WebviewWindow', label: getCurrentWebviewWindow().label } })
     subscribe<string>('app-menu', item => {
       switch (item) {
@@ -674,6 +674,15 @@
     void openWorkspace(path, 'open')
   }
 
+  async function openDropped(target: string) {
+    if (busy || staging) return
+    try {
+      const init = await api.workspaceNeedsInit(target)
+      if (init && !await askConfirm(`「${api.basename(target)}」は Git リポジトリではありません。\nこのフォルダにリポジトリを作成しますか？`, true)) return
+      await openWorkspace(target, init ? 'init' : 'open')
+    } catch (error) { report(error) }
+  }
+
   async function openWorkspace(target: string, method: WorkspaceMode, cloneUrl?: string) {
     if (!target || busy || staging) return
     busy = true
@@ -922,12 +931,12 @@
       </nav>
       <div class="spacer" data-tauri-drag-region></div>
       <div class="workspace-controls" transition:fadeView>
-        <button type="button" class="header-value quiet" title={repoRoot} aria-label={repoName + ' · リポジトリを開く'}
+        <button type="button" class="header-value quiet" data-tooltip={repoRoot} aria-label={repoName + ' · リポジトリを開く'}
           aria-haspopup="dialog" disabled={busy || staging} onclick={() => workspace('open')}>
           <Icon name="repository" size={14} /><span class="truncate">{repoName}</span>
         </button>
         <WorktreeMenu {snapshot} {busy} onopen={openWorktree} {report} />
-        <button type="button" class="header-value quiet" title={snapshot.branch ?? snapshot.head ?? branchName}
+        <button type="button" class="header-value quiet" data-tooltip={snapshot.branch ?? snapshot.head ?? branchName}
           aria-label={branchName + ' · グラフで表示'} onclick={() => showGraph()}>
           <Icon name="branch" size={14} /><span class="truncate">{branchName}</span>
         </button>
@@ -939,12 +948,12 @@
     {:else}
       <div class="spacer" data-tauri-drag-region></div>
     {/if}
-    <button type="button" class="icon quiet" aria-label="GitHub アカウント" title={github?.account?.login ?? 'GitHub アカウント'} onclick={showGithub}>
+    <button type="button" class="icon quiet" aria-label="GitHub アカウント" data-tooltip={github?.account?.login ?? 'GitHub アカウント'} onclick={showGithub}>
       {#if github?.account}<Avatar name={github.account.login} size={22} online={communication} profile={github.account.avatar} />
       {:else}<Icon name="user" size={16} />{/if}
     </button>
     <button class="icon quiet log-trigger" class:working={busy} aria-label="Git 操作ログ"
-      title={busy ? actionLabel + ' を実行中' : snapshot?.operation ? snapshot.operation + ' を処理中' : 'Git 操作ログ'} onclick={openLog}>
+      data-tooltip={busy ? actionLabel + ' を実行中' : snapshot?.operation ? snapshot.operation + ' を処理中' : 'Git 操作ログ'} onclick={openLog}>
       <Icon name={snapshot?.operation ? 'merge' : 'terminal'} size={16} />{#if busy || failureUnread}<span aria-hidden="true" transition:fadeView></span>{/if}
     </button>
   </header>

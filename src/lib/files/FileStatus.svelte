@@ -16,7 +16,7 @@
   const status = $derived(Object.hasOwn(statuses, kind) ? statuses[kind] : { icon: 'file', tone: 'tone-change', label: kind })
 </script>
 
-<span class="file-status {status.tone}" role="img" aria-label={status.label} title={status.label}>
+<span class="file-status {status.tone}" role="img" aria-label={status.label} data-tooltip={status.label}>
   {#if status.icon === 'dot'}
     <span class="dot"></span>
   {:else}

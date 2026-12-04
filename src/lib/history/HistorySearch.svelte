@@ -53,7 +53,7 @@
     <input {...textInputAttributes} id="history-query" class="grow" autofocus bind:value={query}
       oninput={schedule} oncompositionstart={() => { composing = true; clearTimeout(timer) }}
       oncompositionend={() => { composing = false; schedule() }} />
-    <button type="button" class="icon quiet" aria-label="検索を解除" title="検索を解除"
+    <button type="button" class="icon quiet" aria-label="検索を解除" data-tooltip="検索を解除"
       disabled={!query} onclick={() => { query = ''; submit() }}><Icon name="close" size={15} /></button>
     <button class="primary">検索</button>
   </div>

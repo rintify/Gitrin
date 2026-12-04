@@ -47,7 +47,7 @@
     {:else if squashing}
       <button class="primary tone-change" disabled={!squashReady || busy} onclick={execute}>まとめる</button>
     {/if}
-    <button class="dismiss quiet" title="キャンセル (Esc)" aria-label="キャンセル" onclick={cancel}><Icon name="close" size={16} /></button>
+    <button class="dismiss quiet" data-tooltip="キャンセル (Esc)" aria-label="キャンセル" onclick={cancel}><Icon name="close" size={16} /></button>
   </div>
 </section>
 

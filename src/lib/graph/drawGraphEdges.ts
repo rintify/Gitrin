@@ -2,8 +2,14 @@ import { graphColor, mergeArrowHalfHeight } from './graph'
 import { mixPoint, type GraphFrame, type RenderedStroke } from './graphMotion'
 import { branchArrow, type Camera } from './graphViewport'
 
+/**
+ * Draws edges into the normal, dimmed and deletion layers. When a glow canvas is
+ * given, the finished normal layer is copied into it once per frame; the copy is
+ * blurred by CSS on the GPU, so the glow costs no extra path rendering.
+ */
 export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanvasElement,
-  deletionCanvas: HTMLCanvasElement | undefined, { nodes, strokes }: GraphFrame, width: number, height: number, camera: Camera) {
+  deletionCanvas: HTMLCanvasElement | undefined, { nodes, strokes }: GraphFrame, width: number, height: number, camera: Camera,
+  glowCanvas?: HTMLCanvasElement) {
   const normal = canvas.getContext('2d')
   const dimmed = dimmedCanvas.getContext('2d')
   const highlight = deletionCanvas?.getContext('2d')
@@ -18,7 +24,7 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
     context.resetTransform()
     context.clearRect(0, 0, w, h)
     context.setTransform(camera.scale * ratio, 0, 0, camera.scale * ratio, camera.x * ratio, camera.y * ratio)
-    context.lineWidth = context === highlight ? 3.2 : 1.9
+    context.lineWidth = context === highlight ? 3.2 : 2.1
     context.lineCap = 'round'
     context.lineJoin = 'round'
   }
@@ -139,5 +145,13 @@ export function drawGraphEdges(canvas: HTMLCanvasElement, dimmedCanvas: HTMLCanv
     context.fillStyle = '#000'
     context.fill(cutout)
     context.globalCompositeOperation = 'source-over'
+  }
+  const glow = glowCanvas?.getContext('2d')
+  if (glow) {
+    if (glow.canvas.width !== w) glow.canvas.width = w
+    if (glow.canvas.height !== h) glow.canvas.height = h
+    glow.resetTransform()
+    glow.clearRect(0, 0, w, h)
+    glow.drawImage(canvas, 0, 0)
   }
 }

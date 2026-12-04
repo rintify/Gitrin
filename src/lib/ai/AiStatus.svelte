@@ -46,7 +46,7 @@
         {#each jobs as job (job.id)}
           <li transition:fadeView>
             <div class="target">
-              <strong class="truncate" title={job.root}>{job.root.split(/[\\/]/).at(-1) || job.root}</strong>
+              <strong class="truncate" data-tooltip={job.root}>{job.root.split(/[\\/]/).at(-1) || job.root}</strong>
               <small class="truncate">{shortRef(job.branch)} · {shortOid(job.oid)} · {harnessNames[job.harness]} · {job.model}</small>
             </div>
             <span>{phases[job.phase]}</span>

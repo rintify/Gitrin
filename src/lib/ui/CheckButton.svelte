@@ -5,7 +5,7 @@
   } = $props()
 </script>
 
-<button type="button" class="check-button" class:planned role="checkbox" aria-checked={checked} aria-label={label} {title} {disabled}
+<button type="button" class="check-button" class:planned role="checkbox" aria-checked={checked} aria-label={label} data-tooltip={title} {disabled}
   aria-disabled={pending || undefined} onclick={() => { if (!pending) onclick() }}>
   <span class="mark" class:shown={checked}><Icon name={checked === 'mixed' ? 'minus' : 'check'} size={12} /></span>
 </button>

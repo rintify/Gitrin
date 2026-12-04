@@ -12,13 +12,13 @@
   <div class="diff-view-buttons" transition:fadeView>
     {#if wrapping}
       <button class="icon quiet" type="button" aria-label="行の折り返し" aria-pressed={wrapping.wrapped}
-        title={wrapping.wrapped ? '折り返しを解除' : '行を折り返す'} onclick={wrapping.toggle}>
+        data-tooltip={wrapping.wrapped ? '折り返しを解除' : '行を折り返す'} onclick={wrapping.toggle}>
         <Icon name="wrapText" size={16} />
       </button>
     {/if}
     {#if expansion}
       {@const label = expansion.expanded ? '差分だけを表示' : '全行を表示'}
-      <button class="icon quiet" type="button" aria-label={label} title={label} aria-pressed={expansion.expanded}
+      <button class="icon quiet" type="button" aria-label={label} data-tooltip={label} aria-pressed={expansion.expanded}
         aria-disabled={expansion.rendering || undefined} onclick={expansion.toggle}>
         <Icon name={expansion.expanded ? 'collapse' : 'expand'} size={16} />
       </button>

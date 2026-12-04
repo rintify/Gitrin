@@ -16,7 +16,7 @@
 <div class="revision-pair" class:merging>
   {@render endpoint(source, merging ? '取り込み元' : '変更前')}
   {#if swap}
-    <button class="direction quiet" title="比較方向を反転" aria-label="比較方向を反転" onclick={swap}><Icon name="compare" size={16} /></button>
+    <button class="direction quiet" data-tooltip="比較方向を反転" aria-label="比較方向を反転" onclick={swap}><Icon name="compare" size={16} /></button>
   {:else}
     <span class="direction"><Icon name="move" size={17} /></span>
   {/if}
@@ -31,7 +31,7 @@
     {#if destination && picker}
       {@render picker()}
     {:else}
-    <span class="value" title={selection?.kind === 'commit' ? [subject, selection.oid].filter(Boolean).join(' · ') : value}>
+    <span class="value" data-tooltip={selection?.kind === 'commit' ? [subject, selection.oid].filter(Boolean).join(' · ') : value}>
       <Icon name={selection?.kind ?? (merging ? 'branch' : 'target')} size={14} />
       <strong class="truncate">{subject || value || emptyLabel || 'グラフで選択'}</strong>
       {#if selection?.kind === 'commit'}<CopyButton value={selection.oid} label="コミットID" {copyText} />{/if}

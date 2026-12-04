@@ -28,14 +28,14 @@
     <dl>
       <dt>先端コミット</dt>
       <dd class="copy-value">
-        <code class="copyable" title={branch.oid}>{shortOid(branch.oid)}</code>
+        <code class="copyable" data-tooltip={branch.oid}>{shortOid(branch.oid)}</code>
         <CopyButton value={branch.oid} label="コミットID" {copyText} />
       </dd>
       {#if !branch.remote}<dt>追跡先</dt><dd>{branch.upstream ? shortRef(branch.upstream) : '未設定'}</dd>{/if}
       {#each snapshot.worktrees.filter(tree => tree.branch === branch.reference) as tree (tree.path)}
         <dt>ワークツリー</dt>
         <dd class="copy-value">
-          <span class="copyable" title={tree.path}>{tree.path}</span>
+          <span class="copyable" data-tooltip={tree.path}>{tree.path}</span>
           <CopyButton value={tree.path} label="ワークツリーのパス" {copyText} />
         </dd>
       {/each}

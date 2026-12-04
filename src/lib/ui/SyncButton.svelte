@@ -22,7 +22,7 @@
     class:shortcut-button={showShortcut}
     class:fetching={kind === 'fetch' && progress !== undefined} class:waiting={progress === null} aria-busy={progress !== undefined}
     aria-keyshortcuts={showShortcut ? executeShortcut.aria : undefined}
-    style:--progress={(progress ?? 0) / 100} {title} disabled={disabled || showRing} {onclick}>
+    style:--progress={(progress ?? 0) / 100} data-tooltip={title} disabled={disabled || showRing} {onclick}>
     <Icon name={kind} size={14} />{label}
     {#if showShortcut}<EnterShortcut />{/if}
     {#if count > 0}
@@ -32,7 +32,7 @@
   {#if showRing}
     <span class="sync-progress" class:tone-remove={kind === 'pull'} role="progressbar"
       aria-label={label + ' 中'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ?? undefined}
-      title={label + ' 中' + (progress == null ? '' : ' · ' + progress + '%')} in:fadeView>
+      data-tooltip={label + ' 中' + (progress == null ? '' : ' · ' + progress + '%')} in:fadeView>
       <svg viewBox="0 0 32 32" class:rotating={progress === null} aria-hidden="true">
         <circle class="track" cx="16" cy="16" r="14" />
         <circle class="arc" cx="16" cy="16" r="14" pathLength="100" stroke-dasharray="100 100"

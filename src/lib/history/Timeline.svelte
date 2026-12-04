@@ -112,12 +112,12 @@
       <h2 id="history-title">コミット履歴</h2>
       <div class="history-search-actions">
         {#if search.query}
-          <button type="button" class="search-chip" aria-label="検索を解除" title={'検索を解除 · ' + search.query}
+          <button type="button" class="search-chip" aria-label="検索を解除" data-tooltip={'検索を解除 · ' + search.query}
             transition:fadeView onclick={() => { onclearsearch(); searchButton.focus({ preventScroll: true }) }}>
             検索中<Icon name="close" size={12} />
           </button>
         {/if}
-        <button type="button" class="icon quiet" title="変更履歴を検索" aria-label="変更履歴を検索"
+        <button type="button" class="icon quiet" data-tooltip="変更履歴を検索" aria-label="変更履歴を検索"
           aria-haspopup="dialog" bind:this={searchButton} onclick={onsearch}><Icon name="search" size={16} /></button>
       </div>
     </header>

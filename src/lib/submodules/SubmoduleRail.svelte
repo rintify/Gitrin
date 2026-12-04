@@ -74,7 +74,7 @@
         <span class="branch-line" class:continues aria-hidden="true"></span>
       {/each}
       {#if module}<span class="branch-line elbow" class:continues={!last} aria-hidden="true"></span>{/if}
-      <button data-module-tab type="button" class="module-tab quiet" class:root-tab={!module} title={title}
+      <button data-module-tab type="button" class="module-tab quiet" class:root-tab={!module} data-tooltip={title}
         aria-label={[label, ...states.map(state => state.label)].join(' · ')}
         aria-current={root === family.current ? 'true' : undefined} aria-haspopup="menu"
         aria-expanded={menu?.root === root} disabled={busy}

@@ -228,7 +228,7 @@
 {/if}
 
 {#if hasUpdates && !updatesOpen}
-  <button class="submodule-update quiet" disabled={busy} title="子を親の指定コミットに揃える" onclick={() => updatesOpen = true}>
+  <button class="submodule-update quiet" disabled={busy} data-tooltip="子を親の指定コミットに揃える" onclick={() => updatesOpen = true}>
     <Icon name="compare" size={14} />子も揃える <span>{pending}</span>
   </button>
 {/if}
@@ -284,7 +284,7 @@
           {@const plan = savedPlan(row.update.plan)}
           <div class="update-row">
             <div>
-              <strong title={module.root}>{withinCheckout(module.root, updateRoot) ? module.root.slice(updateRoot.length + 1) || module.path : module.path}</strong>
+              <strong data-tooltip={module.root}>{withinCheckout(module.root, updateRoot) ? module.root.slice(updateRoot.length + 1) || module.path : module.path}</strong>
               <div class="update-status">{row.state === 'done' ? '完了' : row.state === 'failed' ? '保留'
                 : plan.changes.some(file => !file.submodule || file.staged !== '.') ? '自動コミットして更新' : '更新'}
                 · {shortOid(module.head ?? '')} → {shortOid(module.indexed ?? '')}</div>

@@ -9,5 +9,5 @@ pub mod repository;
 mod reword;
 pub mod submodules;
 
-pub use actions::{clone, clone_workspace, github_url, init};
+pub use actions::{clone, clone_workspace, github_url, init, needs_init};
 pub use repository::Repository;

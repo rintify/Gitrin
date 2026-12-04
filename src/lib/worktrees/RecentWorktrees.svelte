@@ -12,7 +12,7 @@
 <ul class="recent-list">
   {#each paths as path (path)}
     <li>
-      <button type="button" class="recent-worktree" title={path} {disabled} onclick={() => onopen(path)}>
+      <button type="button" class="recent-worktree" data-tooltip={path} {disabled} onclick={() => onopen(path)}>
         <Icon name="worktree" size={18} />
         <span class="recent-path"><strong class="truncate">{basename(path)}</strong><small class="truncate">{path}</small></span>
         <Icon name="right" size={14} />

@@ -213,6 +213,7 @@ export const conflictPatch = (path: string) => invoke<string>('conflict_patch', 
 export const pickFolder = (start: string | null) => invoke<string | null>('pick_folder', { start })
 export const openWorkspace = (path: string, mode: 'open' | 'clone' | 'init', remote?: string, recursive = false) =>
   invoke<void>('open_workspace', { path, mode, remote, recursive })
+export const workspaceNeedsInit = (path: string) => invoke<boolean>('workspace_needs_init', { path })
 export const external = (kind: 'repo' | 'pr' | 'branch' | 'commit' | 'editor' | 'reveal', argument?: string) =>
   invoke<void>('open_external', { kind, argument })
 

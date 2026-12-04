@@ -8,7 +8,7 @@
 </script>
 
 <button type="button" class="github-link quiet" disabled={!communication}
-  title={communication ? 'GitHub で開く' : '外部通信が無効です'}
+  data-tooltip={communication ? 'GitHub で開く' : '外部通信が無効です'}
   onclick={() => external(kind, value).catch(report)}>
   <Icon name="external" size={13} />GitHub で開く
 </button>

@@ -82,6 +82,11 @@ async fn open_workspace(
 }
 
 #[tauri::command]
+async fn workspace_needs_init(path: PathBuf) -> Result<bool> {
+    worker(move || gitrin_core::needs_init(&path)).await
+}
+
+#[tauri::command]
 fn recent_worktrees(state: State<'_, AppState>) -> Vec<PathBuf> {
     state.recent_worktrees()
 }
@@ -697,6 +702,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             pick_folder,
             open_workspace,
+            workspace_needs_init,
             recent_worktrees,
             opened_worktrees,
             open_worktree,

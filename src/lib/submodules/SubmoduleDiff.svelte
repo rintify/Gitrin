@@ -40,13 +40,13 @@
     {@const module = data.module}
     <div class="module-refs">
       {#if file.conflict}
-        <div><span>現在側</span><code title={module.currentSide ?? undefined}>{module.currentSide ? shortOid(module.currentSide) : file.conflictStages & 2 ? 'ファイル' : '削除'}</code></div>
-        <div><span>取り込み側</span><code title={module.incomingSide ?? undefined}>{module.incomingSide ? shortOid(module.incomingSide) : file.conflictStages & 4 ? 'ファイル' : '削除'}</code></div>
+        <div><span>現在側</span><code data-tooltip={module.currentSide ?? undefined}>{module.currentSide ? shortOid(module.currentSide) : file.conflictStages & 2 ? 'ファイル' : '削除'}</code></div>
+        <div><span>取り込み側</span><code data-tooltip={module.incomingSide ?? undefined}>{module.incomingSide ? shortOid(module.incomingSide) : file.conflictStages & 4 ? 'ファイル' : '削除'}</code></div>
       {:else}
-        {#if module.recorded}<div><span>親のコミット</span><code title={module.recorded}>{shortOid(module.recorded)}</code></div>{/if}
-        {#if module.indexed}<div><span>ステージ</span><code title={module.indexed}>{shortOid(module.indexed)}</code></div>{/if}
+        {#if module.recorded}<div><span>親のコミット</span><code data-tooltip={module.recorded}>{shortOid(module.recorded)}</code></div>{/if}
+        {#if module.indexed}<div><span>ステージ</span><code data-tooltip={module.indexed}>{shortOid(module.indexed)}</code></div>{/if}
       {/if}
-      {#if module.head}<div><span>子の現在位置</span><code title={module.head}>{shortOid(module.head)}</code></div>{/if}
+      {#if module.head}<div><span>子の現在位置</span><code data-tooltip={module.head}>{shortOid(module.head)}</code></div>{/if}
     </div>
     <div class="button-row">
       {#if module.head}
@@ -63,7 +63,7 @@
     {#if data.commits.length}
       <ul aria-label="子のコミット変更">
         {#each data.commits as entry (entry.oid + entry.added)}
-          <li><button class="quiet" disabled={busy} title={entry.subject} onclick={() => open(module.root, entry.oid)}>
+          <li><button class="quiet" disabled={busy} data-tooltip={entry.subject} onclick={() => open(module.root, entry.oid)}>
             <span class={entry.added ? 'tone-add' : 'tone-remove'} aria-label={entry.added ? '追加' : '除外'}>{entry.added ? '+' : '−'}</span>
             <code>{shortOid(entry.oid)}</code><span class="truncate">{entry.subject}</span>
           </button></li>

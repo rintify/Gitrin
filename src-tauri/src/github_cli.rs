@@ -13,22 +13,13 @@ pub const INSTALL: &str = "GitHub CLI (gh) をインストールしてくださ�
 pub const LOGIN: &str = "ターミナルで gh auth login --hostname github.com を実行してください";
 
 fn executable() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "gh.exe" } else { "gh" };
-    let mut dirs: Vec<_> = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).collect())
-        .unwrap_or_default();
-    if cfg!(target_os = "macos") {
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    }
+    let mut extra = Vec::new();
     if cfg!(windows) {
         if let Some(path) = std::env::var_os("ProgramFiles") {
-            dirs.push(PathBuf::from(path).join("GitHub CLI"));
+            extra.push(PathBuf::from(path).join("GitHub CLI"));
         }
     }
-    dirs.into_iter()
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
+    gitrin_core::git::find_program("gh", &extra)
 }
 
 pub fn network_options() -> Vec<String> {

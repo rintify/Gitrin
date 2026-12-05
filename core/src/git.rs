@@ -18,6 +18,13 @@ pub(crate) enum PushResult {
     NeedsPull(String),
 }
 
+/// The remote branch of an interrupted push, compared with the commit being sent.
+enum RemoteBranch {
+    Absent,
+    Behind,
+    Contains,
+}
+
 pub static NETWORK_AUTH: std::sync::OnceLock<fn() -> Vec<String>> = std::sync::OnceLock::new();
 pub const NETWORK_DISABLED: &str = "通信はオフです\nメニューバーの通信設定からオンにできます";
 static NETWORK_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -48,6 +55,11 @@ pub fn network_active(ticket: u64) -> bool {
 }
 
 const STDERR_LIMIT: usize = 256 * 1024;
+/// How many times a remote command runs when the connection drops before it finishes.
+const NETWORK_ATTEMPTS: u32 = 3;
+/// A remote command stops only when Git has written nothing for this long. A slow transfer
+/// that keeps reporting progress runs until it finishes or the user cancels it.
+const NETWORK_STALL: Duration = Duration::from_secs(10 * 60);
 
 struct Execution<'a> {
     input: Option<&'a [u8]>,
@@ -173,8 +185,20 @@ impl Git {
         )
     }
 
+    /// Runs a remote Git command. Commands that only read the remote are repeated after a
+    /// dropped connection; other commands report the first failure.
     pub fn network(&self, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>> {
-        self.network_with_progress(args, &[], cancel, None)
+        self.network_with_retry(args, cancel, || repeatable(args))
+    }
+
+    /// Runs a remote Git command and repeats it after a dropped connection while `may_retry` allows.
+    pub(crate) fn network_with_retry(
+        &self,
+        args: &[&str],
+        cancel: &AtomicBool,
+        may_retry: impl Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        retry_network(cancel, may_retry, || self.network_output(&[], args, cancel, None, command_failure))
     }
 
     pub(crate) fn network_with_progress(
@@ -184,9 +208,15 @@ impl Git {
         cancel: &AtomicBool,
         progress: Option<ProgressReporter<'_>>,
     ) -> Result<Vec<u8>> {
-        self.network_output(subcommand, args, cancel, progress, command_failure)
+        let repeat = repeatable(subcommand) || subcommand.is_empty() && repeatable(args);
+        retry_network(cancel, || repeat, || {
+            self.network_output(subcommand, args, cancel, progress, command_failure)
+        })
     }
 
+    /// Pushes `refspec` and recovers from a dropped connection. Before each retry the remote
+    /// branch is read again: a branch that already has the commit counts as sent, and the push is
+    /// repeated only while the remote branch is absent or still behind the approved commit.
     pub(crate) fn push(
         &self,
         remote: &str,
@@ -198,48 +228,72 @@ impl Git {
         let push_urls = self.text(&["remote", "get-url", "--push", "--all", "--", remote]);
         let (source, destination) = refspec.split_once(':').ok_or("Push 対象を確認できません")?;
         let commit = self.text(&["rev-parse", "--verify", source])?;
-        let first = self.push_once(remote, args, refspec, cancel, progress);
-        let Err(error) = first else { return first; };
-        if !error.lines().any(|line| line == "send-pack: unexpected disconnect while reading sideband packet")
-            || cancel.load(Ordering::Relaxed)
-        {
-            return Err(error);
-        }
+        let publish = args.contains(&"--set-upstream");
+        // Keep the approved object fixed during a retry. Git needs a local branch name to set its upstream.
+        let retry_spec = if publish { refspec.to_owned() } else { format!("{commit}:{destination}") };
+        let retry_args: Vec<_> = args.iter().map(|arg| if *arg == refspec { retry_spec.as_str() } else { *arg }).collect();
 
-        let Ok(push_url) = push_urls else { return Err(error); };
+        let first = match self.push_once(remote, args, refspec, cancel, progress) {
+            Err(error) => error,
+            sent => return sent,
+        };
+        let mut last = None;
+        let failed = |last: Option<String>| match last {
+            None => first.clone(),
+            Some(last) => format!("{first}\n\nPush の再試行に失敗しました\n{last}"),
+        };
+        for attempt in 1..NETWORK_ATTEMPTS {
+            if !is_transient_network_failure(last.as_deref().unwrap_or(&first)) || !wait_before_retry(attempt, cancel) {
+                return Err(failed(last));
+            }
+            match self.remote_push_state(remote, &push_urls, source, destination, &commit, cancel) {
+                Some(RemoteBranch::Contains) if !publish => return Ok(PushResult::Sent),
+                Some(_) => {}
+                None => return Err(failed(last)),
+            }
+            last = Some(match self.push_once(remote, &retry_args, &retry_spec, cancel, progress) {
+                Ok(PushResult::Sent) => return Ok(PushResult::Sent),
+                Ok(PushResult::NeedsPull(error)) | Err(error) => error,
+            });
+        }
+        Err(failed(last))
+    }
+
+    /// Whether repeating an interrupted push can only add the approved commit to the remote branch.
+    fn remote_push_state(
+        &self,
+        remote: &str,
+        push_urls: &Result<String>,
+        source: &str,
+        destination: &str,
+        commit: &str,
+        cancel: &AtomicBool,
+    ) -> Option<RemoteBranch> {
+        let push_url = push_urls.as_ref().ok()?;
         if push_url.lines().count() != 1
             || self.text(&["remote", "get-url", "--", remote]).as_deref() != Ok(push_url.as_str())
         {
-            return Err(error);
+            return None;
         }
-        let Ok(advertised) = self.network(&["ls-remote", "--refs", "--", remote, destination], cancel) else {
-            return Err(error);
-        };
-        let advertised = decode(&advertised);
-        let Some((remote_commit, remote_ref)) = advertised.trim_end().split_once('\t') else {
-            return Err(error);
-        };
-        if remote_ref != destination
-            || self.text(&["remote", "get-url", "--push", "--all", "--", remote]).as_deref() != Ok(push_url.as_str())
-            || self.text(&["rev-parse", "--verify", source]).as_deref() != Ok(commit.as_str())
+        let advertised = decode(&self.network(&["ls-remote", "--refs", "--", remote, destination], cancel).ok()?);
+        if self.text(&["remote", "get-url", "--push", "--all", "--", remote]).as_deref() != Ok(push_url.as_str())
+            || self.text(&["rev-parse", "--verify", source]).as_deref() != Ok(commit)
         {
-            return Err(error);
+            return None;
         }
-        let publish = args.contains(&"--set-upstream");
-        if remote_commit == commit && !publish {
-            return Ok(PushResult::Sent);
+        let advertised = advertised.trim_end();
+        if advertised.is_empty() {
+            return Some(RemoteBranch::Absent);
         }
-        if self.read(&["merge-base", "--is-ancestor", remote_commit, &commit]).is_err() {
-            return Err(error);
+        let (remote_commit, remote_ref) = advertised.split_once('\t')?;
+        if remote_ref != destination {
+            return None;
         }
-
-        // Keep the approved object fixed during the retry. Git needs a local branch name to set its upstream.
-        let retry_spec = if publish { refspec.to_owned() } else { format!("{commit}:{destination}") };
-        let retry_args: Vec<_> = args.iter().map(|arg| if *arg == refspec { retry_spec.as_str() } else { *arg }).collect();
-        match self.push_once(remote, &retry_args, &retry_spec, cancel, progress) {
-            Ok(PushResult::Sent) => Ok(PushResult::Sent),
-            Ok(PushResult::NeedsPull(retry)) | Err(retry) => Err(format!("{error}\n\nPush の再試行に失敗しました\n{retry}")),
+        if remote_commit == commit {
+            return Some(RemoteBranch::Contains);
         }
+        self.read(&["merge-base", "--is-ancestor", remote_commit, commit]).ok()?;
+        Some(RemoteBranch::Behind)
     }
 
     fn push_once(
@@ -317,10 +371,13 @@ impl Git {
         let options = NETWORK_AUTH.get().map(|options| options()).unwrap_or_default();
         let mut command: Vec<&str> = options.iter().map(String::as_str).collect();
         command.extend_from_slice(subcommand);
-        if progress.is_some() {
-            command.push("--progress");
-        }
         command.extend_from_slice(args);
+        // Progress keeps Git writing while data moves, which tells a slow transfer from a stalled one.
+        if let Some(index) = command_index(&command[options.len()..]).map(|index| index + options.len())
+            .filter(|&index| matches!(command[index], "fetch" | "push" | "clone"))
+        {
+            command.insert(index + 1, "--progress");
+        }
         self.output_with_failure(
             &command,
             Execution {
@@ -515,32 +572,45 @@ impl Git {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let mut stdin = child.stdin.take();
+        let started = Instant::now();
+        // Milliseconds after `started` when Git last wrote to stderr.
+        let active = AtomicU64::new(0);
+        let active = &active;
         thread::scope(|scope| {
             let output = scope.spawn(move || read(stdout));
-            let errors = scope.spawn(move || match progress {
-                Some(report) => progress::read_stderr(stderr, report),
-                None => read_bounded(stderr, STDERR_LIMIT as u64).map(|(bytes, _)| bytes),
+            let errors = scope.spawn(move || {
+                if network.is_some() || progress.is_some() {
+                    progress::read_stderr(stderr, progress, &|| {
+                        active.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    })
+                } else {
+                    read_bounded(stderr, STDERR_LIMIT as u64).map(|(bytes, _)| bytes)
+                }
             });
             let writer = scope.spawn(move || {
                 if let (Some(pipe), Some(input)) = (stdin.as_mut(), input) {
                     let _ = pipe.write_all(input);
                 }
             });
-            let started = Instant::now();
             let timeout = Duration::from_secs(if cancel.is_some() { 900 } else { 120 });
+            let timed_out = || if network.is_some() {
+                let quiet = started.elapsed().saturating_sub(Duration::from_millis(active.load(Ordering::Relaxed)));
+                (quiet > NETWORK_STALL).then_some("通信が 10 分間進まなかったため Git 操作を中断しました")
+            } else {
+                (started.elapsed() > timeout).then_some("Git 操作がタイムアウトしました")
+            };
             let mut stopped = None;
             let status = loop {
                 if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
                     break status;
                 }
                 let offline = network.is_some_and(|ticket| !network_active(ticket));
-                if offline || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
-                    || started.elapsed() > timeout
-                {
+                let expired = timed_out();
+                if offline || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) || expired.is_some() {
                     stopped = Some(if offline {
                         "通信設定の変更により Git 操作を中断しました"
-                    } else if started.elapsed() > timeout {
-                        "Git 操作がタイムアウトしました"
+                    } else if let Some(message) = expired {
+                        message
                     } else {
                         "Git 操作をキャンセルしました"
                     });
@@ -564,6 +634,98 @@ impl Git {
             }
             Ok(stdout)
         })
+    }
+}
+
+/// The Git command name after the leading `-c key=value` options.
+fn command_index(args: &[&str]) -> Option<usize> {
+    let mut index = 0;
+    while args.get(index) == Some(&"-c") {
+        index += 2;
+    }
+    (index < args.len()).then_some(index)
+}
+
+/// Remote commands that change nothing on the remote, so running them again is safe.
+fn repeatable(args: &[&str]) -> bool {
+    let Some(index) = command_index(args) else { return false; };
+    match args[index] {
+        "fetch" | "ls-remote" => true,
+        "push" => args[index..].contains(&"--dry-run"),
+        _ => false,
+    }
+}
+
+/// A failure caused by the connection or a temporary server error, not by the request itself.
+pub(crate) fn is_transient_network_failure(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    const REJECTED: [&str; 8] = [
+        "authentication failed",
+        "permission denied",
+        "repository not found",
+        "could not read username",
+        "returned error: 4",
+        "http 4",
+        "[rejected]",
+        "[remote rejected]",
+    ];
+    const TRANSIENT: [&str; 24] = [
+        "unexpected disconnect while reading sideband packet",
+        "the remote end hung up unexpectedly",
+        "early eof",
+        "unexpected eof",
+        "rpc failed",
+        "connection reset",
+        "connection was reset",
+        "connection timed out",
+        "operation timed out",
+        "connection refused",
+        "ssl_error_syscall",
+        "ssl_read",
+        "ssl_write",
+        "recv failure",
+        "send failure",
+        "empty reply from server",
+        "http/2 stream",
+        "transfer closed with outstanding read data",
+        "could not resolve host",
+        "network is unreachable",
+        "returned error: 500",
+        "returned error: 502",
+        "returned error: 503",
+        "returned error: 504",
+    ];
+    !REJECTED.iter().any(|text| error.contains(text)) && TRANSIENT.iter().any(|text| error.contains(text))
+}
+
+/// Waits longer after each dropped connection. Returns false when the user cancelled or turned
+/// communication off while waiting.
+fn wait_before_retry(attempt: u32, cancel: &AtomicBool) -> bool {
+    let until = Instant::now() + Duration::from_secs(1 << (attempt - 1).min(4));
+    while Instant::now() < until {
+        if cancel.load(Ordering::Relaxed) || !network_enabled() {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    !cancel.load(Ordering::Relaxed) && network_enabled()
+}
+
+/// Runs `run` again after a dropped connection while `may_retry` allows it.
+fn retry_network<T>(cancel: &AtomicBool, may_retry: impl Fn() -> bool, mut run: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut attempt = 1;
+    loop {
+        match run() {
+            Err(error)
+                if attempt < NETWORK_ATTEMPTS
+                    && is_transient_network_failure(&error)
+                    && may_retry()
+                    && wait_before_retry(attempt, cancel) =>
+            {
+                attempt += 1;
+            }
+            result => return result,
+        }
     }
 }
 
@@ -688,31 +850,50 @@ pub fn stop_child(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-fn executable() -> OsString {
-    let name = if cfg!(windows) { "git.exe" } else { "git" };
-    let mut dirs = Vec::new();
-    if let Some(path) = std::env::var_os("PATH") {
-        dirs.extend(std::env::split_paths(&path));
-    }
+/// Finds a command-line tool the way the user's shell would. Apps opened from Finder get only
+/// the system PATH, so on macOS the Homebrew folders come before the system folders unless
+/// PATH already lists them; `extra` folders are searched last.
+pub fn find_program(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
     if cfg!(target_os = "macos") {
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+        let user = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+        let system = dirs.iter().position(|dir| ["/usr/bin", "/bin"].iter().any(|path| dir == Path::new(path)));
+        let missing: Vec<_> = user.into_iter().filter(|dir| !dirs.contains(dir)).collect();
+        let at = system.unwrap_or(dirs.len());
+        dirs.splice(at..at, missing);
+        dirs.push("/usr/bin".into());
     }
+    dirs.extend_from_slice(extra);
+    let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(&name))
+        .find(|file| file.is_file())
+}
+
+fn executable() -> OsString {
+    // Every Git command uses the same program, so look it up once it has been found.
+    static FOUND: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = FOUND.get() {
+        return path.clone().into_os_string();
+    }
+    let mut extra = Vec::new();
     if cfg!(windows) {
         for key in ["ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(base) = std::env::var_os(key) {
-                dirs.push(PathBuf::from(base).join("Git").join("cmd"));
+                extra.push(PathBuf::from(base).join("Git").join("cmd"));
             }
         }
         if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(base).join("Programs").join("Git").join("cmd"));
+            extra.push(PathBuf::from(base).join("Programs").join("Git").join("cmd"));
         }
     }
-    dirs.into_iter()
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|file| file.is_file())
-        .map(PathBuf::into_os_string)
-        .unwrap_or_else(|| OsStr::new(name).into())
+    match find_program("git", &extra) {
+        Some(path) => FOUND.get_or_init(|| path).clone().into_os_string(),
+        None => OsStr::new("git").into(),
+    }
 }
 
 pub fn decode(bytes: &[u8]) -> String {
@@ -722,4 +903,50 @@ pub fn decode(bytes: &[u8]) -> String {
 pub fn pathname(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| "UTF-8 で表せないフォルダ名です".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_connections_are_retried_but_refusals_are_not() {
+        for error in [
+            "send-pack: unexpected disconnect while reading sideband packet\nfatal: the remote end hung up unexpectedly",
+            "error: RPC failed; curl 92 HTTP/2 stream 0 was not closed cleanly: CANCEL (err 8)",
+            "fatal: unable to access 'https://github.com/a/b.git/': LibreSSL SSL_read: SSL_ERROR_SYSCALL, errno 54",
+            "fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 502",
+            "fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF",
+        ] {
+            assert!(is_transient_network_failure(error), "{error}");
+        }
+        for error in [
+            "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/a/b.git/'",
+            "error: RPC failed; HTTP 413 curl 22 The requested URL returned error: 413\nfatal: the remote end hung up unexpectedly",
+            "remote: error: GH001: Large files detected.\n ! [remote rejected] main -> main (pre-receive hook declined)",
+            "remote: Repository not found.\nfatal: repository 'https://github.com/a/b.git/' not found",
+            "Git 操作をキャンセルしました",
+        ] {
+            assert!(!is_transient_network_failure(error), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_commands_that_leave_the_remote_unchanged_repeat_on_their_own() {
+        assert!(repeatable(&["fetch", "--all"]));
+        assert!(repeatable(&["ls-remote", "--refs", "--", "origin"]));
+        assert!(repeatable(&["-c", "push.followTags=false", "push", "--porcelain", "--dry-run", "--", "origin", "a:b"]));
+        assert!(!repeatable(&["-c", "push.followTags=false", "push", "--", "origin", "a:b"]));
+        assert!(!repeatable(&["clone", "--", "url", "path"]));
+        assert!(!repeatable(&["submodule", "update", "--init"]));
+        assert_eq!(command_index(&["-c", "a=b", "-c", "c=d", "push"]), Some(4));
+        assert_eq!(command_index(&["-c", "a=b"]), None);
+    }
+
+    #[test]
+    fn waiting_for_a_retry_stops_when_cancelled() {
+        let started = Instant::now();
+        assert!(!wait_before_retry(3, &AtomicBool::new(true)));
+        assert!(started.elapsed() < Duration::from_millis(200));
+    }
 }

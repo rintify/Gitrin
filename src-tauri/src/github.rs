@@ -41,8 +41,11 @@ pub async fn publish_github(
 ) -> Result<String> {
     let OpenWorktree { repo, shared } = state.require_worktree(window.label())?;
     let common = repo.common.clone();
+    let label = window.label().to_owned();
     let result = crate::worker(move || {
-        shared.with_mutation(|| publish(&repo, &name, &login, private, &expected))
+        shared.with_mutation(|| {
+            shared.with_cancel(&label, |cancel| publish(&repo, &name, &login, private, &expected, cancel))
+        })
     })
     .await;
     state.updated(window.app_handle(), &common, true);
@@ -55,6 +58,7 @@ fn publish(
     login: &str,
     private: bool,
     expected: &HistoryTarget,
+    cancel: &AtomicBool,
 ) -> Result<String> {
     if name.is_empty()
         || name.len() > 100
@@ -94,28 +98,35 @@ fn publish(
         Ok(())
     };
     check_target()?;
-    if !repo.remotes()?.is_empty() {
-        return Err("リモートが既に設定されています\nツールバーから Push してください".into());
-    }
-
     let full_name = format!("{login}/{name}");
-    github_cli::api("user/repos", Some(json!({"name":name,"private":private})))?;
-
     let url = format!("https://github.com/{full_name}");
     let remote_url = format!("{url}.git");
-    repo.git
-        .write(&["remote", "add", "origin", &remote_url])
-        .map_err(|error| {
-            format!(
-                "GitHub に {url} を作成しました\nローカルの origin を設定できませんでした\n{error}"
-            )
-        })?;
+    // A publish that created the repository but could not send the branch left only this
+    // origin behind. Sending again from the same dialog finishes that publish.
+    let resume = match repo.remotes()?.as_slice() {
+        [] => false,
+        [origin] if origin == "origin"
+            && repo.git.text(&["remote", "get-url", "--all", "--", "origin"]).as_deref() == Ok(remote_url.as_str())
+            && repo.git.text(&["remote", "get-url", "--push", "--all", "--", "origin"]).as_deref() == Ok(remote_url.as_str()) => true,
+        _ => return Err("リモートが既に設定されています\nツールバーから Push してください".into()),
+    };
+
+    if !resume {
+        github_cli::api("user/repos", Some(json!({"name":name,"private":private})))?;
+        repo.git
+            .write(&["remote", "add", "origin", &remote_url])
+            .map_err(|error| {
+                format!(
+                    "GitHub に {url} を作成しました\nローカルの origin を設定できませんでした\n{error}"
+                )
+            })?;
+    }
     let push = || -> Result<()> {
         check_target()?;
-        repo.publish_branch("origin", &expected.branch, &AtomicBool::new(false))
+        repo.publish_branch("origin", &expected.branch, cancel)
     };
     push().map_err(|error| {
-        format!("GitHub に {url} を作成し、origin を設定しました\n原因を解消した後、ツールバーの Publish から Push を再試行できます\n{error}")
+        format!("GitHub に {url} を作成し、origin を設定しました\n原因を解消した後、この画面またはツールバーの Publish から Push を再試行できます\n{error}")
     })?;
     Ok(url)
 }

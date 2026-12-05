@@ -3,9 +3,12 @@ use std::io::{self, Read};
 
 pub type ProgressReporter<'a> = &'a (dyn Fn(u8) + Sync);
 
+/// Reads Git's stderr, reports progress percentages and keeps the other lines as diagnostics.
+/// `active` runs whenever Git writes, so a caller can tell a slow command from a stalled one.
 pub(super) fn read_stderr(
     mut stderr: impl Read,
-    report: ProgressReporter<'_>,
+    report: Option<ProgressReporter<'_>>,
+    active: &dyn Fn(),
 ) -> io::Result<Vec<u8>> {
     let mut diagnostics = Vec::new();
     let mut record = Vec::new();
@@ -16,7 +19,9 @@ pub(super) fn read_stderr(
         if let Some(progress) = percentage(record) {
             if last_progress != Some(progress) {
                 last_progress = Some(progress);
-                report(progress);
+                if let Some(report) = report {
+                    report(progress);
+                }
             }
         } else {
             append_bounded(&mut diagnostics, record);
@@ -28,6 +33,7 @@ pub(super) fn read_stderr(
         if len == 0 {
             break;
         }
+        active();
         // Git updates progress in place with CR and terminates the final update with LF.
         for part in buffer[..len].split_inclusive(|byte| matches!(byte, b'\r' | b'\n')) {
             append_bounded(&mut record, part);
@@ -80,7 +86,7 @@ mod tests {
         let stderr = (&b"remote: Counting objects:  20"[..]).chain(&b"% (1/5)\rremote: Counting objects:  20% (1/5)\rremote: Counting objects: 100% (5/5), done.\nReceiving objects:  40% (2/5)\rfatal: connection closed"[..]);
         let updates = Mutex::new(Vec::new());
         let diagnostics =
-            read_stderr(stderr, &|percent| updates.lock().unwrap().push(percent)).unwrap();
+            read_stderr(stderr, Some(&|percent| updates.lock().unwrap().push(percent)), &|| {}).unwrap();
 
         assert_eq!(*updates.lock().unwrap(), [20, 100, 40]);
         assert_eq!(diagnostics, b"fatal: connection closed");

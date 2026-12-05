@@ -826,7 +826,9 @@ pub fn clone_workspace(url: &str, path: &Path, recursive: bool, cancel: &AtomicB
         args.push("--recurse-submodules");
     }
     args.extend(["--", url, pathname(path)?]);
-    Git::new(parent).network(&args, cancel)?;
+    // Git removes what an unfinished clone wrote, so an absent or empty folder can be cloned again.
+    let unused = || fs::read_dir(path).map_or_else(|error| error.kind() == std::io::ErrorKind::NotFound, |mut entries| entries.next().is_none());
+    Git::new(parent).network_with_retry(&args, cancel, unused)?;
     Repository::open(path)
 }
 

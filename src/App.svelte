@@ -71,6 +71,8 @@
   let publishName = $state('')
   let publishPrivate = $state(true)
   let publishError = $state('')
+  // The GitHub repository this dialog created whose first Push has not finished yet.
+  let publishCreated = $state('')
   let draft = $state<Draft>({ title: '', body: '' })
   let revision = $state(0)
   let busy = $state(false)
@@ -151,6 +153,8 @@
     availableSync !== historySync && reasons.busy))
   const repoRoot = $derived(snapshot?.worktrees[0]?.path ?? snapshot?.root ?? '')
   const repoName = $derived(api.basename(repoRoot))
+  const publishResuming = $derived(!!publishCreated && !!snapshot?.remotes.length
+    && publishCreated === (github?.account?.login ?? '') + '/' + publishName.trim())
   const publishNameValid = $derived(/^[a-z\d_.-]{1,100}$/i.test(publishName.trim()) && !['.', '..'].includes(publishName.trim()))
   const branchName = $derived(api.shortRef(snapshot?.branch ?? null) ||
     (snapshot?.head ? api.shortOid(snapshot.head) + ' · detached' : '新しい履歴'))
@@ -861,6 +865,7 @@
     publishName = repoName.replace(/[^a-z\d_.-]/gi, '-').slice(0, 100)
     publishPrivate = true
     publishError = ''
+    publishCreated = ''
     publishOpen = true
     void refreshGithub(true)
   }
@@ -875,7 +880,10 @@
     const login = github?.account?.login
     const branch = snapshot?.branch
     const head = snapshot?.head
-    if (!communication || busy || staging || !branch || !head || !login || !publishNameValid || snapshot?.remotes.length) return
+    if (!communication || busy || staging || !branch || !head || !login || !publishNameValid
+      || snapshot?.remotes.length && !publishResuming) return
+    const target = login + '/' + publishName.trim()
+    let failed = false
     busy = true
     pushing = true
     publishError = ''
@@ -886,10 +894,12 @@
       log(url + ' に Push しました')
       publishOpen = false
     } catch (error) {
+      failed = true
       publishError = String(error)
       log(publishError, true)
     } finally {
       await refresh()
+      if (failed && snapshot?.remotes.length) publishCreated = target
       pushing = false
       busy = false
       actionLabel = ''
@@ -1102,16 +1112,22 @@
         {/if}
       </div>
       <label for="publish-name">リポジトリ名</label>
-      <input {...textInputAttributes} id="publish-name" bind:value={publishName} maxlength="100" required {...unavailable(busy && reasons.busy)} />
-      <label class="publish-visibility"><input type="checkbox" bind:checked={publishPrivate} {...unavailable(busy && reasons.busy)} />非公開リポジトリ</label>
+      <input {...textInputAttributes} id="publish-name" bind:value={publishName} maxlength="100" required
+        {...unavailable(busy && reasons.busy, publishResuming && '作成済みのリポジトリへ Push します')} />
+      <label class="publish-visibility"><input type="checkbox" bind:checked={publishPrivate}
+        {...unavailable(busy && reasons.busy, publishResuming && '作成済みのリポジトリへ Push します')} />非公開リポジトリ</label>
       {#if !publishPrivate}<p class="tone-change" transition:slideView>公開リポジトリは誰でも閲覧できます</p>{/if}
       {#if publishError || githubError}<p class="publish-error tone-remove copyable" role="alert" transition:slideView>{publishError || githubError}</p>{/if}
       <div class="dialog-buttons">
-        <button type="button" class="quiet" {...unavailable(busy && reasons.busy)} onclick={() => publishOpen = false}>{snapshot?.remotes.length ? '閉じる' : 'キャンセル'}</button>
-        <button class="primary" {...unavailable(!!snapshot?.remotes.length && 'すでにリモートが登録されています', !communication && reasons.offline, busy && reasons.busy,
+        {#if busy && pushing}
+          <button type="button" class="quiet" onclick={() => api.cancel().catch(report)}>キャンセル</button>
+        {:else}
+          <button type="button" class="quiet" {...unavailable(busy && reasons.busy)} onclick={() => publishOpen = false}>{snapshot?.remotes.length ? '閉じる' : 'キャンセル'}</button>
+        {/if}
+        <button class="primary" {...unavailable(!!snapshot?.remotes.length && !publishResuming && 'すでにリモートが登録されています', !communication && reasons.offline, busy && reasons.busy,
           githubChecking && 'GitHub アカウントを確認中です', !github?.account && 'GitHub アカウントにサインインしてください',
           !publishName.trim() ? reasons.required('リポジトリ名') : !publishNameValid && 'リポジトリ名には英数字と . _ - だけを使えます')}>
-          <LoadingSpinner pending={busy} label="GitHub に公開中" inline />作成して Push
+          <LoadingSpinner pending={busy} label="GitHub に公開中" inline />{publishResuming ? 'Push を再試行' : '作成して Push'}
         </button>
       </div>
     </form>

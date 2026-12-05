@@ -3653,3 +3653,109 @@ fn file_versions_read_both_sides_of_binary_changes() {
     assert_eq!(f.repo.file_version(None, "renamed.png", true).unwrap(), None);
     assert!(f.repo.file_version(None, "../outside.png", true).is_err());
 }
+
+/// A bare remote whose `pack` program (receive-pack or upload-pack) fails its first `failures`
+/// calls with `message`. Returns the remote and a file with one line per call.
+#[cfg(unix)]
+fn flaky_remote(f: &Fixture, pack: &str, failures: u32, message: &str) -> (Git, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let remote_dir = f.temp.path().join(format!("remote-{pack}"));
+    fs::create_dir(&remote_dir).unwrap();
+    let remote = Git::new(&remote_dir);
+    remote.write(&["init", "--bare", "-b", "main"]).unwrap();
+    let calls = f.temp.path().join(format!("{pack}-calls"));
+    let script = f.temp.path().join(format!("flaky-{pack}"));
+    let failing = format!("echo '{message}' >&2\nexit 128");
+    fs::write(&script, format!(
+        "#!/bin/sh\necho call >> '{}'\nif [ $(wc -l < '{}') -le {failures} ]; then\n{failing}\nfi\nexec git-{pack} \"$@\"\n",
+        calls.display(), calls.display(),
+    )).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    f.repo.git.write(&["remote", "add", "origin", remote_dir.to_str().unwrap()]).unwrap();
+    let key = if pack == "receive-pack" { "remote.origin.receivepack" } else { "remote.origin.uploadpack" };
+    f.repo.git.write(&["config", key, script.to_str().unwrap()]).unwrap();
+    (remote, calls)
+}
+
+#[cfg(unix)]
+fn call_count(calls: &Path) -> usize {
+    fs::read_to_string(calls).map(|text| text.lines().count()).unwrap_or(0)
+}
+
+#[cfg(unix)]
+#[test]
+fn publishing_a_new_branch_retries_after_the_connection_drops() {
+    let f = Fixture::new();
+    f.file("a", "initial\n");
+    let initial = f.commit("initial");
+    let (remote, calls) = flaky_remote(&f, "receive-pack", 1,
+        "send-pack: unexpected disconnect while reading sideband packet");
+    f.repo.publish_branch("origin", "refs/heads/main", &AtomicBool::new(false)).unwrap();
+    assert_eq!(call_count(&calls), 2);
+    assert_eq!(remote.text(&["rev-parse", "main"]).unwrap(), initial);
+    assert_eq!(f.repo.git.text(&["rev-parse", "--abbrev-ref", "main@{upstream}"]).unwrap(), "origin/main");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_the_remote_already_has_is_not_sent_again() {
+    let f = Fixture::new();
+    f.file("a", "initial\n");
+    let initial = f.commit("initial");
+    let (remote, calls) = flaky_remote(&f, "receive-pack", 1, "fatal: the remote end hung up unexpectedly");
+    // The remote stored the commit, but the connection dropped before Gitrin heard back.
+    f.repo.git.write(&["push", remote_path(&remote).as_str(), "main"]).unwrap();
+    act(&f.repo, Action::Push {
+        remote: "origin".into(),
+        reference: "refs/heads/main".into(),
+        submodule_plan: None,
+        publish: false,
+    }).unwrap();
+    assert_eq!(call_count(&calls), 1);
+    assert_eq!(remote.text(&["rev-parse", "main"]).unwrap(), initial);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_push_is_reported_without_retrying() {
+    let f = Fixture::new();
+    f.file("a", "initial\n");
+    f.commit("initial");
+    let (remote, calls) = flaky_remote(&f, "receive-pack", 5,
+        "fatal: Authentication failed for the remote end hung up unexpectedly");
+    let error = f.repo.publish_branch("origin", "refs/heads/main", &AtomicBool::new(false)).unwrap_err();
+    assert!(error.contains("Authentication failed"), "{error}");
+    assert!(!error.contains("再試行"), "{error}");
+    assert_eq!(call_count(&calls), 1);
+    assert!(remote.text(&["rev-parse", "--verify", "main"]).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_push_retries_at_most_three_times_and_keeps_every_reason() {
+    let f = Fixture::new();
+    f.file("a", "initial\n");
+    f.commit("initial");
+    let (_, calls) = flaky_remote(&f, "receive-pack", 5, "fatal: the remote end hung up unexpectedly");
+    let error = f.repo.publish_branch("origin", "refs/heads/main", &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(call_count(&calls), 3);
+    assert!(error.contains("Push の再試行に失敗しました"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_retries_after_the_connection_drops() {
+    let f = Fixture::new();
+    f.file("a", "initial\n");
+    let initial = f.commit("initial");
+    let (remote, calls) = flaky_remote(&f, "upload-pack", 1, "fatal: early EOF");
+    f.repo.git.write(&["push", remote_path(&remote).as_str(), "main"]).unwrap();
+    act(&f.repo, Action::Fetch).unwrap();
+    assert_eq!(call_count(&calls), 2);
+    assert_eq!(f.repo.git.text(&["rev-parse", "origin/main"]).unwrap(), initial);
+}
+
+#[cfg(unix)]
+fn remote_path(remote: &Git) -> String {
+    remote.text(&["rev-parse", "--absolute-git-dir"]).unwrap()
+}

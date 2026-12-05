@@ -91,7 +91,7 @@ impl Repository {
                 });
             }
         }
-        let destination = if let Action::Merge { target, source } = &action {
+        let destination = if let Action::Merge { target, source, .. } = &action {
             self.resolve(source)?;
             let path = self.merge_worktree(target)?;
             if path != self.root {

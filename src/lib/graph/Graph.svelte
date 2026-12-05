@@ -4,7 +4,7 @@
   import * as api from '../api'
   import { openHarness } from '../ai/api'
   import { openWorktree as openInIde } from '../ide/api'
-  import type { Branch, BranchDeletionPreview, Draft, EditBranchAction, GraphLabel, RunAction, Selection, Snapshot } from '../api'
+  import type { Branch, BranchDeletionPreview, Draft, EditBranchAction, GraphLabel, MergeMethod, RunAction, Selection, Snapshot } from '../api'
   import { createHistoryEdits, type HistoryContext } from '../history/historyEdits.svelte'
   import { remoteTipKey } from '../repositoryRefs'
   import { branchNodeKey, checkoutNodeKey, graphColor, graphNodeHasKey, graphNodeKey, type GraphBounds, type GraphChanges, type GraphNode, type GraphRequest, type GraphResponse, type GraphView, type GraphViewAction } from './graph'
@@ -75,7 +75,7 @@
   let loadingLabels = $state(false)
   let locating = $state(false)
   let inspector = $state(false)
-  type SelectionOperation = { kind: 'compare' | 'merge'; source: Selection; target?: string }
+  type SelectionOperation = { kind: 'compare' | 'merge'; source: Selection; target?: string; method?: MergeMethod }
   type SquashOperation = {
     kind: 'squash'; context: HistoryContext; remoteTips: string
     candidates: Map<string, number> | null; selected: ReadonlySet<string>; preparing: boolean
@@ -84,6 +84,8 @@
   const selectionOperation = $derived(operation?.kind !== 'squash' ? operation : null)
   const squash = $derived(operation?.kind === 'squash' ? operation : null)
   const mergeSource = $derived(selectionOperation?.kind === 'merge' ? selectionOperation.source : null)
+  const mergeMethod = $derived<MergeMethod>(selectionOperation?.method ?? 'merge')
+  const openingPull = $derived(!!mergeSource && mergeMethod === 'pull_request')
   const remoteTips = $derived(remoteTipKey(snapshot.branches))
   const squashBlocked = $derived(snapshot.operation ? '進行中の操作を続行または中止してください'
     : snapshot.changes.length ? '未コミットの変更をコミットまたは Stash してください' : undefined)
@@ -849,9 +851,26 @@
   }
 
   function mergeTargetBlocked(branch: Pick<Branch, 'remote' | 'reference'> | undefined) {
+    const source = mergeSource?.kind === 'branch' ? branches.get(mergeSource.reference) : undefined
+    if (openingPull) {
+      // A pull request merges into a branch on GitHub, so only remote branches can be the base.
+      if (!branch || !branch.remote) return 'プルリクエストの取り込み先にはリモートブランチを選んでください'
+      if (source && (source.reference === branch.reference || source.upstream === branch.reference)) return '取り込み元と同じブランチです'
+      return undefined
+    }
     if (!branch) return 'マージ先にはローカルブランチを選んでください'
     if (branch.remote) return 'リモートブランチにはマージできません'
     if (mergeSource?.kind === 'branch' && mergeSource.reference === branch.reference) return 'マージ元と同じブランチです'
+    return undefined
+  }
+
+  /** Why a pull request cannot be opened from `selection`, or undefined when it can. */
+  function pullRequestBlocked(selection: Selection) {
+    if (githubCommunication === undefined) return reasons.noRemote
+    if (!githubCommunication) return reasons.offline
+    const branch = selection.kind === 'branch' ? branches.get(selection.reference) : undefined
+    if (!branch) return 'プルリクエストはブランチから作成します'
+    if (!branch.remote && !branch.upstream) return 'ブランチを Push してから作成してください'
     return undefined
   }
 
@@ -861,22 +880,31 @@
 
   function selectTarget(reference: string) {
     const branch = branches.get(reference)
-    if (selectionOperation && !busy && branch && canMergeInto(branch)) operation = { ...selectionOperation, target: reference }
+    if (selectionOperation && (!busy || openingPull) && branch && canMergeInto(branch)) operation = { ...selectionOperation, target: reference }
   }
 
   function executeMerge() {
-    if (busy || !mergeSource || !mergeTarget || !canMergeInto(mergeTarget)) return
-    const action = { kind: 'merge' as const, source: mergeSource, target: mergeTarget.reference }
+    if ((busy && !openingPull) || !mergeSource || !mergeTarget || !canMergeInto(mergeTarget)) return
+    if (mergeMethod === 'pull_request') {
+      if (mergeSource.kind !== 'branch') return
+      // Read both ends before closing the bar: closing clears the derived source and target.
+      const head = mergeSource.reference
+      const base = mergeTarget.reference
+      cancelOperation()
+      void api.openPullRequest(base, head).catch(report)
+      return
+    }
+    const action = { kind: 'merge' as const, source: mergeSource, target: mergeTarget.reference, mode: mergeMethod }
     cancelOperation()
     void run(action)
   }
 
-  function startOperation(kind: 'merge' | 'compare', source: Selection) {
+  function startOperation(kind: 'merge' | 'compare', source: Selection, method?: MergeMethod) {
     cancelSeek()
     cancelAnimationFrame(cameraFrame)
     inspector = false
     setNodes([source])
-    operation = { kind, source }
+    operation = { kind, source, method }
     viewport?.focus({ preventScroll: true })
   }
 
@@ -1123,7 +1151,16 @@
       details,
       { label: 'ここから比較', icon: 'compare', action: () => startOperation('compare', selection) },
       { label: 'ここへ移動', icon: 'move', tone: 'change', divider: true, disabled: busy && reasons.busy, action: () => move(selection) },
-      { label: 'マージ', icon: 'merge', tone: 'change', disabled: busy && reasons.busy, action: () => startOperation('merge', selection) },
+      { label: 'マージ', icon: 'merge', tone: 'change', children: [
+        { label: 'マージ', term: 'Merge', icon: 'merge', tone: 'change', disabled: busy && reasons.busy,
+          action: () => startOperation('merge', selection, 'merge') },
+        { label: '1 つのコミットにまとめてマージ', term: 'Squash', icon: 'merge', tone: 'change', disabled: busy && reasons.busy,
+          action: () => startOperation('merge', selection, 'squash') },
+        { label: 'リベースしてマージ', term: 'Rebase', icon: 'merge', tone: 'change', disabled: busy && reasons.busy,
+          action: () => startOperation('merge', selection, 'rebase') },
+        { label: 'プルリクエストを作成', term: 'Pull request · GitHub で開く', icon: 'external', divider: true,
+          disabled: pullRequestBlocked(selection), action: () => startOperation('merge', selection, 'pull_request') },
+      ] },
       { label: branch?.remote ? 'ローカルブランチを作成' : 'ここからブランチを作成', icon: 'branch', tone: 'add', disabled: busy && reasons.busy, action: async () => {
         const name = branch?.remote
           ? await askText(branch.name + ' を追跡するローカルブランチ名', branch.name.slice(branch.name.indexOf('/') + 1))
@@ -1342,7 +1379,7 @@
       squashCount={squash.selected.size} squashAvailable={squash.candidates?.size} {squashReady} />
   {:else if selectionOperation}
     <GraphOperationBar kind={selectionOperation.kind} source={selectionOperation.source} target={mergeTarget} {candidates} {commitTitle} {copyText}
-      {selectTarget} cancel={cancelOperation} execute={executeMerge} busy={busy && reasons.busy} />
+      method={mergeMethod} {selectTarget} cancel={cancelOperation} execute={executeMerge} busy={!openingPull && busy && reasons.busy} />
   {/if}
   <div class="graph-canvas-region">
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -1424,7 +1461,7 @@
                   aria-haspopup={operation ? undefined : 'menu'} aria-pressed={pressed}
                   {...unavailable(squash ? reasonOf(!oid && 'まとめられるのはコミットだけです', !squash.candidates && 'まとめられるコミットを確認中です',
                       !!oid && !squash.candidates?.has(oid) && 'このコミットはまとめる対象にできません', busy && reasons.busy, squash.preparing && reasons.working)
-                    : mergeSource ? reasonOf(mergeTargetBlocked(branch), busy && reasons.busy)
+                    : mergeSource ? reasonOf(mergeTargetBlocked(branch), !openingPull && busy && reasons.busy)
                     : !!operation && node.githubOnly && 'GitHub にだけあるコミットは選べません')}
                   onclick={event => clickNode(event, selection)}
                   oncontextmenu={event => showMenu(event, selection)} onkeydown={event => keyboardMenu(event, selection)}>

@@ -13,7 +13,9 @@
     /** Why the item cannot be chosen right now; shown when the grayed-out item is hovered. */
     disabled?: Reason
     divider?: boolean
-    action: () => unknown
+    /** Items of a cascading menu that opens beside this item; `action` is not used. */
+    children?: MenuItem[]
+    action?: () => unknown
   }
 
   /** The search field label for a menu. Long lists always get one, so they render only the rows in view. */
@@ -31,12 +33,19 @@
   import { textInputAttributes } from './textInputAttributes'
   import { unavailable } from './unavailable'
   import VirtualList from './VirtualList.svelte'
+  import MenuPanel from './MenuPanel.svelte'
   import { filterByText } from './textFilter'
-  let { items, title, close, point, anchor, anchorEdge = 'left', search: requestedSearch }: {
+  let { items, title, close, point, anchor, anchorEdge = 'left', search: requestedSearch, side = false, finish, autofocus = true, hover }: {
     items: MenuItem[]; title?: string; close: (restore?: boolean) => void
     point?: { x: number; y: number }; anchor?: HTMLElement
     anchorEdge?: 'left' | 'right'
     search?: string
+    /** Open beside the anchor as a cascading menu. */
+    side?: boolean
+    /** Closes every level after an item is chosen in a cascading menu. */
+    finish?: () => void
+    autofocus?: boolean
+    hover?: () => void
   } = $props()
   let panel: HTMLDivElement
   let left = $state(0)
@@ -55,9 +64,22 @@
   // Moving the cursor scrolls its row into view, so the active option is always rendered.
   const activeOption = $derived(cursor >= 0 ? `${listId}-${cursor}` : undefined)
   const copyItem = $derived(items.find(item => item.copy && !item.disabled))
-  function buttons() { return Array.from(panel.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')) }
+  function buttons() { return Array.from(panel.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)')) }
+  function placeSide(rect: DOMRect) {
+    // Overlap the parent's padding so the pointer crosses no gap; flip left at the window edge.
+    const width = panel.offsetWidth
+    const height = panel.offsetHeight
+    const gap = 3
+    const opensLeft = rect.right + gap + width > window.innerWidth - 8 && rect.left - gap - width >= 8
+    const x = opensLeft ? rect.left - gap : rect.right + gap
+    left = opensLeft ? x - width : Math.max(8, Math.min(x, window.innerWidth - width - 8))
+    top = Math.max(8, Math.min(rect.top - 5, window.innerHeight - height - 8))
+    origin = `${x - left}px ${rect.top + rect.height / 2 - top}px`
+    placed = true
+  }
   function place() {
     const rect = anchor?.getBoundingClientRect()
+    if (side && rect) { placeSide(rect); return }
     const x = point?.x ?? rect?.[anchorEdge] ?? 0
     const y = point?.y ?? (rect?.bottom ?? 0) + 6
     const height = panel.offsetHeight
@@ -72,19 +94,61 @@
   onMount(() => {
     place()
     const initial = input ?? buttons().find(button => button.getAttribute('aria-checked') === 'true') ?? buttons()[0] ?? panel
-    initial.focus({ preventScroll: true })
+    if (autofocus) initial.focus({ preventScroll: true })
     // Filtering, or items changing while open, can resize the panel; keep it placed in the window.
     const observer = new ResizeObserver(place)
     observer.observe(panel)
-    return () => observer.disconnect()
+    return () => { observer.disconnect(); clearTimeout(hoverTimer) }
   })
   function outside(event: PointerEvent) {
-    if (!panel.inert && event.target instanceof Node && !panel.contains(event.target) && !anchor?.contains(event.target)) close(false)
+    if (!panel.inert && event.target instanceof Node && !panel.contains(event.target) && !anchor?.contains(event.target)
+      && !submenuHost?.contains(event.target)) close(false)
   }
-  function pick(item: MenuItem) {
+
+  // Cascading menu: hovering a parent item opens its children beside it after
+  // a short pause, so a pointer passing over the row does not flash a menu.
+  let submenu = $state.raw<{ item: MenuItem; anchor: HTMLButtonElement; focus: boolean } | null>(null)
+  let submenuHost = $state<HTMLDivElement>()
+  let hoverTimer = 0
+  const hoverDelay = 120
+  function focusSubmenu() {
+    submenuHost?.querySelector<HTMLButtonElement>('.menu-panel > button:not(:disabled)')?.focus({ preventScroll: true })
+  }
+  function openSubmenu(item: MenuItem, anchor: HTMLButtonElement, focus: boolean) {
+    clearTimeout(hoverTimer)
+    if (submenu?.item === item) { if (focus) focusSubmenu(); return }
+    submenu = { item, anchor, focus }
+  }
+  function closeSubmenu(restore = false) {
+    clearTimeout(hoverTimer)
+    const anchor = submenu?.anchor
+    submenu = null
+    if (restore) anchor?.focus({ preventScroll: true })
+  }
+  function hoverRow(item: MenuItem, button: HTMLButtonElement) {
+    clearTimeout(hoverTimer)
+    if (submenu?.item === item) return
+    if (!item.children && !submenu) return
+    hoverTimer = window.setTimeout(() => {
+      if (item.children && !item.disabled) openSubmenu(item, button, false)
+      else closeSubmenu()
+    }, hoverDelay)
+  }
+  function rowKeys(event: KeyboardEvent, item: MenuItem) {
+    if (!item.children || item.disabled || event.key !== 'ArrowRight') return
+    event.preventDefault()
+    event.stopPropagation()
+    openSubmenu(item, event.currentTarget as HTMLButtonElement, true)
+  }
+
+  function pick(item: MenuItem, button?: HTMLButtonElement) {
     if (item.disabled) return
-    close(true)
-    void item.action()
+    if (item.children) {
+      if (button) openSubmenu(item, button, true)
+      return
+    }
+    ;(finish ?? close)(true)
+    void item.action?.()
   }
   function filter(event: Event & { currentTarget: HTMLInputElement }) {
     query = event.currentTarget.value
@@ -116,10 +180,10 @@
     if (event.isComposing || event.keyCode === 229) return
     if (copyItem && copyShortcut(event)) {
       event.preventDefault()
-      void copyItem.action()
+      void copyItem.action?.()
       return
     }
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return }
+    if (event.key === 'Escape' || (side && event.key === 'ArrowLeft')) { event.preventDefault(); event.stopPropagation(); close(true); return }
     if (event.key === 'Tab') { close(false); return }
     if (search) { searchKeys(event); return }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
@@ -134,7 +198,7 @@
 </script>
 
 <svelte:window onpointerdown={outside} onresize={place} />
-<div class="menu-panel" class:search-panel={!!search} role={search ? 'group' : 'menu'} aria-label={title ?? '操作'} tabindex="-1" bind:this={panel} onkeydown={keys}
+<div class="menu-panel" class:search-panel={!!search} role={search ? 'group' : 'menu'} onpointerenter={hover} aria-label={title ?? '操作'} tabindex="-1" bind:this={panel} onkeydown={keys}
   data-copy-value={copyItem?.copy?.value} data-copy-label={copyItem?.copy?.label}
   transition:scaleOverlay|global
   onintrostart={() => { panel.inert = false }} onoutrostart={() => { panel.inert = true }}
@@ -146,8 +210,11 @@
       id={index !== undefined ? `${listId}-${index}` : undefined} tabindex={index !== undefined ? -1 : undefined}
       class:cursor={index !== undefined && cursor === index}
       aria-keyshortcuts={item.copy ? copyCommand.aria : undefined}
-      class={item.tone ? 'tone-' + item.tone : undefined} data-tooltip={item.title} {...unavailable(item.disabled)}
-      oncontextmenu={event => { if (item.context) { event.preventDefault(); item.context(event) } }} onclick={() => pick(item)}>
+      aria-haspopup={item.children ? 'menu' : undefined} aria-expanded={item.children ? submenu?.item === item : undefined}
+      class={item.tone ? 'tone-' + item.tone : undefined} class:open={!!item.children && submenu?.item === item}
+      data-tooltip={item.title} {...unavailable(item.disabled)}
+      onpointerenter={event => hoverRow(item, event.currentTarget)} onkeydown={event => rowKeys(event, item)}
+      oncontextmenu={event => { if (item.context) { event.preventDefault(); item.context(event) } }} onclick={event => pick(item, event.currentTarget)}>
       {#if item.icon}<Icon name={item.icon} />{/if}
       <span class="menu-label">
         <span>{item.label}</span>
@@ -155,6 +222,7 @@
       </span>
       {#if item.copy}<kbd class="shortcut" aria-hidden="true">{copyCommand.label}</kbd>{/if}
       {#if item.checked}<Icon name="check" size={14} />{/if}
+      {#if item.children}<span class="submenu-mark"><Icon name="right" size={14} /></span>{/if}
     </button>
   {/snippet}
   {#snippet result(item: MenuItem, index: number)}{@render row(item, index)}{/snippet}
@@ -173,8 +241,20 @@
     {/each}
   {/if}
 </div>
+<!-- A sibling of the panel, so the parent's scroll and scale do not move the cascading menu. -->
+<div class="submenu-host" bind:this={submenuHost}>
+  {#if submenu?.item.children}
+    {#key submenu.item}
+      <MenuPanel items={submenu.item.children} anchor={submenu.anchor} side autofocus={submenu.focus}
+        close={closeSubmenu} finish={() => (finish ?? close)(true)} hover={() => clearTimeout(hoverTimer)} />
+    {/key}
+  {/if}
+</div>
 
 <style>
+  .submenu-host { display: contents; }
+  .submenu-mark { flex: none !important; display: grid; place-items: center; margin-left: 8px; color: var(--muted); }
+  .menu-panel button.open:not(:disabled) { background: #333; }
   .menu-label { display: grid; gap: 2px; min-width: 0; }
   .menu-label small { color: var(--muted); font-size: 10px; font-weight: 400; line-height: 1.2;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -138,25 +138,74 @@ pub fn remote_url(repo: &Repository) -> Result<Option<String>> {
     Ok(base)
 }
 
+/// The GitHub repository URL and branch name a branch refers to. A local
+/// branch uses its upstream, because only pushed branches exist on GitHub.
+fn github_branch(repo: &Repository, reference: &str) -> Result<(String, String)> {
+    let mut branch = repo.find_branch(reference)?;
+    if !branch.remote {
+        let upstream = branch
+            .upstream
+            .clone()
+            .ok_or_else(|| format!("{} を Push してから選んでください", branch.name))?;
+        branch = repo
+            .branches()?
+            .into_iter()
+            .find(|item| item.remote && (item.reference == upstream || item.name == upstream))
+            .ok_or_else(|| format!("{} の追跡先が見つかりません", branch.name))?;
+    }
+    let remotes = repo.remotes()?;
+    let (remote, name) = remotes
+        .iter()
+        .filter_map(|remote| {
+            let suffix = branch.name.strip_prefix(remote.as_str())?.strip_prefix('/')?;
+            Some((remote.as_str(), suffix))
+        })
+        .max_by_key(|(remote, _)| remote.len())
+        .ok_or("ブランチのリモートが見つかりません")?;
+    let base = named_remote_url(repo, remote)
+        .ok_or("このブランチのリモートは GitHub ではありません")?;
+    Ok((base, name.to_owned()))
+}
+
+/// The page that opens a pull request from `head` into `base`. A head on
+/// another GitHub repository (a fork) is named with its owner.
+fn pull_request_url(repo: &Repository, base: &str, head: &str) -> Result<String> {
+    let (base_url, base_name) = github_branch(repo, base)?;
+    let (head_url, head_name) = github_branch(repo, head)?;
+    let head = if head_url == base_url {
+        encode_ref(&head_name, false)
+    } else {
+        let owner = head_url
+            .trim_start_matches("https://github.com/")
+            .split('/')
+            .next()
+            .unwrap_or_default();
+        format!("{}:{}", encode_ref(owner, false), encode_ref(&head_name, false))
+    };
+    if head_url == base_url && head_name == base_name {
+        return Err("取り込み元と取り込み先が同じブランチです".into());
+    }
+    Ok(format!(
+        "{base_url}/compare/{}...{head}?expand=1",
+        encode_ref(&base_name, false)
+    ))
+}
+
 pub fn external_url(repo: &Repository, kind: &str, argument: Option<&str>) -> Result<String> {
     if kind == "branch" {
         let reference = argument.ok_or("リモートブランチを選択してください")?;
-        let branch = repo.find_branch(reference)?;
-        if !branch.remote {
+        if !repo.find_branch(reference)?.remote {
             return Err("リモートブランチを選択してください".into());
         }
-        let remotes = repo.remotes()?;
-        let (remote, name) = remotes
-            .iter()
-            .filter_map(|remote| {
-                let suffix = branch.name.strip_prefix(remote.as_str())?.strip_prefix('/')?;
-                Some((remote.as_str(), suffix))
-            })
-            .max_by_key(|(remote, _)| remote.len())
-            .ok_or("ブランチのリモートが見つかりません")?;
-        let base = named_remote_url(repo, remote)
-            .ok_or("このブランチのリモートは GitHub ではありません")?;
-        return Ok(format!("{base}/tree/{}", encode_ref(name, true)));
+        let (base, name) = github_branch(repo, reference)?;
+        return Ok(format!("{base}/tree/{}", encode_ref(&name, true)));
+    }
+    if kind == "pull_request" {
+        // The argument is the base reference and the head reference on separate lines.
+        let (base, head) = argument
+            .and_then(|value| value.split_once('\n'))
+            .ok_or("取り込み元と取り込み先のブランチを選択してください")?;
+        return pull_request_url(repo, base, head);
     }
 
     let base = remote_url(repo)?.ok_or("GitHub のリモートが見つかりません")?;
@@ -360,6 +409,37 @@ mod tests {
         );
         assert!(external_url(&repo, "branch", Some(local)).is_err());
         assert!(external_url(&repo, "branch", repo.branch().as_deref()).is_err());
+    }
+
+    #[test]
+    fn pull_request_link_uses_pushed_branches_and_names_the_fork_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = gitrin_core::init(dir.path()).unwrap();
+        repo.git
+            .write(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "--allow-empty", "--no-gpg-sign", "-m", "initial"])
+            .unwrap();
+        repo.git.write(&["remote", "add", "origin", "https://github.com/example/project.git"]).unwrap();
+        repo.git.write(&["remote", "add", "fork", "git@github.com:someone/project.git"]).unwrap();
+        for reference in ["refs/remotes/origin/main", "refs/remotes/origin/feature/a", "refs/remotes/fork/fix"] {
+            repo.git.write(&["update-ref", reference, "HEAD"]).unwrap();
+        }
+        repo.git.write(&["branch", "feature"]).unwrap();
+        repo.git.write(&["branch", "unpushed"]).unwrap();
+        repo.git.write(&["config", "branch.feature.remote", "origin"]).unwrap();
+        repo.git.write(&["config", "branch.feature.merge", "refs/heads/feature/a"]).unwrap();
+        let link = |base: &str, head: &str| external_url(&repo, "pull_request", Some(&format!("{base}\n{head}")));
+
+        assert_eq!(
+            link("refs/remotes/origin/main", "refs/heads/feature").unwrap(),
+            "https://github.com/example/project/compare/main...feature%2Fa?expand=1"
+        );
+        assert_eq!(
+            link("refs/remotes/origin/main", "refs/remotes/fork/fix").unwrap(),
+            "https://github.com/example/project/compare/main...someone:fix?expand=1"
+        );
+        assert!(link("refs/remotes/origin/main", "refs/heads/unpushed").is_err());
+        assert!(link("refs/remotes/origin/feature/a", "refs/heads/feature").is_err());
     }
 
     #[test]

@@ -133,7 +133,7 @@ export type Action =
   | { kind: 'revert_through'; oid: string; expected: HistoryTarget }
   | ({ kind: 'squash'; commits: string[]; expected: HistoryTarget } & Draft)
   | { kind: 'move'; selection: Selection; create_tracking: boolean }
-  | { kind: 'merge'; source: Selection; target: string }
+  | { kind: 'merge'; source: Selection; target: string; mode: MergeMode }
   | { kind: 'create_branch'; name: string; start: Selection | null }
   | EditBranchAction
   | { kind: 'delete_branch'; branch: string; preview: string }
@@ -150,6 +150,11 @@ export type Action =
   | { kind: 'conflict_file'; file: Change; head: string | null; action: ConflictFileAction; expected_changes?: string }
   | { kind: 'accept_all_conflicts'; head: string | null; expected_changes: string; incoming: boolean; directory?: string }
   | { kind: 'reopen_conflict'; path: string; head: string | null }
+
+/** How a merge records the source history on the target branch. */
+export type MergeMode = 'merge' | 'squash' | 'rebase'
+/** A merge run locally, or a pull request opened on GitHub. */
+export type MergeMethod = MergeMode | 'pull_request'
 
 export type RunAction = (action: Action, onError?: (error: string) => void) => Promise<boolean>
 
@@ -214,8 +219,10 @@ export const pickFolder = (start: string | null) => invoke<string | null>('pick_
 export const openWorkspace = (path: string, mode: 'open' | 'clone' | 'init', remote?: string, recursive = false) =>
   invoke<void>('open_workspace', { path, mode, remote, recursive })
 export const workspaceNeedsInit = (path: string) => invoke<boolean>('workspace_needs_init', { path })
-export const external = (kind: 'repo' | 'pr' | 'branch' | 'commit' | 'editor' | 'reveal', argument?: string) =>
+export const external = (kind: 'repo' | 'pr' | 'pull_request' | 'branch' | 'commit' | 'editor' | 'reveal', argument?: string) =>
   invoke<void>('open_external', { kind, argument })
+/** Open GitHub's page for a pull request from `head` into `base` (branch references). */
+export const openPullRequest = (base: string, head: string) => external('pull_request', base + '\n' + head)
 
 export const shortRef = (reference: string | null) => reference?.replace(/^refs\/(heads|remotes)\//, '') ?? ''
 export const basename = (path: string) => path.split(/[/\\]/).filter(Boolean).at(-1) ?? path

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Branch, Selection } from '../api'
+  import type { Branch, MergeMethod, Selection } from '../api'
   import type { CopyText } from '../clipboard'
   import RevisionPair from '../commits/RevisionPair.svelte'
   import Dropdown from '../ui/Dropdown.svelte'
@@ -7,9 +7,9 @@
   import { reasonOf, unavailable, type Reason } from '../ui/unavailable'
   import { fadeView } from '../ui/motion'
 
-  let { kind, source, target, commitTitle, copyText, candidates = [], selectTarget, cancel, execute, busy,
+  let { kind, method = 'merge', source, target, commitTitle, copyText, candidates = [], selectTarget, cancel, execute, busy,
     squashCount = 0, squashAvailable, squashReady = false }: {
-    kind: 'merge' | 'compare' | 'squash'; source?: Selection; target?: Branch
+    kind: 'merge' | 'compare' | 'squash'; method?: MergeMethod; source?: Selection; target?: Branch
     copyText: CopyText
     commitTitle?: (oid: string) => string | undefined
     candidates?: Branch[]; selectTarget?: (reference: string) => void
@@ -18,15 +18,23 @@
   } = $props()
   const merging = $derived(kind === 'merge')
   const squashing = $derived(kind === 'squash')
-  const title = $derived(merging ? 'マージ' : squashing ? 'コミットをまとめる' : '変更を比較')
+  const pull = $derived(merging && method === 'pull_request')
+  const methods: Record<MergeMethod, { title: string; run: string }> = {
+    merge: { title: 'マージ', run: 'マージを実行' },
+    squash: { title: '1 つのコミットにまとめてマージ', run: 'まとめてマージ' },
+    rebase: { title: 'リベースしてマージ', run: 'リベースしてマージ' },
+    pull_request: { title: 'プルリクエストを作成', run: 'GitHub で作成' },
+  }
+  const title = $derived(merging ? methods[method].title : squashing ? 'コミットをまとめる' : '変更を比較')
+  const branchKind = $derived(pull ? 'リモートブランチ' : 'ブランチ')
 </script>
 
-<section class="bar" class:editing={merging || squashing} transition:fadeView aria-label={title}>
+<section class="bar" class:editing={(merging && !pull) || squashing} transition:fadeView aria-label={title}>
   <div class="heading">
-    <span class="emblem"><Icon name={squashing ? 'merge' : kind} size={19} /></span>
+    <span class="emblem"><Icon name={pull ? 'external' : squashing ? 'merge' : kind} size={19} /></span>
     <div><h2>{title}</h2>
       <p aria-live="polite">{merging
-        ? !candidates.length ? '取り込み先の候補がありません' : target ? '取り込み先を確認して実行' : 'グラフか一覧から取り込み先を選択'
+        ? !candidates.length ? '取り込み先の候補がありません' : target ? '取り込み先を確認して実行' : `グラフか一覧から取り込み先の${branchKind}を選択`
         : squashing
         ? squashAvailable === undefined ? '候補を確認中…'
           : !squashAvailable ? 'まとめられるコミットがありません'
@@ -44,7 +52,7 @@
   {/if}
   <div class="actions">
     {#if merging}
-      <button class="primary tone-change" {...unavailable(busy, !target && '取り込み先のブランチを選んでください')} onclick={execute}><Icon name="merge" size={15} />マージを実行</button>
+      <button class="primary" class:tone-change={!pull} {...unavailable(busy, !target && `取り込み先の${branchKind}を選んでください`)} onclick={execute}><Icon name={pull ? 'external' : 'merge'} size={15} />{methods[method].run}</button>
     {:else if squashing}
       <button class="primary tone-change" {...unavailable(busy, !squashReady && '連続する 2 件以上のコミットを選んでください')} onclick={execute}>まとめる</button>
     {/if}
@@ -54,7 +62,7 @@
 
 {#snippet branchPicker()}
   <div class="branch-picker">
-    <Dropdown icon="branch" title="取り込み先のローカルブランチ" label={target?.name ?? 'ブランチを選択'}
+    <Dropdown icon="branch" title={pull ? '取り込み先のリモートブランチ' : '取り込み先のローカルブランチ'} label={target?.name ?? branchKind + 'を選択'}
       search="ブランチを検索" disabled={reasonOf(busy, !candidates.length && '取り込み先の候補がありません')} items={candidates.map(branch => ({ label: branch.name,
         checked: branch.reference === target?.reference, action: () => selectTarget?.(branch.reference) }))} />
   </div>

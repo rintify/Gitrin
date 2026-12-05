@@ -32,6 +32,40 @@ impl Repository {
             .unwrap_or_else(|| self.root.clone()))
     }
 
+    /// Bring `source` into the checked-out branch. Conflicts stop in the
+    /// matching Git operation so Changes can continue or abort it.
+    fn merge_into_head(&self, source: &str, mode: MergeMode) -> Result<()> {
+        match mode {
+            MergeMode::Merge => {
+                self.git.write(&["merge", "--no-edit", "--no-autostash", source])?;
+            }
+            MergeMode::Squash => {
+                self.git.write(&["merge", "--squash", "--no-autostash", source])?;
+                if self.git.write(&["diff", "--cached", "--quiet"]).is_err() {
+                    // SQUASH_MSG lists the combined commits as Git's default message.
+                    self.git.write(&["-c", "core.editor=true", "commit", "--no-edit"])?;
+                }
+            }
+            MergeMode::Rebase => {
+                let head = self.head().ok_or("取り込み先のコミットがありません")?;
+                if self.git.write(&["merge-base", "--is-ancestor", &head, source]).is_ok() {
+                    self.git.write(&["merge", "--ff-only", "--no-autostash", source])?;
+                    return Ok(());
+                }
+                let range = format!("{head}..{source}");
+                let commits = self.git.text(&["rev-list", "--reverse", "--no-merges", &range])?;
+                let commits: Vec<&str> = commits.lines().filter(|line| !line.is_empty()).collect();
+                if commits.is_empty() {
+                    return Ok(());
+                }
+                let mut args = vec!["-c", "core.editor=true", "cherry-pick"];
+                args.extend(commits);
+                self.git.write(&args)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn apply_action(
         &self,
         action: Action,
@@ -259,7 +293,7 @@ impl Repository {
                     }
                 }
             }
-            Action::Merge { source, target } => {
+            Action::Merge { source, target, mode } => {
                 let selection = self.resolve(&source)?;
                 let branch = self.local_branch(&target)?;
                 let worktree = self.merge_worktree(&target)?;
@@ -268,8 +302,7 @@ impl Repository {
                 if repo.branch().as_deref() != Some(&target) {
                     repo.git.write(&["switch", "--no-recurse-submodules", "--no-overwrite-ignore", "--no-guess", &branch.name])?;
                 }
-                repo.git
-                    .write(&["merge", "--no-edit", "--no-autostash", &selection])?;
+                repo.merge_into_head(&selection, mode)?;
             }
             Action::CreateBranch { name, start } => {
                 self.idle()?;

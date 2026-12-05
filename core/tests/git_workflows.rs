@@ -1,6 +1,6 @@
 use gitrin_core::{
     git::{decode, Git},
-    model::{Action, BranchTrackingEdit, ConflictFileAction, ConflictSide, DiffSource, Draft, HistoryTarget, OperationOutcome, Search, Selection},
+    model::{Action, BranchTrackingEdit, MergeMode, ConflictFileAction, ConflictSide, DiffSource, Draft, HistoryTarget, OperationOutcome, Search, Selection},
     Repository,
 };
 use std::{fs, path::Path, sync::atomic::AtomicBool};
@@ -1204,6 +1204,7 @@ fn successful_merge_updates_the_linked_worktree_without_requesting_its_window() 
         Action::Merge {
             source: Selection::Commit { oid: source.clone() },
             target: "refs/heads/feature".into(),
+            mode: MergeMode::Merge,
         },
     ).unwrap();
 
@@ -1230,6 +1231,7 @@ fn merge_targets_the_linked_worktree_and_resolves_each_block() {
         Action::Merge {
             source: Selection::Commit { oid: from.clone() },
             target: "refs/heads/feature".into(),
+            mode: MergeMode::Merge,
         },
     ).unwrap();
     assert_eq!(result.outcome, OperationOutcome::Conflicts);
@@ -1248,7 +1250,8 @@ fn merge_targets_the_linked_worktree_and_resolves_each_block() {
         &f.repo,
         Action::Merge {
             source: Selection::Commit { oid: from.clone() },
-            target: "refs/heads/feature".into()
+            target: "refs/heads/feature".into(),
+            mode: MergeMode::Merge,
         }
         ).unwrap().outcome,
         OperationOutcome::Conflicts,
@@ -2187,6 +2190,7 @@ fn branch_operations_and_cherry_pick_keep_other_worktrees_usable() {
                 reference: "refs/heads/renamed".into(),
             },
             target: "refs/heads/main".into(),
+            mode: MergeMode::Merge,
         },
     )
     .unwrap();
@@ -2567,7 +2571,7 @@ fn conflict_choices_survive_staging_reopen_and_reverse_order() {
     f.repo.git.write(&["switch", "main"]).unwrap();
     f.file("a", &content("ours1", "ours2"));
     f.commit("main");
-    let merge = Action::Merge { source: Selection::Branch { reference: "refs/heads/topic".into() }, target: "refs/heads/main".into() };
+    let merge = Action::Merge { source: Selection::Branch { reference: "refs/heads/topic".into() }, target: "refs/heads/main".into(), mode: MergeMode::Merge };
     let result = f.repo.run_operation(merge, Some(auto_plan(&f.repo)), &AtomicBool::new(false)).unwrap();
     assert_eq!(result.outcome, OperationOutcome::Conflicts);
     let view = || f.repo.conflict_view("a").unwrap().unwrap();
@@ -2665,7 +2669,7 @@ fn other_worktree_keeps_its_own_commit_plan() {
     let plan = auto_plan(&f.repo);
     let head = f.repo.head();
     let target = "refs/heads/other".to_string();
-    let merge = Action::Merge { source: Selection::Branch { reference: "refs/heads/main".into() }, target: target.clone() };
+    let merge = Action::Merge { source: Selection::Branch { reference: "refs/heads/main".into() }, target: target.clone(), mode: MergeMode::Merge };
     let result = f.repo.run_operation(merge, Some(plan.clone()), &AtomicBool::new(false)).unwrap();
     assert!(matches!(result.outcome, OperationOutcome::Organize { target: Some(path), .. } if Path::new(&path) == other.root));
     let result = f.repo.run_operation(Action::Move { selection: Selection::Branch { reference: target }, create_tracking: false },
@@ -2782,7 +2786,7 @@ fn binary_adoption_and_modify_delete_stage_the_chosen_file() {
     f.file("binary", "a\0local");
     f.commit("main");
     let result = f.repo.run_operation(Action::Merge { source: Selection::Branch { reference: "refs/heads/topic".into() },
-        target: "refs/heads/main".into() }, Some(auto_plan(&f.repo)), &AtomicBool::new(false)).unwrap();
+        target: "refs/heads/main".into(), mode: MergeMode::Merge }, Some(auto_plan(&f.repo)), &AtomicBool::new(false)).unwrap();
     assert_eq!(result.outcome, gitrin_core::model::OperationOutcome::Conflicts);
     f.file("binary", "a\0manual");
     let binary = f.repo.status().unwrap().into_iter().find(|file| file.path == "binary").unwrap();
@@ -2995,7 +2999,7 @@ fn detached_autosave_gets_a_branch_before_merge_switches_to_its_target() {
     f.repo.git.write(&["switch", "--detach", &base]).unwrap();
     f.file("pending", "work to keep\n");
     let merge = |plan| f.repo.run_operation(
-        Action::Merge { source: Selection::Commit { oid: source.clone() }, target: "refs/heads/target".into() },
+        Action::Merge { source: Selection::Commit { oid: source.clone() }, target: "refs/heads/target".into(), mode: MergeMode::Merge },
         Some(plan), &AtomicBool::new(false),
     ).unwrap();
 
@@ -3557,4 +3561,66 @@ fn discarding_conflicts_restores_head_files_and_removes_files_missing_from_head(
 
     assert_eq!(fs::read_to_string(f.repo.root.join("kept")).unwrap(), "current\n");
     assert!(!f.repo.root.join("removed").exists());
+}
+
+fn diverged_topic(f: &Fixture) -> (String, String) {
+    f.file("base", "base\n");
+    f.commit("base");
+    f.repo.git.write(&["switch", "-c", "topic"]).unwrap();
+    f.file("one", "one\n");
+    f.commit("one");
+    f.file("two", "two\n");
+    let topic = f.commit("two");
+    f.repo.git.write(&["switch", "main"]).unwrap();
+    f.file("main", "main\n");
+    let main = f.commit("main");
+    (main, topic)
+}
+
+fn merge(f: &Fixture, mode: MergeMode) {
+    act_with_plan(&f.repo, Action::Merge {
+        source: Selection::Branch { reference: "refs/heads/topic".into() },
+        target: "refs/heads/main".into(),
+        mode,
+    }).unwrap();
+}
+
+#[test]
+fn squash_merge_adds_one_commit_with_all_source_changes() {
+    let f = Fixture::new();
+    let (main, topic) = diverged_topic(&f);
+    merge(&f, MergeMode::Squash);
+    let head = f.repo.head().unwrap();
+    assert_eq!(f.repo.git.text(&["rev-parse", "HEAD^@"]).unwrap(), main);
+    assert!(f.repo.git.write(&["merge-base", "--is-ancestor", &topic, &head]).is_err());
+    assert_eq!(f.repo.git.text(&["show", "HEAD:two"]).unwrap(), "two");
+    assert_eq!(f.repo.git.text(&["show", "HEAD:one"]).unwrap(), "one");
+    assert!(f.repo.status().unwrap().is_empty());
+    assert_eq!(f.repo.operation(), None);
+}
+
+#[test]
+fn rebase_merge_replays_source_commits_without_a_merge_commit() {
+    let f = Fixture::new();
+    let (main, topic) = diverged_topic(&f);
+    merge(&f, MergeMode::Rebase);
+    let titles = f.repo.git.text(&["log", "--format=%s", "-3"]).unwrap();
+    assert_eq!(titles, "two\none\nmain");
+    assert_eq!(f.repo.git.text(&["rev-parse", "HEAD~2"]).unwrap(), main);
+    assert_eq!(f.repo.git.text(&["rev-list", "--merges", "--count", "HEAD"]).unwrap(), "0");
+    assert_eq!(f.repo.git.text(&["rev-parse", "refs/heads/topic"]).unwrap(), topic);
+    assert!(f.repo.status().unwrap().is_empty());
+}
+
+#[test]
+fn rebase_merge_fast_forwards_when_the_target_has_no_new_commits() {
+    let f = Fixture::new();
+    f.file("base", "base\n");
+    f.commit("base");
+    f.repo.git.write(&["switch", "-c", "topic"]).unwrap();
+    f.file("one", "one\n");
+    let topic = f.commit("one");
+    f.repo.git.write(&["switch", "main"]).unwrap();
+    merge(&f, MergeMode::Rebase);
+    assert_eq!(f.repo.head().unwrap(), topic);
 }

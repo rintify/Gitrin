@@ -203,6 +203,19 @@ pub struct BranchTrackingEdit {
     pub upstream: Option<String>,
 }
 
+/// How a merge brings the source history into the target branch.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeMode {
+    /// Record a merge commit, or fast-forward when Git does by default.
+    #[default]
+    Merge,
+    /// Apply all source changes as one new commit on the target.
+    Squash,
+    /// Replay the source commits on top of the target without a merge commit.
+    Rebase,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
@@ -268,6 +281,8 @@ pub enum Action {
     Merge {
         source: Selection,
         target: String,
+        #[serde(default)]
+        mode: MergeMode,
     },
     CreateBranch {
         name: String,

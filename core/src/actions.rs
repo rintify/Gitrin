@@ -2,6 +2,7 @@ mod commits;
 mod commit_new_branch;
 mod conflicts;
 mod discard;
+mod ignore;
 mod index;
 mod revert_range;
 mod sync;
@@ -134,6 +135,12 @@ impl Repository {
             }
             Action::ResetTracking { root, directory } => {
                 self.reset_tracking(&root, check_directory(directory.as_deref())?)?
+            }
+            Action::IgnorePath { root, path } => {
+                if path.ends_with('/') {
+                    check_directory(Some(&path))?;
+                }
+                self.ignore_path(&root, &path)?
             }
             Action::Commit {
                 title,

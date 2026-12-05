@@ -3759,3 +3759,36 @@ fn fetch_retries_after_the_connection_drops() {
 fn remote_path(remote: &Git) -> String {
     remote.text(&["rev-parse", "--absolute-git-dir"]).unwrap()
 }
+
+#[test]
+fn ignore_path_untracks_and_appends_an_anchored_rule() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.repo.root.join("build/out")).unwrap();
+    f.file("build/out/a.bin", "a\n");
+    f.file("notes [1].txt", "keep\n");
+    f.file("nested.txt", "nested\n");
+    f.file(".gitignore", "*.tmp");
+    f.commit("initial");
+    f.file("notes [1].txt", "edited\n");
+    f.file("local.env", "secret\n");
+    let root = f.repo.root.to_str().unwrap().to_string();
+    let ignore = |path: &str| act(&f.repo, Action::IgnorePath { root: root.clone(), path: path.into() });
+
+    ignore("notes [1].txt").unwrap();
+    ignore("build/").unwrap();
+    ignore("local.env").unwrap();
+    ignore("local.env").unwrap();
+    assert!(ignore("../outside/").is_err());
+
+    assert_eq!(
+        fs::read_to_string(f.repo.root.join(".gitignore")).unwrap(),
+        "*.tmp\n/notes \\[1].txt\n/build/\n/local.env\n"
+    );
+    assert_eq!(f.repo.git.text(&["ls-files"]).unwrap(), ".gitignore\nnested.txt");
+    assert_eq!(fs::read_to_string(f.repo.root.join("notes [1].txt")).unwrap(), "edited\n");
+    assert!(f.repo.root.join("build/out/a.bin").exists());
+    assert_eq!(
+        f.repo.git.text(&["status", "--porcelain", "--untracked-files=all"]).unwrap(),
+        " M .gitignore\nD  build/out/a.bin\nD  \"notes [1].txt\""
+    );
+}

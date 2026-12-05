@@ -546,6 +546,7 @@
       stage: action.kind === 'stage' && action.staged ? 'Unstage' : 'Stage',
       stage_files: action.kind === 'stage_files' && action.staged ? 'Unstage' : 'Stage',
       reset_tracking: '追跡対象をリセット',
+      ignore_path: '追跡から除外',
       commit: action.kind === 'commit' && action.amend ? 'Amend' : 'Commit',
       commit_new_branch: '新規ブランチにコミット',
       move_after_branch_commit: '新規ブランチへ移動',

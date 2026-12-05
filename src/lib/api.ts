@@ -129,6 +129,7 @@ export type Action =
   | { kind: 'skip'; operation: string; expected_changes?: string }
   | { kind: 'quit'; operation: string }
   | { kind: 'reset_tracking'; root: string; directory?: string }
+  | { kind: 'ignore_path'; root: string; path: string }
   | { kind: 'revert' | 'cherry_pick'; oid: string; parent: number | null }
   | { kind: 'revert_through'; oid: string; expected: HistoryTarget }
   | ({ kind: 'squash'; commits: string[]; expected: HistoryTarget } & Draft)

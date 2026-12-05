@@ -345,6 +345,8 @@ pub enum Action {
         unstage: bool,
     },
     ResetTracking { root: String, directory: Option<String> },
+    /// A path ending with `/` is a directory.
+    IgnorePath { root: String, path: String },
     Fetch,
     Pull {
         remote: String,

@@ -338,6 +338,16 @@
       await run({ kind: 'reset_tracking', root, directory })
     }
   }
+  async function ignorePath(path: string) {
+    const { root } = snapshot
+    if (await askConfirm(path + '\n追跡から除外しますか？\n.gitignore に追加し、追跡中なら Git の管理から外します\n作業ファイルはそのままです') &&
+      snapshot.root === root) await run({ kind: 'ignore_path', root, path })
+  }
+  function ignoreItem(path: string, blocked: Reason): MenuItem {
+    return { label: '追跡から除外', icon: 'minus', tone: 'remove', divider: true,
+      disabled: reasonOf(blocked, busy && reasons.busy, staging && reasons.staging, operationActive && reasons.operation(snapshot.operation)),
+      action: () => ignorePath(path) }
+  }
   function discard(scope: { path?: string; directory?: string } = {}) {
     return run({
       kind: 'discard_all', head: snapshot.head, branch: snapshot.branch,
@@ -377,6 +387,7 @@
       disabled: locked || !changes.length && '破棄する変更はありません',
       action: () => discard({ directory }),
     })
+    if (directory) items.push(ignoreItem(directory, changes.some(file => file.submodule) && 'サブモジュールは追跡から除外できません'))
     items.push({
       label: '追跡対象をリセット', icon: 'amend', divider: true, tone: 'change',
       disabled: locked || operationActive && reasons.operation(snapshot.operation), action: () => resetTracking(directory),
@@ -415,6 +426,7 @@
     if (resolvedConflicts.has(file.path)) items.push({
       label: '競合を未解決に戻す', icon: 'undo', tone: 'change', divider: true, disabled: locked, action: () => reopenConflict(file),
     })
+    items.push(ignoreItem(file.path, file.submodule && 'サブモジュールは追跡から除外できません'))
     if (!unchanged) items.push({
       label: '変更を破棄', icon: 'trash', tone: 'remove', divider: true,
       disabled: locked, action: () => discard({ path: file.path }),

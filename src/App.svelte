@@ -19,6 +19,7 @@
   import Graph from './lib/graph/Graph.svelte'
   import type { GraphLocation } from './lib/graph/graphTargets'
   import RecentWorktrees from './lib/worktrees/RecentWorktrees.svelte'
+  import RepositoryButton from './lib/worktrees/RepositoryButton.svelte'
   import WorktreeMenu from './lib/worktrees/WorktreeMenu.svelte'
   import SelectMenu from './lib/ui/SelectMenu.svelte'
   import SyncButton from './lib/ui/SyncButton.svelte'
@@ -950,10 +951,8 @@
       </nav>
       <div class="spacer" data-tauri-drag-region></div>
       <div class="workspace-controls" transition:fadeView>
-        <button type="button" class="header-value quiet" data-tooltip={repoRoot} aria-label={repoName + ' · リポジトリを開く'}
-          aria-haspopup="dialog" {...unavailable(busy && reasons.busy, staging && reasons.staging)} onclick={() => workspace('open')}>
-          <Icon name="repository" size={14} /><span class="truncate">{repoName}</span>
-        </button>
+        <RepositoryButton root={repoRoot} current={snapshot.root} disabled={reasonOf(busy && reasons.busy, staging && reasons.staging)}
+          onclick={() => workspace('open')} onopen={openRecentWorkspace} {report} />
         <WorktreeMenu {snapshot} {busy} onopen={openWorktree} {report} />
         <button type="button" class="header-value quiet" data-tooltip={snapshot.branch ?? snapshot.head ?? branchName}
           aria-label={branchName + ' · グラフで表示'} onclick={() => showGraph()}>

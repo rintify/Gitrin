@@ -35,7 +35,7 @@
   import VirtualList from './VirtualList.svelte'
   import MenuPanel from './MenuPanel.svelte'
   import { filterByText } from './textFilter'
-  let { items, title, close, point, anchor, anchorEdge = 'left', search: requestedSearch, side = false, finish, autofocus = true, hover }: {
+  let { items, title, close, point, anchor, anchorEdge = 'left', search: requestedSearch, side = false, finish, autofocus = true, hover, leave }: {
     items: MenuItem[]; title?: string; close: (restore?: boolean) => void
     point?: { x: number; y: number }; anchor?: HTMLElement
     anchorEdge?: 'left' | 'right'
@@ -46,6 +46,7 @@
     finish?: () => void
     autofocus?: boolean
     hover?: () => void
+    leave?: () => void
   } = $props()
   let panel: HTMLDivElement
   let left = $state(0)
@@ -198,7 +199,7 @@
 </script>
 
 <svelte:window onpointerdown={outside} onresize={place} />
-<div class="menu-panel" class:search-panel={!!search} role={search ? 'group' : 'menu'} onpointerenter={hover} aria-label={title ?? '操作'} tabindex="-1" bind:this={panel} onkeydown={keys}
+<div class="menu-panel" class:search-panel={!!search} role={search ? 'group' : 'menu'} onpointerenter={hover} onpointerleave={leave} aria-label={title ?? '操作'} tabindex="-1" bind:this={panel} onkeydown={keys}
   data-copy-value={copyItem?.copy?.value} data-copy-label={copyItem?.copy?.label}
   transition:scaleOverlay|global
   onintrostart={() => { panel.inert = false }} onoutrostart={() => { panel.inert = true }}

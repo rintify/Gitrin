@@ -6,6 +6,7 @@
   import { createContextMenu, isContextMenuKey } from '../ui/contextMenu.svelte'
   import DiffView from '../diff/DiffView.svelte'
   import DiffViewButtons from '../diff/DiffViewButtons.svelte'
+  import { mediaPreview } from '../diff/media'
   import FileStatus from '../files/FileStatus.svelte'
   import FileTree from '../files/FileTree.svelte'
   import { filePathActions } from '../files/fileActions'
@@ -328,6 +329,7 @@
         {@const file = presented.file}
         {@const current = shownSource}
         <DiffView bind:this={diffView} patch={presented.patch} fileKey={JSON.stringify([current, file.path])}
+          media={mediaPreview(file.path, api.fileVersions(current, file.path, file.oldPath), presented.patch)}
           busy={loading && reasons.diff} loadContext={() => api.diffContext(current, file.path, file.kind === 'D')} />
       {:else if shownSource}
         <div class="empty compact">変更ファイルはありません</div>

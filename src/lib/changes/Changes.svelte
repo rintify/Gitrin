@@ -16,6 +16,7 @@
   import CheckButton from '../ui/CheckButton.svelte'
   import DiffView from '../diff/DiffView.svelte'
   import DiffViewButtons from '../diff/DiffViewButtons.svelte'
+  import { mediaPreview } from '../diff/media'
   import { withoutLines, transferPlan, refreshLinePlan, type LineSelection, type LinePlan, type StageState } from './linePlan'
   import type { ConflictControl, DiffSection } from '../diff/diffModel'
   import FileStatus from '../files/FileStatus.svelte'
@@ -642,6 +643,8 @@
               conflict={conflictInput} planned={plannedLines}
               busy={reasonOf(busy && reasons.busy, staging && reasons.staging, (diffPending || loading) && reasons.diff)}
               loadContext={file.submodule || previewPatch !== undefined ? undefined : loadPresentedContext}
+              media={file.conflict || previewPatch !== undefined ? undefined
+                : mediaPreview(file.path, api.fileVersions(null, file.path, file.oldPath), sections)}
               onstage={(section, indexes, state) => toggleLines(file, section, indexes, state)}>
               {#snippet renderControl(control: ConflictControl, pending: Reason)}
                 <ConflictActions {control} {branch} branches={snapshot.branches} busy={pending}

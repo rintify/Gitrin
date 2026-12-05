@@ -285,6 +285,29 @@ async fn diff_context(
     worker(move || repo.diff_context(source.as_ref(), &path, missing)).await
 }
 
+/// The first byte tells a missing file (0) from file contents (1).
+#[tauri::command]
+async fn file_version(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    source: Option<DiffSource>,
+    path: String,
+    after: bool,
+) -> Result<tauri::ipc::Response> {
+    let repo = state.require(window.label())?;
+    worker(move || {
+        let bytes = repo.file_version(source.as_ref(), &path, after)?;
+        Ok(tauri::ipc::Response::new(match bytes {
+            Some(mut bytes) => {
+                bytes.insert(0, 1);
+                bytes
+            }
+            None => vec![0],
+        }))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn conflict_view(window: WebviewWindow, state: State<'_, AppState>, path: String) -> Result<Option<gitrin_core::conflict::ConflictView>> {
     let repo = state.require(window.label())?;
@@ -738,6 +761,7 @@ fn main() {
             diff_files,
             diff_text,
             diff_context,
+            file_version,
             conflict_view,
             conflict_patch,
             operation,

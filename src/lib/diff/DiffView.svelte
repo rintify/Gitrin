@@ -24,15 +24,19 @@
   import type { DiffLine } from './diff'
   import { fileStatus, hunkHeading, submoduleReference } from './diffDisplay'
   import { diffRowLayout } from './diffRowLayout'
+  import MediaDiff from './MediaDiff.svelte'
+  import type { MediaPreview } from './media'
   import type { LineSelection, StageState } from '../changes/linePlan'
   import Icon from '../ui/Icon.svelte'
   import LoadingSpinner from '../ui/LoadingSpinner.svelte'
   import { createViewCrossfade, fadeView, slideView } from '../ui/motion'
   import { pendingUnavailable, reasonOf, unavailable as disabledFor, type Reason } from '../ui/unavailable'
 
-  let { patch = '', sections, planned = [], busy, fileKey = '', onstage, loadContext, conflict, renderControl }: {
+  let { patch = '', sections, planned = [], busy, fileKey = '', media, onstage, loadContext, conflict, renderControl }: {
     patch?: string; sections?: DiffSection[]; planned?: LineSelection; busy?: Reason
     fileKey?: string
+    /** Shows the before and after files instead of the text diff, with a button to switch back. */
+    media?: MediaPreview
     onstage?: (section: DiffSection, indexes: number[], state: StageState) => void
     loadContext?: () => Promise<string | null>
     conflict?: ConflictInput
@@ -64,8 +68,10 @@
   const top = $derived(layout?.rowAt(scroll) ?? Math.floor(scroll / rowHeight))
   const visible = $derived(Math.ceil(height / rowHeight))
   const pending = $derived(reasonOf(busy, rendering && '差分を表示中です'))
-  const hasCounts = $derived(!conflict && !!sections && (summary.counts.add > 0 || summary.counts.remove > 0))
-  const canExpand = $derived(summary.expandable && (!!conflict || (!!loadContext && !unavailable)))
+  let textView = $state<string>()
+  const showMedia = $derived(!!media && !conflict && textView !== fileKey)
+  const hasCounts = $derived(!showMedia && !conflict && !!sections && (summary.counts.add > 0 || summary.counts.remove > 0))
+  const canExpand = $derived(!showMedia && summary.expandable && (!!conflict || (!!loadContext && !unavailable)))
   let lastView = ''
   let requestedKey: string | undefined
   let readyKey: string | undefined
@@ -233,7 +239,16 @@
   }
 
   export function wrapping() {
-    return summary.total ? { wrapped, toggle: toggleWrap } : undefined
+    return summary.total && !showMedia ? { wrapped, toggle: toggleWrap } : undefined
+  }
+
+  export function mediaView() {
+    return media && !conflict ? { kind: media.type.kind, shown: showMedia, toggle: toggleMedia } : undefined
+  }
+
+  function toggleMedia() {
+    const next = showMedia ? fileKey : undefined
+    crossfade(viewport, content, () => { textView = next })
   }
 
   $effect.pre(() => {
@@ -287,9 +302,11 @@
   </div>
 {/if}
 <div class="diff-viewport motion-region" bind:this={viewport}>
-<LoadingSpinner pending={rendering} label="差分を表示中" />
+<LoadingSpinner pending={rendering && !showMedia} label="差分を表示中" />
 <div class="diff-content" bind:this={content}>
-{#if summary.total}
+{#if showMedia && media}
+  {#key fileKey}<MediaDiff preview={media} />{/key}
+{:else if summary.total}
   <div class="patch-scroll" class:wrapped bind:this={scroller} bind:clientHeight={height} bind:clientWidth={width}
     onscroll={event => readScroll(event.currentTarget)}>
     <div class="patch-lines" bind:this={lines} class:selectable={summary.selectable} style:padding-top={offsetAt(slice.first) + 'px'}

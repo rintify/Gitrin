@@ -770,6 +770,66 @@ impl Repository {
         })
     }
 
+    /// The raw bytes of one side of a file change, for previewing media files.
+    /// Without a source, the change runs from HEAD to the working tree.
+    /// `None` means the file does not exist on that side.
+    pub fn file_version(
+        &self,
+        source: Option<&DiffSource>,
+        path: &str,
+        after: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        check_path(path)?;
+        // Working sides run HEAD -> index -> working tree; staged and unstaged
+        // changes each cover one step, and no source covers both.
+        let (before_index, after_index) = match source {
+            None => (false, false),
+            Some(DiffSource::Working { staged }) => (!staged, *staged),
+            Some(source) => {
+                let revision = self.endpoints(source)?.swap_remove(usize::from(after));
+                return self.blob(&format!("{revision}:{path}"));
+            }
+        };
+        let revision = match (after, before_index, after_index) {
+            (true, _, false) => return self.work_file(path),
+            (false, false, _) => "HEAD",
+            // An empty revision names the index entry, as in `:path`.
+            _ => "",
+        };
+        self.blob(&format!("{revision}:{path}"))
+    }
+
+    fn blob(&self, object: &str) -> Result<Option<Vec<u8>>> {
+        if object.contains(['\n', '\r']) {
+            return Err("改行を含むパスのファイルは表示できません".into());
+        }
+        let header = self
+            .git
+            .read_input(&["cat-file", "--batch-check"], format!("{object}\n").as_bytes())?;
+        let header = decode(&header);
+        let mut fields = header.trim_end().rsplitn(3, ' ');
+        let (Some(size), Some(kind), Some(oid)) = (fields.next(), fields.next(), fields.next()) else {
+            return Ok(None);
+        };
+        if kind != "blob" {
+            return Ok(None);
+        }
+        check_preview_size(size.parse().unwrap_or(u64::MAX))?;
+        self.git.read(&["cat-file", "blob", oid]).map(Some)
+    }
+
+    fn work_file(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        let file = self.root.join(path);
+        let Ok(metadata) = fs::symlink_metadata(&file) else {
+            return Ok(None);
+        };
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        check_preview_size(metadata.len())?;
+        fs::read(&file).map(Some).map_err(|error| error.to_string())
+    }
+
     pub fn conflict_patch(&self, path: &str) -> Result<String> {
         check_path(path)?;
         let mut args = vec!["diff"];
@@ -955,6 +1015,16 @@ pub fn canonical(path: &Path) -> Result<PathBuf> {
         }
     }
     Ok(path)
+}
+
+/// Larger media files are not loaded into the WebView for a preview.
+pub const PREVIEW_LIMIT: u64 = 256 * 1024 * 1024;
+
+fn check_preview_size(size: u64) -> Result<()> {
+    if size > PREVIEW_LIMIT {
+        return Err(format!("{} MB を超えるファイルはプレビューできません", PREVIEW_LIMIT >> 20));
+    }
+    Ok(())
 }
 
 pub fn check_path(path: &str) -> Result<()> {

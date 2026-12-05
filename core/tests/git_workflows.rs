@@ -3624,3 +3624,32 @@ fn rebase_merge_fast_forwards_when_the_target_has_no_new_commits() {
     merge(&f, MergeMode::Rebase);
     assert_eq!(f.repo.head().unwrap(), topic);
 }
+
+#[test]
+fn file_versions_read_both_sides_of_binary_changes() {
+    let f = Fixture::new();
+    let first = [0x89, b'P', b'N', b'G', 0, 1, 2];
+    let second = [0x89, b'P', b'N', b'G', 0, 3, 4, 5];
+    fs::write(f.repo.root.join("image one.png"), first).unwrap();
+    let added = f.commit("add image");
+    let source = DiffSource::Commit { oid: added.clone(), parent: 0 };
+    assert_eq!(f.repo.file_version(Some(&source), "image one.png", false).unwrap(), None);
+    assert_eq!(f.repo.file_version(Some(&source), "image one.png", true).unwrap().as_deref(), Some(&first[..]));
+
+    fs::write(f.repo.root.join("image one.png"), second).unwrap();
+    assert_eq!(f.repo.file_version(None, "image one.png", false).unwrap().as_deref(), Some(&first[..]));
+    assert_eq!(f.repo.file_version(None, "image one.png", true).unwrap().as_deref(), Some(&second[..]));
+    f.repo.git.write(&["add", "image one.png"]).unwrap();
+    let staged = DiffSource::Working { staged: true };
+    assert_eq!(f.repo.file_version(Some(&staged), "image one.png", true).unwrap().as_deref(), Some(&second[..]));
+
+    f.repo.git.write(&["mv", "image one.png", "renamed.png"]).unwrap();
+    let renamed = f.commit("rename image");
+    let source = DiffSource::Commit { oid: renamed, parent: 0 };
+    assert_eq!(f.repo.file_version(Some(&source), "image one.png", false).unwrap().as_deref(), Some(&first[..]));
+    assert_eq!(f.repo.file_version(Some(&source), "renamed.png", true).unwrap().as_deref(), Some(&second[..]));
+
+    fs::remove_file(f.repo.root.join("renamed.png")).unwrap();
+    assert_eq!(f.repo.file_version(None, "renamed.png", true).unwrap(), None);
+    assert!(f.repo.file_version(None, "../outside.png", true).is_err());
+}

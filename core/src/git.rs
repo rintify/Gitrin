@@ -122,6 +122,10 @@ impl Git {
         })
     }
 
+    pub(crate) fn read_input(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+        self.run(args, Some(input), true, &[0])
+    }
+
     pub fn input(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
         self.run(args, Some(input), false, &[0])
     }

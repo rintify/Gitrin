@@ -194,6 +194,15 @@ export const diff = (source: DiffSource, file: FileDiff) =>
   invoke<string>('diff_text', { source, path: file.path, oldPath: file.oldPath })
 export const diffContext = (source: DiffSource | null, path: string, missing: boolean) =>
   invoke<string | null>('diff_context', { source, path, missing })
+/** One side of a file change as raw bytes, or null when the file does not exist there. */
+export const fileVersion = (source: DiffSource | null, path: string, after: boolean) =>
+  invoke<ArrayBuffer | number[]>('file_version', { source, path, after }).then(data => {
+    const bytes = new Uint8Array(data)
+    return bytes[0] ? bytes.subarray(1) : null
+  })
+/** Reads either side of a change; a renamed file is read at its old path before the change. */
+export const fileVersions = (source: DiffSource | null, path: string, oldPath: string | null) =>
+  (after: boolean) => fileVersion(source, after ? path : oldPath ?? path, after)
 export interface SubmodulePushPlan {
   root: string
   head: string

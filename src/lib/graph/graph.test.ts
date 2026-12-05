@@ -504,7 +504,7 @@ test('Changes does not sit on an existing merge connector', () => {
   const head = graph.locate('head')!
   const merge = graph.locate('merge')!
   assert.notEqual(worktree.x, head.x)
-  const arrival = strokes.find(stroke => stroke.controls && stroke.y2 === merge.y)!
+  const arrival = strokes.find(stroke => stroke.id.startsWith('merge:') && stroke.controls && stroke.y2 === merge.y)!
   assert.equal(arrival.x1, head.x)
   assert.ok(strokes.some(stroke => stroke.arrow && !stroke.dashed && stroke.y2 === merge.y && stroke.x1 === arrival.x2))
   assert.ok(strokes.some(stroke => stroke.dashed && stroke.x2 === worktree.x))
@@ -598,6 +598,58 @@ test('sibling branches peel upward from their shared edge and blend into their o
     assert.ok(y1 >= a.y && a.y >= b.y && b.y >= y2 && y1 > y2)
   }
   assert.equal(new Set([head, side1, side2].map(node => graphColor(node.color))).size, 3)
+})
+
+test('sibling branches leave a merged commit at the height of its merge connector when the row is clear', () => {
+  const rows = parseTopology('newer merge\nmerge main side\nmain root\nside root\nroot\n')
+  const refs = [branch('origin/topic', 'side', true), branch('k', 'side'), branch('h', 'side')]
+  const graph = layoutWorkspaceGraph(rows, ['side'], { local: 'newer', remote: null }, [], refs)
+  const { strokes } = graph.view(all)
+  const side = graph.locate('side')!
+  const merge = graph.locate('merge')!
+  const mergeCurve = strokes.find(stroke => stroke.id === 'merge:side:merge')!
+  const forkCurves = strokes.filter(stroke => stroke.id.startsWith('fork:side:') && stroke.controls)
+  assert.equal(forkCurves.length, 1)
+  // Both connectors bend away from the same point on the rail and run at the merge height.
+  assert.equal(forkCurves[0].y1, mergeCurve.y1)
+  assert.equal(forkCurves[0].y2, merge.y)
+  assert.equal(Math.sign(forkCurves[0].x2 - side.x), -Math.sign(mergeCurve.x2 - side.x))
+  const heads = refs.map(ref => graph.locate(branchNodeKey(ref.reference))!).filter(node => node.x !== side.x)
+  assert.equal(heads.length, 2)
+  for (const head of heads) assert.ok(head.y < merge.y)
+  // The original columns are kept.
+  const stacked = layoutWorkspaceGraph(rows, ['side'], { local: 'newer', remote: null }, [], refs.slice(0, 1))
+  assert.equal(stacked.locate('side')!.x, side.x)
+})
+
+test('a fork at merge height never runs through a node in random histories', () => {
+  let seed = 7
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+  let aligned = 0
+  for (let trial = 0; trial < 150; trial++) {
+    const size = 6 + Math.floor(random() * 20)
+    const history: TopologyNode[] = []
+    for (let index = size - 1; index >= 0; index--) {
+      const older = size - 1 - index
+      const parents: string[] = []
+      if (older > 0) parents.push('c' + (index + 1 + Math.floor(random() * Math.min(3, older))))
+      const second = 'c' + (index + 1 + Math.floor(random() * older))
+      if (older > 2 && random() < .3 && !parents.includes(second)) parents.push(second)
+      history.unshift(commit('c' + index, ...parents))
+    }
+    const refs = Array.from({ length: 6 }, (_, index) => branch('b' + index, 'c' + Math.floor(random() * size)))
+    const { nodes, strokes } = layoutWorkspaceGraph(history, [], { local: 'c0', remote: null }, [], refs)
+      .view({ left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 })
+    assert.equal(new Set(nodes.map(node => node.x + ',' + node.y)).size, nodes.length)
+    const mergeHeights = new Set(strokes.filter(stroke => stroke.id.startsWith('merge:') && stroke.controls).map(stroke => stroke.y2))
+    for (const run of strokes.filter(stroke => stroke.id.startsWith('fork:') && !stroke.controls)) {
+      if (mergeHeights.has(run.y1)) aligned++
+      const left = Math.min(run.x1, run.x2)
+      const right = Math.max(run.x1, run.x2)
+      assert.ok(!nodes.some(node => Math.abs(node.y - run.y1) < 15 && node.x > left + 1 && node.x < right - 1))
+    }
+  }
+  assert.ok(aligned > 0)
 })
 
 test('a fork stays visibly distinct when the track palette cycles back to its parent hue', () => {

@@ -460,6 +460,38 @@ function placeRows(parents: number[][], trackOf: Int32Array, changes: Set<number
   return { depth, maxDepth }
 }
 
+/**
+ * Finds forks that may leave their source at the height of the source's own
+ * merge connector: the source's continuation, if any, sits above that merge,
+ * and the child can sit above the merge row with its own children above it.
+ * Returns the merge row for each such child. Depths are not changed here.
+ */
+function forkMergeRows(parents: number[][], trackOf: Int32Array, depth: Uint32Array) {
+  const count = parents.length
+  const mergeRow = new Int32Array(count).fill(-1)
+  const continuationRow = new Int32Array(count).fill(-1)
+  const lowestChild = new Int32Array(count).fill(-1)
+  for (let child = 0; child < count; child++) {
+    parents[child].forEach((parent, order) => {
+      if (parent < 0) return
+      lowestChild[parent] = Math.max(lowestChild[parent], depth[child])
+      if (order > 0) mergeRow[parent] = Math.max(mergeRow[parent], depth[child])
+      else if (trackOf[child] === trackOf[parent]) continuationRow[parent] = depth[child]
+    })
+  }
+  const aligned = new Map<number, number>()
+  for (let child = 0; child < count; child++) {
+    if (parents[child].length !== 1) continue
+    const parent = parents[child][0]
+    if (parent < 0 || trackOf[child] === trackOf[parent]) continue
+    const row = mergeRow[parent]
+    if (row < 1 || continuationRow[parent] >= row) continue
+    if (depth[child] >= row && lowestChild[child] >= row - 1) continue
+    aligned.set(child, row)
+  }
+  return aligned
+}
+
 function projectStroke(stroke: GraphStroke, project: (y: number) => number): GraphStroke[] {
   const y1 = project(stroke.y1)
   const y2 = project(stroke.y2)
@@ -940,7 +972,6 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     }
     return result
   }
-  const forkRows = groupRoutes(forks)
   // Give each merge a clear horizontal run, moving unrelated nodes out of its path.
   const mergeBands = new Map<number, { index: number; left: number; right: number }[]>()
   for (const row of merges.keys()) mergeBands.set(row, [])
@@ -959,6 +990,89 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     band.push({ index, left, right })
   }
   const offsets = new Uint32Array(records.length)
+  const bandLevels = new Map<number, number>()
+  for (const [row, band] of mergeBands) {
+    const occupied = new MinHeap<{ right: number; level: number }>(item => item.right)
+    let levels = 0
+    for (const item of band.sort((a, b) => a.left - b.left || a.right - b.right)) {
+      const level = occupied.peek()?.right < item.left ? occupied.pop().level : levels++
+      occupied.push({ right: item.right, level })
+      offsets[item.index] = level * lineSpacing
+    }
+    bandLevels.set(row, levels)
+  }
+  // A fork shares its source's merge height when that line is clear of the
+  // nodes and other horizontals on the merge row. A child below that row moves
+  // up only within its own reserved lane, so this never changes the columns.
+  // Otherwise the fork keeps its own channel above the source.
+  const alignedForks: { routes: Route[]; row: number; offset: number }[] = []
+  const stackedForks = new Map(forks)
+  const mergeAlignedForks = forkMergeRows(parents, trackOf, depth)
+  if (mergeAlignedForks.size) {
+    const laneTracks = new Map<number, Track[]>()
+    for (const child of mergeAlignedForks.keys()) laneTracks.set(tracks[trackOf[child]].lane, [])
+    for (const track of tracks) laneTracks.get(track.lane)?.push(track)
+    for (const list of laneTracks.values()) list.sort((a, b) => a.start - b.start)
+    // Tracks in one lane never overlap, so only the nearest one above can block.
+    const canRise = (child: number, row: number) => {
+      const track = tracks[trackOf[child]]
+      if (track.start <= row) return true
+      const lane = track.lane
+      const list = laneTracks.get(lane)!
+      const above = list[atOrBelow(list, track.start, other => other.start) - 1]
+      return !(above && above.end >= row)
+        && !mergeBands.get(row)?.some(item => item.left < lane && item.right > lane)
+    }
+    const candidates = new Map<number, Route[]>()
+    for (const [child, row] of mergeAlignedForks) {
+      if (depth[child] >= row && !canRise(child, row - 1)) continue
+      const parent = parents[child][0]
+      const side = Math.sign(tracks[trackOf[child]].lane - tracks[trackOf[parent]].lane)
+      const key = parent * 3 + side + 1
+      const routes = candidates.get(key) ?? []
+      routes.push({ child, parent })
+      candidates.set(key, routes)
+    }
+    const claimed: { row: number; offset: number; left: number; right: number }[] = []
+    for (const routes of candidates.values()) {
+      const { parent } = routes[0]
+      const row = mergeAlignedForks.get(routes[0].child)!
+      const merge = merges.get(row)?.find(route => route.parent === parent)
+      if (!merge) continue
+      const offset = offsets[merge.child]
+      let left = tracks[trackOf[parent]].lane
+      let right = left
+      for (const { child } of routes) {
+        left = Math.min(left, tracks[trackOf[child]].lane)
+        right = Math.max(right, tracks[trackOf[child]].lane)
+      }
+      // Every node on a merge row has a band entry spanning its own connectors.
+      const crosses = (a: number, b: number) => a < right && b > left
+      const band = mergeBands.get(row)!
+      const blocked = band.some(item => offsets[item.index] === offset && crosses(item.left, item.right)
+        && !routes.some(route => route.child === item.index))
+        || claimed.some(other => other.row === row && other.offset === offset && crosses(other.left, other.right))
+      if (blocked) continue
+      claimed.push({ row, offset, left, right })
+      alignedForks.push({ routes, row, offset })
+      for (const { child } of routes) {
+        if (depth[child] < row) continue
+        const index = band.findIndex(item => item.index === child)
+        if (index >= 0) band.splice(index, 1)
+        depth[child] = row - 1
+        offsets[child] = 0
+        const track = tracks[trackOf[child]]
+        track.start = Math.min(track.start, row - 1)
+        const lane = track.lane
+        mergeBands.get(row - 1)?.push({ index: child, left: lane, right: lane })
+      }
+      const sourceRow = depth[parent]
+      const remaining = stackedForks.get(sourceRow)!.filter(route => !routes.some(other => other.child === route.child))
+      if (remaining.length) stackedForks.set(sourceRow, remaining)
+      else stackedForks.delete(sourceRow)
+    }
+  }
+  const forkRows = groupRoutes(stackedForks)
   const y = new Float64Array(maxDepth + 1)
   const extraLabelSpace = new Map<number, number>()
   for (const [key, aliases] of aliasesByKey) {
@@ -971,13 +1085,7 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
     const band = mergeBands.get(row)
     const forkGap = band ? lineSpacing : forkOffset
     y[row] = previousBottom + (forksHere ? Math.max(rowPitch, forkGap + forksHere * lineSpacing) : rowPitch)
-    const occupied = new MinHeap<{ right: number; level: number }>(item => item.right)
-    let levels = 0
-    for (const item of band?.sort((a, b) => a.left - b.left || a.right - b.right) ?? []) {
-      const level = occupied.peek()?.right < item.left ? occupied.pop().level : levels++
-      occupied.push({ right: item.right, level })
-      offsets[item.index] = level * lineSpacing
-    }
+    const levels = bandLevels.get(row) ?? 0
     previousBottom = y[row] + Math.max(0, levels - 1) * lineSpacing + (extraLabelSpace.get(row) ?? 0)
   }
 
@@ -1079,51 +1187,52 @@ export function layoutGraph(topology: TopologyNode[], remoteTips: string[],
   }
   const routeDashed = (route: Route) => changesIndexes.has(route.child)
   const routeDimmed = routing.forkDimmed
+  const forkChannels = alignedForks.map(({ routes, row, offset }) => ({ routes, channel: y[row] + offset }))
   for (const [row, { groups }] of forkRows) {
     const gap = mergeBands.has(row) ? lineSpacing : forkOffset
-    for (const { routes, level } of groups) {
-      const base = nodes[routes[0].parent]
-      const direction = Math.sign(nodes[routes[0].child].x - base.x)
-      const fork = 'fork:' + graphNodeKey(base) + ':' + direction
-      const channel = y[row] - gap - level * lineSpacing
-      const splitY = channel + radius
-      const dashed = routes.every(routeDashed)
-      const dimmed = routes.every(routeDimmed)
-      const disappearing = !!removing && routes.every(route => removing[route.child])
-      extendRail(base, splitY, dashed, dimmed, disappearing)
-      const run = base.x + direction * radius
-      curve(fork + ':' + Number(dimmed), { x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
-        { x: run - direction * tangent, y: channel }, { x: run, y: channel }, base.color, undefined, dimmed, dashed, disappearing)
-      let farthest = run
-      let solidEnd = run
-      let fullOpacityEnd = run
-      let keptEnd = run
-      for (const route of routes) {
-        const node = nodes[route.child]
-        const lane = tracks[trackOf[route.child]].lane
-        const { x, color, y: top } = node
-        const dashed = routeDashed(route)
-        const dimmed = routeDimmed(route)
-        const solidTop = dashed ? Infinity : -Infinity
-        const fullOpacityTop = dimmed ? Infinity : -Infinity
-        const start = x - direction * radius
-        if ((start - farthest) * direction > 0) farthest = start
-        if (!dashed && (start - solidEnd) * direction > 0) solidEnd = start
-        if (!dimmed && (start - fullOpacityEnd) * direction > 0) fullOpacityEnd = start
-        const removingRoute = !!removing?.[route.child]
-        if (!removingRoute && (start - keptEnd) * direction > 0) keptEnd = start
-        const end = channel - radius
-        const leg = 'leg:' + graphNodeKey(base) + ':' + graphNodeKey(node)
-        curve(leg + ':' + Number(dimmed), { x: start, y: channel }, { x: start + direction * tangent, y: channel },
-          { x, y: end + tangent }, { x, y: end }, color, base.color, dimmed, dashed, removingRoute)
-        upright(leg, lane, x, top, end, color, solidTop, fullOpacityTop, removingRoute)
-      }
-      let start = run
-      for (const end of [solidEnd, fullOpacityEnd, farthest, ...(removing ? [keptEnd] : [])].sort((a, b) => direction * (a - b))) {
-        sideways(fork, start, end, channel, base.color,
-          direction * (end - solidEnd) > 0, direction * (end - fullOpacityEnd) > 0, direction * (end - keptEnd) > 0)
-        start = end
-      }
+    for (const { routes, level } of groups) forkChannels.push({ routes, channel: y[row] - gap - level * lineSpacing })
+  }
+  for (const { routes, channel } of forkChannels) {
+    const base = nodes[routes[0].parent]
+    const direction = Math.sign(nodes[routes[0].child].x - base.x)
+    const fork = 'fork:' + graphNodeKey(base) + ':' + direction
+    const splitY = channel + radius
+    const dashed = routes.every(routeDashed)
+    const dimmed = routes.every(routeDimmed)
+    const disappearing = !!removing && routes.every(route => removing[route.child])
+    extendRail(base, splitY, dashed, dimmed, disappearing)
+    const run = base.x + direction * radius
+    curve(fork + ':' + Number(dimmed), { x: base.x, y: splitY }, { x: base.x, y: splitY - tangent },
+      { x: run - direction * tangent, y: channel }, { x: run, y: channel }, base.color, undefined, dimmed, dashed, disappearing)
+    let farthest = run
+    let solidEnd = run
+    let fullOpacityEnd = run
+    let keptEnd = run
+    for (const route of routes) {
+      const node = nodes[route.child]
+      const lane = tracks[trackOf[route.child]].lane
+      const { x, color, y: top } = node
+      const dashed = routeDashed(route)
+      const dimmed = routeDimmed(route)
+      const solidTop = dashed ? Infinity : -Infinity
+      const fullOpacityTop = dimmed ? Infinity : -Infinity
+      const start = x - direction * radius
+      if ((start - farthest) * direction > 0) farthest = start
+      if (!dashed && (start - solidEnd) * direction > 0) solidEnd = start
+      if (!dimmed && (start - fullOpacityEnd) * direction > 0) fullOpacityEnd = start
+      const removingRoute = !!removing?.[route.child]
+      if (!removingRoute && (start - keptEnd) * direction > 0) keptEnd = start
+      const end = channel - radius
+      const leg = 'leg:' + graphNodeKey(base) + ':' + graphNodeKey(node)
+      curve(leg + ':' + Number(dimmed), { x: start, y: channel }, { x: start + direction * tangent, y: channel },
+        { x, y: end + tangent }, { x, y: end }, color, base.color, dimmed, dashed, removingRoute)
+      upright(leg, lane, x, top, end, color, solidTop, fullOpacityTop, removingRoute)
+    }
+    let start = run
+    for (const end of [solidEnd, fullOpacityEnd, farthest, ...(removing ? [keptEnd] : [])].sort((a, b) => direction * (a - b))) {
+      sideways(fork, start, end, channel, base.color,
+        direction * (end - solidEnd) > 0, direction * (end - fullOpacityEnd) > 0, direction * (end - keptEnd) > 0)
+      start = end
     }
   }
 
